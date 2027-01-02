@@ -1705,7 +1705,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `providers/github-copilot.ts` and `api/github-copilot-headers.ts` at `65caf26a5a`. From the same models.dev list, pi's catalog code
   makes the same 38 models (`test_data/pi_copilot_models.txt`), and 300 requests over five conversations are those of real pi 1.12.0,
   headers too. So are its two decision models.
-  - Not here yet: signing in, and with it the models that your plan has and turning them on.
+  - Signing in to it is in `packages/mcp/copilot_sign_in.blood`, see there.
 - 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
   `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
   the model that answered. Anthropic's own list has it for the two models that pi has it for.
@@ -2444,6 +2444,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
   - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
     `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · `packages/mcp/copilot_sign_in.blood`: **signing in to GitHub Copilot**, from pi's `ai/src/auth/oauth/github-copilot.ts` at
+  `65caf26a5a`. In 21 sign-ins and 4 renewals against a pretend GitHub, Serum asks for the same as pi 1.12.0, with the same headers
+  and waits, and ends with the same login or the same error (`copilot_cases_tests.blood`, `test_data/pi_copilot_renewals.jsonl`).
+  - Where requests go is put in with the token, just before they're sent, so a model's `baseUrl` stays the usual one. In pi it changes.
+  - Different: an address in the token that can't be a host is passed over.
+  - Different: pi says "Enabling models..." while it turns them on. Serum says nothing until that's done.
+  - Different: with a plan that has no models at all, `--model` finds none. pi sends the request, and Copilot says no.
 - 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
   pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
   server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed

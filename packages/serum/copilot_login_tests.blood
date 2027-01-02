@@ -42,7 +42,8 @@ test "GitHub Copilot asks whose GitHub it is, and the login is saved as pi saves
                 std.test.assert_msg(said.starts_with("0 ") && said.contains("GitHub Enterprise URL/domain (blank for github.com): ") && said.ends_with("<GitHub Copilot: https://github.com/login/device AB-12 opened>\nLogged in to GitHub Copilot. Credentials saved to $path\n"), said)
                 assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
                 let entry = std.json.Value.parse(std.sys.Fs.read_text(path)?)?.get("github-copilot") ?? std.json.Value.Null
-                std.test.assert_eq_str("entry", entry.encode(), "{\"type\":\"oauth\",\"access\":\"$COPILOT_TOKEN\",\"refresh\":\"gho_1\",\"expires\":3999999700000$company,\"availableModelIds\":[\"gpt-6.1-sol\",\"claude-opus-5.5\"],\"availableClassifierModelIds\":[],\"origins\":[\"https://api.individual.githubcopilot.com\"]}")
+                std.test.assert_eq_str("entry", entry.encode(), "{\"type\":\"oauth\",\"access\":\"$COPILOT_TOKEN\",\"refresh\":\"gho_1\",\"expires\":3999999700000,\"availableModelIds\":[\"gpt-6.1-sol\",\"claude-opus-5.5\"],\"availableClassifierModelIds\":[]$company,\"origins\":[\"https://api.individual.githubcopilot.com\"]}")
+                assert copilot_says(log_out("github-copilot"), [])?.starts_with("0 ")
             }
             let wrong = copilot_says(log_in("github-copilot"), ["not a host\r"])?
             std.test.assert_msg(wrong.starts_with("1 ") && wrong.contains("Invalid GitHub Enterprise URL/domain"), wrong)
@@ -51,7 +52,7 @@ test "GitHub Copilot asks whose GitHub it is, and the login is saved as pi saves
 }
 
 /// Renews a login against answers that pi got, and tells what was asked and what came of it.
-fn copilot_renewal(case: std.json.Value) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn copilot_renewal(case: std.json.Value) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
     let home = std.r#test.TempDir.with_prefix("serum-copilot-renew")?
     defer { let _ = try home.close() }
     let path = std.path.join(home.path(), "auth.json")
@@ -92,11 +93,11 @@ test "a login of GitHub Copilot is renewed with the models of the plan, as in pi
                 pis.push("${serum.ai.field_text(one, "url") ?? ""} ${std.text.join(headers, ", ")}")
             }
             std.test.assert_eq_str(name, sent, std.text.join(pis, "\n"))
-            match case.get_view("result") {
+            match (try case.get("result")).ok() {
                 .Some(theirs) => {
                     let entry = std.json.Value.parse(kept[(kept.find(" {")? + 1)..])?
                     for part in ["access", "refresh", "expires", "enterpriseUrl", "availableModelIds", "availableClassifierModelIds"] {
-                        std.test.assert_eq_str("$name: $part", (entry.get(part) ?? std.json.Value.Null).encode(), (theirs.to_owned().get(part) ?? std.json.Value.Null).encode())
+                        std.test.assert_eq_str("$name: $part", (entry.get(part) ?? std.json.Value.Null).encode(), (theirs.get(part) ?? std.json.Value.Null).encode())
                     }
                 }
                 .None => std.test.assert_msg(kept.starts_with("no: ") && kept.contains("\"access\":\"$COPILOT_TOKEN\""), kept),
@@ -129,12 +130,12 @@ test "what is sent to Copilot goes where the login says, and nowhere else" {
         } }
         let sent = std.sync.Channel.into_vec(move asked)
         std.test.assert_eq_str("sent", "${sent[0].url} ${sent[0].api_key}", "https://api.business.githubcopilot.com/x $COPILOT_TOKEN")
-        let heard: std.sync.Channel<serum.ai.WireRequest> = std.sync.Channel.unbounded()
+        let heard: std.sync.Channel<str> = std.sync.Channel.unbounded()
         provide { serum.ai.Wire.Heard(heard) } { provide { Wire.LoggedIn(home.path().clone()) } {
             let _ = serum.ai.Wire.send(serum.ai.WireRequest { url: "${serum.ai.COPILOT_URL}/v1/messages", api_key: mark.clone() }, .None, { _ => () }, { _ => true })
         } }
         let wired = std.sync.Channel.into_vec(move heard)
-        std.test.assert_eq_str("wired", "${wired[0].url} ${wired[0].api_key}", "https://api.business.githubcopilot.com/v1/messages $COPILOT_TOKEN")
+        std.test.assert_eq_str("wired", wired[0].trim(), "https://api.business.githubcopilot.com/v1/messages $COPILOT_TOKEN")
     }
 }
 
@@ -148,11 +149,15 @@ test "only the models that the plan has are offered" {
         let vars = std.sys.EnvMap.from([("HOME", home.path().clone())])?
         let run = std.tasks.CancelSource.new()
         defer run.close()
-        provide { std.sys.Env.Fixed(vars.clone()), serum.ai.Fetch.Offline } {
+        let script = serum.ai.wire_script_turns([])
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(vars.clone()), serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()) } {
             for (more, has) in [("", "mine theirs"), (",\"availableModelIds\":[\"mine\"]", "mine"), (",\"availableModelIds\":[]", ""), (",\"availableModelIds\":[1]", "mine theirs")] {
                 std.sys.write_text(std.path.join(folder, "auth.json"), copilot_saved(900_000, more))?
                 let found: Vec<str> = []
-                for id in ["mine", "theirs"] { if run_model_named(LiteLLMConfig {}, "github-copilot", id).is_some() { found.push(id.clone()) } }
+                for catalog in load_provider_catalogs(.WhenOld, read_models_file()) { for model in catalog.models { found.push(model.id.clone()) } }
+                // Someone who names a model gets it, as in pi. Copilot says no then.
+                assert run_model_named(LiteLLMConfig {}, "github-copilot", "theirs").is_some() == !has.is_empty()
                 std.test.assert_eq_str(more, std.text.join(found, " "), has)
             }
             provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), vars) } {
@@ -173,6 +178,14 @@ test "the chat asks whose GitHub it is, and shows the code" {
         std.test.assert_msg(wrong.contains("asks: GitHub Enterprise URL/domain (blank for github.com)") && wrong.contains("Invalid GitHub Enterprise URL/domain"), wrong)
         let stopped = std.text.join(login_talk(home.path(), [.LogIn("github-copilot")], [.Some(way.clone()), .Some(.Cancelled)])?, "|")
         std.test.assert_msg(stopped.contains(LOGIN_STOPPED) && !stopped.contains("Enter code"), stopped)
+        // Ctrl+C while the models are looked up.
+        let early = std.text.join(login_talk(home.path(), [.LogIn("github-copilot")], [.Some(way.clone()), .Some(.Line("")), .None])?, "|")
+        std.test.assert_msg(early.contains(LOGIN_STOPPED) && !early.contains("Enter code"), early)
+        // They are known already.
+        let now = serum.agent.now_ms()
+        for name in ["github-copilot", "anthropic"] {
+            let _ = write_list(std.path.join(home.path(), ".serum/agent/lists"), SavedList { url: "https://models.dev/experimental/v2.0/providers/$name.json", etag: "", checked_at: now, tried_at: now, body: "{}" })
+        }
         let said = std.text.join(login_talk(home.path(), [.LogIn("github-copilot")], [.Some(way), .Some(.Line("")), .None])?, "|")
         std.test.assert_msg(said.contains("Enter code: AB-12"), said)
     }
