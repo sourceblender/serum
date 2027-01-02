@@ -50,7 +50,7 @@ export default async function () {
 		for (let i = 0; i < 6; i++) if (!socket.write(piece)) { waits++; await once(socket, "drain"); }
 		socket.end();
 		await once(socket, "close");
-		say("much", text, waits, socket.bytesWritten);
+		say("much", text, waits > 0, socket.bytesWritten);
 		server.close();
 	}
 	{ // Slow readers
