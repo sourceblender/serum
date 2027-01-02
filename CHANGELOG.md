@@ -10,6 +10,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Fixed
+
+- Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
+  you can also bind the same keystroke as `ctrl+shift+=`.
+
 ## [0.2.0] - 2027-01-02
 
 Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
