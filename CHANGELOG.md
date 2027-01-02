@@ -54,6 +54,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
+  Bedrock asked again.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
