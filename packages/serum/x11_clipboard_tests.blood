@@ -10,26 +10,37 @@ test "a display is a number, here or on another machine" {
 }
 
 /// An entry as `xauth` writes it.
-fn cookie_entry(kind: u64, host: str, number: str, name: str, cookie: str) -> Vec<u8> {
+fn cookie_entry(kind: u64, host: [u8], number: str, name: str, cookie: str) -> Vec<u8> {
     let out: Vec<u8> = [(kind / 256).to_u8(), (kind % 256).to_u8()]
-    for field in [host.clone(), number.clone(), name.clone(), cookie.clone()] {
+    for field in [host.to_vec(), std.bytes.of_str(number), std.bytes.of_str(name), std.bytes.of_str(cookie)] {
         out.push(0)
         out.push(field.len().to_u8())
-        out.append_cloned(std.bytes.of_str(field))
+        out.append_cloned(field)
     }
     out
 }
 
 test "the cookie is the one for this machine and display" {
-    let file = cookie_entry(0, "here", "1", X11_LOGIN, "address")
+    let file: Vec<u8> = []
     for (kind, host, number, name, cookie) in [(256u64, "there", "1", X11_LOGIN, "other machine"), (256, "here", "2", X11_LOGIN, "other display"), (256, "here", "1", "XDM-AUTHORIZATION-1", "other kind"), (256, "here", "1", X11_LOGIN, "right"), (65535, "", "", X11_LOGIN, "any")] {
-        file.append_move(cookie_entry(kind, host, number, name, cookie))
+        file.append_move(cookie_entry(kind, std.bytes.of_str(host), number, name, cookie))
     }
-    std.test.assert_eq_str("its own", std.text.from_utf8_lossy(x11_cookie(file, "here", "1")), "right")
-    std.test.assert_eq_str("any", std.text.from_utf8_lossy(x11_cookie(file, "here", "7")), "any")
-    assert x11_cookie([], "here", "1").is_empty()
+    std.test.assert_eq_str("its own", std.text.from_utf8_lossy(x11_cookie(file, X11Address {}, "here", "1")), "right")
+    std.test.assert_eq_str("any", std.text.from_utf8_lossy(x11_cookie(file, X11Address {}, "here", "7")), "any")
+    assert x11_cookie([], X11Address {}, "here", "1").is_empty()
     // One that is cut off is no reason to fail.
-    assert x11_cookie(file[..file.len() - 1], "here", "7").is_empty()
+    assert x11_cookie(file[..file.len() - 1], X11Address {}, "here", "7").is_empty()
+}
+
+test "over the network the cookie is the one for that address" {
+    let file = cookie_entry(256, std.bytes.of_str("here"), "1", X11_LOGIN, "this machine")
+    file.append_move(cookie_entry(0, [10, 0, 0, 7], "1", X11_LOGIN, "four"))
+    file.append_move(cookie_entry(0, [127, 0, 0, 1], "2", X11_LOGIN, "loopback"))
+    file.append_move(cookie_entry(6, [0x20, 1, 0xD, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7], "1", X11_LOGIN, "six"))
+    for (ip, number, want) in [("10.0.0.7", "1", "four"), ("10.0.0.7", "2", ""), ("10.0.0.8", "1", ""), ("::ffff:10.0.0.7", "1", "four"), ("2001:db8::7", "1", "six"), ("2001:db8::8", "1", ""), ("127.0.0.1", "1", "this machine"), ("127.0.0.1", "2", "loopback"), ("::1", "1", "this machine")] {
+        let address = X11Address.of(std.sys.IpAddr.parse_bytes(std.bytes.of_str(ip))?)
+        std.test.assert_eq_str("$ip $number", std.text.from_utf8_lossy(x11_cookie(file, address, "here", number)), want)
+    }
 }
 
 fn found_text(found: X11Found) -> str {
@@ -46,21 +57,51 @@ fn put_on_x11(display: str, script: str, type_: str) needs { ClipboardPrograms }
     assert ClipboardPrograms.run("sh", ["-c", "$script | xclip -display $display -selection clipboard$kind"], .Some(""), 20000).is_some()
 }
 
+fn has_x11_programs() -> bool needs { ClipboardPrograms, std.sys.Env } {
+    if std.os.macos() { return false }
+    if ClipboardPrograms.run("sh", ["-c", "command -v Xvfb && command -v xclip"], .None, 5000).is_some() { return true }
+    // CI installs them, so there it may not be skipped.
+    assert std.sys.Env.var("CI").is_none()
+    false
+}
+
+/// A server of our own, and the number of its display.
+fn start_x11(more: Vec<str>) -> (std.sys.IoChild, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("Xvfb")
+    command.args = ["-displayfd", "1", "-screen", "0", "64x64x24"]
+    command.args.append_cloned(more)
+    let server = std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })?
+    errdefer std.sys.IoChild.abort(move server)
+    let said = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(said.view_of()).ends_with("\n") { assert server.read_stdout_within(mut said, 10_000_000_000)? > 0 }
+    (server, std.text.from_utf8_lossy(said.view_of()).trim())
+}
+
+test "a real X server over the network wants its cookie" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ClipboardPrograms.Live(.None) } {
+        if !has_x11_programs() { return }
+        let folder = std.r#test.TempDir.with_prefix("serum-x11")?
+        defer { let _ = try folder.close() }
+        let (file, other) = (std.path.join(folder.path(), "right"), std.path.join(folder.path(), "wrong"))
+        // The kind of entry that only its address tells apart.
+        std.sys.Fs.write(file, cookie_entry(0, [127, 0, 0, 1], "", X11_LOGIN, "sixteen letters!"))?
+        std.sys.Fs.write(other, cookie_entry(0, [127, 0, 0, 2], "", X11_LOGIN, "sixteen letters!"))?
+        let (server, number) = start_x11(["-listen", "tcp", "-nolisten", "inet6", "-auth", file.clone()])?
+        defer std.sys.IoChild.abort(move server)
+        for (login, want) in [(file.clone(), ""), (other.clone(), "unavailable"), (std.path.join(folder.path(), "none"), "unavailable")] {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", "127.0.0.1:$number"), ("XAUTHORITY", login.clone())])?), X11Clipboard.Live(.None) } {
+                std.test.assert_eq_str(login, found_text(X11Clipboard.read(false)), want)
+            }
+        }
+    }
+}
+
 test "what a real X server has comes whole, in time, or not at all" {
     provide { std.sys.Host, std.tasks.PoolTasks, ClipboardPrograms.Live(.None) } {
-        if std.os.macos() { return }
-        if ClipboardPrograms.run("sh", ["-c", "command -v Xvfb && command -v xclip"], .None, 5000).is_none() {
-            // CI installs them, so there it may not be skipped.
-            assert std.sys.Env.var("CI").is_none()
-            return
-        }
-        let command = std.sys.command("Xvfb")
-        command.args = ["-displayfd", "1", "-screen", "0", "64x64x24", "-nolisten", "tcp"]
-        let server = std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })?
+        if !has_x11_programs() { return }
+        let (server, number) = start_x11(["-nolisten", "tcp"])?
         defer std.sys.IoChild.abort(move server)
-        let said = std.bytes.Bytes.new()
-        while !std.text.from_utf8_lossy(said.view_of()).ends_with("\n") { assert server.read_stdout_within(mut said, 10_000_000_000)? > 0 }
-        let display = ":${std.text.from_utf8_lossy(said.view_of()).trim()}"
+        let display = ":$number"
         let over = std.tasks.CancelSource.new()
         defer over.close()
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", display.clone())])?), X11Clipboard.Live(.Some(over.token())) } {

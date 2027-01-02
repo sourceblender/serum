@@ -30,10 +30,10 @@ layer X11Clipboard.Live(over: Option<std.tasks.CancelToken>): X11Clipboard needs
     fn read(picture: bool) -> X11Found {
         let until = std.sys.Clock.now() + X11_LIMIT_NS
         let place = X11Place.parse(std.sys.Env.var("DISPLAY") ?? "") ?? return .Unavailable
-        let fd = place.connect() catch { X11Stopped {} => return .Unavailable }
+        let (fd, address) = place.connect() catch { X11Stopped {} => return .Unavailable }
         defer std.sys.Net.close_quiet(move fd)
         let wire = X11Wire { until, over }
-        wire.start(fd, x11_login(place.number)) catch { X11Stopped {} => return .Unavailable }
+        wire.start(fd, x11_login(address, place.number)) catch { X11Stopped {} => return .Unavailable }
         .Found(wire.selection(fd, picture) catch { X11Stopped {} => return .Broken })
     }
 }
@@ -61,25 +61,50 @@ fn X11Place.parse(display: str) -> Option<X11Place> {
     .Some(X11Place { host, number: number.to_u16() })
 }
 
-fn X11Place.connect(place: X11Place) -> std.os.Fd needs { std.sys.Dns, std.sys.Net, std.sys.Unix } fails { X11Stopped } {
-    if place.host.is_empty() { return std.sys.Unix.connect("/tmp/.X11-unix/X${place.number}") ?? fail X11Stopped {} }
+/// Where the server is, as the file of `xauth` has it.
+struct X11Address {
+    /// On this machine.
+    near: bool = true,
+    /// 0 for IPv4 and 6 for IPv6.
+    kind: u64 = 0,
+    /// Empty when no network is between.
+    bytes: Vec<u8> = [],
+}
+
+fn X11Address.of(ip: std.sys.IpAddr) -> X11Address {
+    match ip {
+        .V4(four) => X11Address { near: four == std.sys.Ipv4Addr.LOCALHOST, bytes: four.octets().to_vec() },
+        .V6(six) => {
+            // An IPv4 address in the clothes of IPv6.
+            if six.hi == 0 && six.lo >> 32 == 0xFFFF { return X11Address.of(.V4(std.sys.Ipv4Addr { addr: (six.lo & 0xFFFF_FFFF).to_u32() })) }
+            X11Address { near: six.hi == 0 && six.lo == 1, kind: 6, bytes: six.octets().to_vec() }
+        },
+    }
+}
+
+fn X11Place.connect(place: X11Place) -> (std.os.Fd, X11Address) needs { std.sys.Dns, std.sys.Net, std.sys.Unix } fails { X11Stopped } {
+    if place.host.is_empty() {
+        let fd = std.sys.Unix.connect("/tmp/.X11-unix/X${place.number}") ?? fail X11Stopped {}
+        return (fd, X11Address {})
+    }
     let found = std.sys.Dns.resolve(place.host) ?? []
     for address in std.sys.SocketAddr.from_dns(found, 6000 + place.number) ?? [] {
-        return std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => continue }
+        let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => continue }
+        return (fd, X11Address.of(address.ip()))
     }
     fail X11Stopped {}
 }
 
 /// The cookie that the server wants, from the file that `xauth` keeps. Empty when there is none for this display.
-fn x11_login(number: u16) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+fn x11_login(address: X11Address, number: u16) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
     let path = std.sys.Env.var("XAUTHORITY") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".Xauthority")
     let host = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
-    x11_cookie(std.sys.Fs.read(path) ?? [], host, "$number")
+    x11_cookie(std.sys.Fs.read(path) ?? [], address, host, "$number")
 }
 
 /// Each entry is a kind of address, then the address, the display, the kind of login and the login, with the length of each
-/// before it. 256 stands for a machine by its name, 65535 for any.
-fn x11_cookie(file: [u8], host: str, number: str) -> Vec<u8> {
+/// before it. 256 stands for this machine by its name `host`, 65535 for any. A server elsewhere never gets the login of this one.
+fn x11_cookie(file: [u8], address: X11Address, host: str, number: str) -> Vec<u8> {
     let at: u64 = 0
     while at + 2 <= file.len() {
         let kind = file[at].to_u64() * 256 + file[at + 1].to_u64()
@@ -93,7 +118,7 @@ fn x11_cookie(file: [u8], host: str, number: str) -> Vec<u8> {
             fields.push(file[at..at + size].to_vec())
             at += size
         }
-        let here = kind == 65535 || kind == 256 && fields[0] == std.bytes.of_str(host)
+        let here = kind == 65535 || address.near && kind == 256 && fields[0] == std.bytes.of_str(host) || !address.bytes.is_empty() && kind == address.kind && fields[0] == address.bytes
         if here && (fields[1].is_empty() || fields[1] == std.bytes.of_str(number)) && fields[2] == std.bytes.of_str(X11_LOGIN) { return fields[3].clone() }
     }
     []

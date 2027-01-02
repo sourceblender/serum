@@ -16,15 +16,25 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
+  extensions suggest arguments for their commands with `getArgumentCompletions`.
 - An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
   `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
-- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
-  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 - On Linux with X11, Ctrl+V pastes text and pictures without `xclip` or `xsel`. When the program that has the clipboard doesn't
   answer, the chat says so after two or three seconds, and you can type meanwhile. Copying still needs one of the two.
+- Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
+  send during a summary goes out after it. It used to stay in the queue until you sent something else.
+- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
+  at once. `get_state` says `isCompacting` then.
 
 ### Fixed
 
+- Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
+  you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
