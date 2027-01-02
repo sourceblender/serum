@@ -3,7 +3,7 @@
 /// that there is one `edit` and one `read` (`serum/extension_tools.blood`).
 namespace serum.extensions
 
-const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trouble) => {
+const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trouble, out, screen) => {
 	"use strict";
 	const { Buffer } = node("node:buffer"), fs = node("node:fs"), os = node("node:os"), path = node("node:path"), process = node("node:process"), url = node("node:url");
 
@@ -437,8 +437,9 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 		const Name = name[0].toUpperCase() + name.slice(1), define = made[name] = definition(name);
 		all[`create${Name}ToolDefinition`] = define;
 		all[`create${Name}Tool`] = (cwd, options) => {
-			const { label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute } = define(cwd, options);
-			return { name, label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute };
+			const { label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute, promptSnippet, promptGuidelines } = define(cwd, options);
+			// In pi, too, only this one brings its lines for the system prompt.
+			return { name, label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute, ...(name === "bash" && { promptSnippet, promptGuidelines }) };
 		};
 	}
 	const several = (names) => (cwd, options) => names.map((name) => all[`create${name[0].toUpperCase()}${name.slice(1)}Tool`](cwd, options?.[name]));
@@ -632,6 +633,74 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 		});
 		return stream;
 	};
+	// --- Files that somebody else changes. Serum looks at them again and again.
+	const look = (at, call) => {
+		try {
+			const one = fs.statSync(at), seen = { stats: one, mark: [one.mtimeMs, one.size, one.ino].join(), inside: new Map() };
+			if (one.isDirectory()) for (const name of fs.readdirSync(at)) { try { const { mtimeMs, size, ino } = fs.statSync(path.join(at, name)); seen.inside.set(name, [mtimeMs, size, ino].join()); } catch { seen.inside.set(name, ""); } }
+			return seen;
+		} catch (error) {
+			if (!call) return undefined;
+			throw Object.assign(error, { syscall: call, message: error.message.replace(/, \w+ /, `, ${call} `) });
+		}
+	};
+	fs.watch = (file, options, heard) => {
+		if (typeof options === "function") [options, heard] = [undefined, options];
+		const at = place(file instanceof URL ? url.fileURLToPath(file) : String(file), process.cwd()), watcher = new EventEmitter(), signal = options?.signal;
+		let before = look(at, "watch");
+		const own = path.basename(at), isFolder = before.stats.isDirectory();
+		if (heard) watcher.on("change", heard);
+		const ticks = setInterval(() => {
+			const now = look(at), said = (type, name) => tell(watcher, "change", type, name);
+			if (!isFolder) { if (!now !== !before) said("rename", own); else if (now && now.mark !== before.mark) said("change", own); }
+			else {
+				const [old, all] = [before?.inside ?? new Map(), now?.inside ?? new Map()];
+				for (const name of new Set([...old.keys(), ...all.keys()])) if (old.has(name) !== all.has(name)) said("rename", name); else if (old.get(name) !== all.get(name)) said("change", name);
+			}
+			before = now;
+		}, 100);
+		if (options?.persistent === false) ticks.unref();
+		let isClosed = false;
+		const close = () => { if (isClosed) return; isClosed = true; clearInterval(ticks); signal?.removeEventListener("abort", close); queueMicrotask(() => tell(watcher, "close")); };
+		if (signal?.aborted) close(); else signal?.addEventListener("abort", close, { once: true });
+		return Object.assign(watcher, { close, ref() { ticks.ref(); return watcher; }, unref() { ticks.unref(); return watcher; } });
+	};
+	const watched = new Map(), nothing = () => Object.assign(Object.create(Object.getPrototypeOf(fs.statSync("/"))), { mtimeMs: 0, ctimeMs: 0, size: 0, ino: 0, mode: 0 });
+	fs.watchFile = (file, options, heard) => {
+		if (typeof options === "function") [options, heard] = [undefined, options];
+		const at = place(String(file), process.cwd()), one = watched.get(at) ?? { before: look(at), all: [] };
+		one.all.push(heard);
+		if (one.ticks) return;
+		one.ticks = setInterval(() => {
+			const now = look(at);
+			if (now?.mark !== one.before?.mark) for (const run of [...one.all]) { try { run(now?.stats ?? nothing(), one.before?.stats ?? nothing()); } catch (error) { trouble(error); } }
+			one.before = now;
+		}, options?.interval ?? 5007);
+		if (options?.persistent === false) one.ticks.unref();
+		watched.set(at, one);
+	};
+	fs.unwatchFile = (file, heard) => {
+		const at = place(String(file), process.cwd()), one = watched.get(at);
+		if (!one) return;
+		one.all = heard ? one.all.filter((run) => run !== heard) : [];
+		if (one.all.length === 0) { clearInterval(one.ticks); watched.delete(at); }
+	};
+
+	// --- What a program writes. `out(name, text)` brings it to the terminal, or beside the answers when they have the output.
+	const stream = (name, fd) => Object.assign(new EventEmitter(), {
+		fd, writable: true,
+		write(data, encoding, done) { out(name, typeof data === "string" ? data : Buffer.from(data).toString("utf8")); const then = typeof encoding === "function" ? encoding : done; if (then) queueMicrotask(() => then()); return true; },
+		end(data, encoding, done) { if (data !== undefined && typeof data !== "function") this.write(data); const then = [data, encoding, done].find((one) => typeof one === "function"); if (then) queueMicrotask(() => then()); return this; },
+		cork() {}, uncork() {},
+		hasColors: () => true, getColorDepth: () => 24, getWindowSize() { return [this.columns, this.rows]; },
+	});
+	for (const [name, fd] of [["stdout", 1], ["stderr", 2]]) {
+		const one = stream(name, fd);
+		// Which kind of run it is gets known later.
+		Object.defineProperties(one, { isTTY: { get: () => screen() && true }, columns: { get: () => screen()?.columns }, rows: { get: () => screen()?.rows } });
+		process[name] = one;
+	}
+
 	class Interface extends EventEmitter {
 		#lines = [];
 		#isOver = false;

@@ -1526,8 +1526,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
+  - 2027-01-02: `parseFrontmatter` and `stripFrontmatter` from `utils/frontmatter.ts`, with [yaml](https://github.com/eemeli/yaml) 2.9.0,
+    which pi uses too. Bundled by `vendor/scripts/bundle_yaml.ts` and not edited.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
-  - Not there yet: `parseFrontmatter`.
+- 2027-01-02 · `packages/extensions/modules.blood` and `url.blood`, **extensions of several files and with npm packages**. pi has
+  [jiti](https://github.com/unjs/jiti) 2.7.0 for that (`core/extensions/loader.ts` at `65caf26a5a`). Ours is written after Node's
+  documentation of modules and packages and the WHATWG URL standard. `fixtures/pi_own_files.txt`, `own_names.txt` and `pi_lines.txt`
+  are what pi 1.12.0 says to the same files, `fixtures/node_urls.txt` is what Node 24 makes of the same addresses, and Serum's is the
+  same. pi's own example `subagent` starts Serum from within Serum, with the same results. 71 of pi's examples ran side by side over RPC,
+  each with a prompt, a tool call and all of its commands: 61 say the same, 7 the same in another order, and 3 differ because Serum has
+  no `/llama`, doesn't know a provider's models without a key, and has a shorter system prompt.
+  - `fs.watch` and `fs.watchFile` look at the files again and again, ten times a second for `watch`. Node is told by the system.
+  - Different: a package's native code (`.node`) is refused by name, and there's no WebAssembly.
+  - Different: one of Serum's tools, or a model, that an extension asks for while it loads is refused with a reason. pi answers.
+  - Different: a module that failed is run again by the next import. In pi that one gets an empty module.
+  - Different: a host name outside ASCII is lower-cased and normalized, without the other replacements of UTS #46.
 - 2027-01-02 · `packages/extensions/toolshed.blood` and `packages/serum/extension_tools.blood`, **tools that extensions rebuild, and
   programs that they start**, from pi's `core/tools/` (`read.ts`, `write.ts`, `edit.ts`, `grep.ts`, `find.ts`, `ls.ts`, `bash.ts`,
   `output-accumulator.ts`, `file-mutation-queue.ts`) at `65caf26a5a`, and Node's documentation of `child_process`, `events` and
@@ -1536,6 +1549,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `ssh.ts` and `bash-spawn-hook.ts` run unchanged, with the same results.
   - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
     model. pi has one line for both.
+  - 2027-01-02: programs run in the extensions' own engine (`packages/extensions/spawned.blood`), so they also do while it loads.
   - Not there yet: a program connected to a file or to another stream, `fork`, and the functions that wait, such as `execSync`.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The

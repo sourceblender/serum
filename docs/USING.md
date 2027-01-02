@@ -512,6 +512,10 @@ and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second
 
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
 
+it can be more than one file, too: import your other files (`./words.ts`), JSON, or a package from npm that you installed next to it.
+packages with native code don't work, and neither does WebAssembly. while an extension loads it can read files and run programs, but
+serum's own tools and models answer it from `session_start` on.
+
 an extension can also watch what happens and step in. this one keeps your agent off production:
 
 ```ts
