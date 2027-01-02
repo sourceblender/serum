@@ -2261,6 +2261,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
     xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
     `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
+- 2027-01-02 · Questions outside the chat (C132), from pi's `utils/terminal-question.ts` and `cli/auth-terminal.ts` at `65caf26a5a`.
+  - Different: Ctrl+D cancels at a key as well. pi takes no notice of it there, and waits on.
+  - Different: after Ctrl+C `serum mcp login` exits with 130, as Serum does elsewhere. pi exits with 1.
 - 2027-01-02 · **No warning about paid Anthropic usage.** pi warns once that a Claude plan's login is billed per token
   (`maybeWarnAboutAnthropicSubscriptionAuth` in `interactive-mode.ts` at `65caf26a5a`), and `warnings.anthropicExtraUsage` turns
   that off.
