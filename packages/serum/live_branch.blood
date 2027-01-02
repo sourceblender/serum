@@ -1,0 +1,71 @@
+namespace serum
+
+fn git_directory(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let here = folder.clone()
+    loop {
+        let mark = std.path.join(here, ".git")
+        let is_there = std.sys.Fs.exists(mark) catch { std.sys.IoError { .. } => false }
+        if is_there {
+            // It's a file in a worktree, and a folder otherwise.
+            let pointer = std.sys.Fs.read_text(mark) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .Some(mark) }
+            if pointer.starts_with("gitdir: ") {
+                let target = pointer["gitdir: ".len()..].trim().clone()
+                return .Some(if target.starts_with("/") { target.clone() } else { std.path.join(here, target) })
+            }
+        }
+        let parent = std.path.parent(here) catch { NotFound { .. } => return .None }
+        if parent == here || parent.is_empty() { return .None }
+        here = parent
+    }
+}
+
+/// The branch watcher in pi-blood footer.blood reads HEAD and the table list. A linked
+/// worktree can have its own reftable as well as the repository's shared one.
+struct BranchWatch {
+    branch: Option<str> = .None,
+    tables: Option<(str, str, str)> = .None,
+}
+
+fn BranchWatch.refresh(mut watch: BranchWatch, folder: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let before = watch.branch.clone()
+    watch.branch = watch.read(folder)
+    before != watch.branch
+}
+
+fn BranchWatch.read(mut watch: BranchWatch, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let old = watch.tables.take()
+    let git = git_directory(folder) ?? return .None
+    let head = (std.sys.Fs.read_text(std.path.join(git, "HEAD")) ?? return .None).trim().clone()
+    if head.is_empty() { return .None }
+    if !head.starts_with("ref: refs/heads/") { return .Some("detached") }
+    let branch = head["ref: refs/heads/".len()..].clone()
+    if branch != ".invalid" { return .Some(branch) }
+
+    // Only ask git on a change. A failed read is retried on the next poll.
+    let common = (std.sys.Fs.read_text(std.path.join(git, "commondir")) ?? "").trim().clone()
+    let shared = if common.starts_with("/") { common.clone() } else { std.path.join(git, common) }
+    let local = std.sys.Fs.read_text(std.path.join(git, "reftable/tables.list")) ?? ""
+    let other = if common.is_empty() { "" } else { std.sys.Fs.read_text(std.path.join(shared, "reftable/tables.list")) ?? "" }
+    if !local.is_empty() || !other.is_empty() {
+        watch.tables = .Some((git.clone(), local, other))
+        if old == watch.tables { return watch.branch.clone() }
+    }
+    let asked = std.sys.Command {
+        args: ["--no-optional-locks", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd: folder.clone(),
+        timeout_ns: 5_000_000_000,
+        ..std.sys.command("git")
+    }
+    let said = std.sys.Process.run(asked) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { watch.tables = .None; return .Some("detached") } }
+    let name = std.text.from_utf8_lossy(said.stdout).trim().clone()
+    .Some(if name.is_empty() { "detached" } else { name })
+}
+
+/// Keep filesystem and git calls off the input and signal loops. Closing the channel wakes the task.
+fn follow_branch(folder: str, stop: std.sync.Channel<bool>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) needs { std.sys.Fs, std.sys.Process, terminal.TermWakeSys } {
+    let watch = BranchWatch {}
+    while !stop.is_closed() {
+        if watch.refresh(folder) { send_chat_event(.Branch(watch.branch.clone()), output, waker) }
+        let _ = stop.recv_timeout(500_000_000)
+    }
+}

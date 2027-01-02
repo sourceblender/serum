@@ -101,17 +101,45 @@ fn ServerChoice.pick(choice: ServerChoice, name: str, known: Vec<str>, mut inter
     .Ok(choice.able[at].clone())
 }
 
+/// What to say about a command, and whether that is `info`, a `warning` or an `error`. `silent` is for the chat alone.
+struct ServerSaid {
+    text: str,
+    kind: str = "info",
+}
+
+/// What a command came to.
+enum ServerStep {
+    Said(ServerSaid),
+    /// Someone has to sign in first.
+    SignIn { server: serum.mcp.Server, client: serum.mcp.Client },
+}
+
 /// Does what `/mcp` says, with `asked` after it, and gives what to say.
 fn Talk.about_servers(mut t: Talk, asked: str, mut interrupt: Interrupt) -> str needs { serum.extensions.Engine, Show, Inquiry, Hands, serum.mcp.Fleet, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     t.renew_servers()
+    if asked.trim().is_empty() { return t.server_menu(mut interrupt) }
+    match t.servers.step(asked, mut interrupt) {
+        .Said(said) => said.text.clone(),
+        .SignIn { server, client } => {
+            let plan = t.servers.plan
+            let (outcome, by_key) = watch_sign_in(SignIn.Server { server: server.clone(), client: client.clone(), folder: plan.folder.clone(), environment: plan.environment.clone() }, ACCOUNT_SECONDS, mut interrupt)
+            interrupt.look()
+            t.servers.signed_in(server.name, outcome, by_key || interrupt.stopped, interrupt.token()).text
+        }
+    }
+}
+
+/// Does what stands after `/mcp`, up to a sign-in.
+fn TalkServers.step(s: TalkServers, asked: str, mut interrupt: Interrupt) -> ServerStep needs { Inquiry, serum.mcp.Fleet, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let words = asked.split(" ").filter { word => !word.is_empty() }
-    if words.is_empty() { return t.server_menu(mut interrupt) }
-    let name = if words.len() > 1 { words[1].clone() } else { "" }
-    if words.len() > 2 || !["login", "logout", "reconnect"].to_vec().contains(words[0]) { return MCP_USAGE }
-    let all = t.servers.all_now().map { one => one.0.clone() }
+    if words.is_empty() || words.len() > 2 || !["login", "logout", "reconnect"].to_vec().contains(words[0]) {
+        return .Said(ServerSaid { text: MCP_USAGE, kind: "warning" })
+    }
+    let asked_name = if words.len() > 1 { words[1].clone() } else { "" }
+    let all = s.all_now().map { one => one.0.clone() }
     let known = all.map { one => one.server.name.clone() }
     let started = all.filter { one => one.state.is_some() }
-    let plan = t.servers.plan
+    let plan = s.plan
     let mine = if words[0] == "reconnect" { started } else {
         started.filter { one => one.server.enabled && serum.mcp.client_of(one.server, plan.environment).is_some() }
     }
@@ -123,23 +151,29 @@ fn Talk.about_servers(mut t: Talk, asked: str, mut interrupt: Interrupt) -> str 
         }).map { one => one.server.name.clone() },
         none: if words[0] == "reconnect" { "No enabled MCP server to reconnect." } else { "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do." },
     }
-    let name = match choice.pick(name, known, mut interrupt) {
+    let name = match choice.pick(asked_name, known, mut interrupt) {
         .Ok(name) => name.clone(),
-        .Err(why) => return why.clone(),
+        .Err(why) => return .Said(ServerSaid { text: why.clone(), kind: if why == NO_SERVER_CHOSEN { "silent" } else if asked_name.is_empty() { "info" } else { "error" } }),
     }
+    let title = "MCP server \"${one_line(name)}\""
     let server = mine.filter({ one => one.server.name == name })[0].server.clone()
-    if words[0] == "reconnect" { return t.servers.connect_again(name, interrupt.token()) ?? "Reconnected to MCP server \"${one_line(name)}\" (${t.servers.words_of(name)})." }
-    let .Some(client) = serum.mcp.client_of(server, plan.environment) else { return choice.none }
-    if words[0] == "logout" {
-        let was_there = client.sign_out() catch { serum.mcp.LoginTrouble { why } => return "Could not sign out of MCP server \"${one_line(name)}\": $why" }
-        // It notices that the login is gone.
-        let _ = t.servers.connect_again(name, interrupt.token())
-        return if was_there { "Signed out of MCP server \"${one_line(name)}\"." } else { "No stored credentials for MCP server \"${one_line(name)}\"." }
+    if words[0] == "reconnect" {
+        if s.connect_again(name, interrupt.token()) is .Some(why) { return .Said(ServerSaid { text: why, kind: "error" }) }
+        return .Said(ServerSaid { text: "Reconnected to $title (${s.words_of(name)})." })
     }
-    let (outcome, by_key) = watch_sign_in(SignIn.Server { server, client, folder: plan.folder.clone(), environment: plan.environment.clone() }, ACCOUNT_SECONDS, mut interrupt)
-    interrupt.look()
-    if outcome.is_good && t.servers.connect_again(name, interrupt.token()) is .Some(why) { return "Signed in, but $why" }
-    if !outcome.is_good && (by_key || interrupt.stopped) { LOGIN_STOPPED } else { outcome.text }
+    let .Some(client) = serum.mcp.client_of(server, plan.environment) else { return .Said(ServerSaid { text: choice.none }) }
+    if words[0] == "login" { return .SignIn { server, client } }
+    let was_there = client.sign_out() catch { serum.mcp.LoginTrouble { why } => return .Said(ServerSaid { text: "Could not sign out of $title: $why", kind: "error" }) }
+    // It notices that the login is gone.
+    let _ = s.connect_again(name, interrupt.token())
+    .Said(ServerSaid { text: if was_there { "Signed out of $title." } else { "No stored credentials for $title." } })
+}
+
+/// Connects to the server `name` after a sign-in, and gives what to say. Someone may have `stopped` it.
+fn TalkServers.signed_in(s: TalkServers, name: str, outcome: Outcome, stopped: bool, stop: std.tasks.CancelToken) -> ServerSaid needs { serum.mcp.Fleet } {
+    if !outcome.is_good { return if stopped { ServerSaid { text: LOGIN_STOPPED } } else { ServerSaid { text: outcome.text.clone(), kind: "error" } } }
+    if s.connect_again(name, stop) is .Some(why) { return ServerSaid { text: "Signed in, but $why", kind: "error" } }
+    ServerSaid { text: outcome.text.clone() }
 }
 
 /// Opens a new connection to `name`, and gives why if that fails.
