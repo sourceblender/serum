@@ -71,6 +71,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills, prompt files and themes, and install what's missing.
+- `-e npm:<package>` and `-e git:<repository>` try a package for one run.
 - Themes also come from `themes` in settings, from extensions (`themePaths`) and from `--theme`. `--no-themes` leaves the others out.
 - Extensions can add options to the command line with `pi.registerFlag` and read them with `pi.getFlag`. `serum --help` lists them.
 - `serum config` turns extensions, skills, prompts and themes on and off, for you or with `-l` for one project.
