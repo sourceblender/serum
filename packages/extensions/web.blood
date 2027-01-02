@@ -113,6 +113,22 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 			}
 		}
 		[Symbol.asyncIterator](options) { return this.values(options); }
+		async pipeTo(to, { preventClose = false, preventAbort = false, preventCancel = false, signal } = {}) {
+			const reader = this.getReader(), writer = to.getWriter();
+			let stop;
+			const stopped = new Promise((_, reject) => { stop = () => reject(signal.reason); if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true }); });
+			stopped.catch(() => {});
+			try {
+				for (;;) {
+					await Promise.race([writer.ready, stopped]);
+					let next;
+					try { next = await Promise.race([reader.read(), stopped]); } catch (error) { if (!preventAbort) await writer.abort(error).catch(() => {}); if (signal?.aborted && !preventCancel) await reader.cancel(error).catch(() => {}); throw error; }
+					if (next.done) { if (!preventClose) await writer.close(); return; }
+					try { await writer.write(next.value); } catch (error) { if (!preventCancel) await reader.cancel(error).catch(() => {}); throw error; }
+				}
+			} finally { signal?.removeEventListener("abort", stop); reader.releaseLock(); writer.releaseLock(); }
+		}
+		pipeThrough({ readable, writable }, options) { this.pipeTo(writable, options).catch(() => {}); return readable; }
 		tee() {
 			const reader = this.getReader(), gone = [false, false], controllers = [];
 			let reading;
@@ -126,6 +142,95 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 			}));
 		}
 	}
+
+	// What somebody writes to. One piece goes after the other.
+	class WritableStream {
+		#sink; #state = "open"; #error; #writer = null; #last; #most; #waiting = 0; #ready = Promise.withResolvers(); #closed = Promise.withResolvers(); #stop = new AbortController();
+		constructor(sink = {}, strategy) {
+			this.#sink = sink;
+			this.#most = strategy?.highWaterMark ?? 1;
+			this.#closed.promise.catch(() => {});
+			this.#ready.promise.catch(() => {});
+			this.#ready.resolve();
+			this.controller = { error: (why) => this.#fail(why), signal: this.#stop.signal };
+			Object.defineProperty(this, "controller", { enumerable: false });
+			this.#last = (async () => { await sink.start?.(this.controller); })().catch((error) => this.#fail(error));
+		}
+		get locked() { return this.#writer !== null; }
+		#fail(why) { if (this.#state === "failed" || this.#state === "closed") return; this.#state = "failed"; this.#error = why; this.#closed.reject(why); if (this.#waiting >= this.#most) this.#ready.reject(why); else { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); this.#ready.reject(why); } }
+		#next(run) { const mine = this.#last.then(async () => { if (this.#state === "failed") throw this.#error; try { return await run(); } catch (error) { this.#fail(error); throw error; } }); this.#last = mine.catch(() => {}); return mine; }
+		#write(chunk) {
+			if (this.#state === "failed") return Promise.reject(this.#error);
+			if (this.#state !== "open") return Promise.reject(Object.assign(new TypeError("Invalid state: WritableStream is closed"), { code: "ERR_INVALID_STATE" }));
+			if (++this.#waiting === this.#most) { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); }
+			return this.#next(() => this.#sink.write?.(chunk, this.controller)).then(() => { if (--this.#waiting < this.#most) this.#ready.resolve(); });
+		}
+		#close() {
+			if (this.#state === "failed") return Promise.reject(this.#error);
+			if (this.#state !== "open") return Promise.reject(Object.assign(new TypeError("Invalid state: WritableStream is closed"), { code: "ERR_INVALID_STATE" }));
+			this.#state = "closing";
+			return this.#next(() => this.#sink.close?.()).then(() => { this.#state = "closed"; this.#closed.resolve(); });
+		}
+		async #abort(why) { if (this.#state === "closed" || this.#state === "failed") return; this.#fail(why); this.#stop.abort(why); await this.#last; await this.#sink.abort?.(why); }
+		abort(why) { if (this.#writer) return Promise.reject(Object.assign(new TypeError("Invalid state: WritableStream is locked"), { code: "ERR_INVALID_STATE" })); return this.#abort(why); }
+		close() { if (this.#writer) return Promise.reject(Object.assign(new TypeError("Invalid state: WritableStream is locked"), { code: "ERR_INVALID_STATE" })); return this.#close(); }
+		getWriter() {
+			if (this.#writer) throw Object.assign(new TypeError("Invalid state: WritableStream is locked"), { code: "ERR_INVALID_STATE" });
+			const stream = this, mine = (run) => (...args) => stream.#writer === writer ? run(...args) : Promise.reject(Object.assign(new TypeError("Invalid state: Writer is not bound to a WritableStream"), { code: "ERR_INVALID_STATE" }));
+			const writer = {
+				write: mine((chunk) => stream.#write(chunk)), close: mine(() => stream.#close()), abort: mine((why) => stream.#abort(why)), releaseLock() { if (stream.#writer === writer) stream.#writer = null; },
+				get ready() { return stream.#ready.promise; }, get closed() { return stream.#closed.promise; }, get desiredSize() { return stream.#state === "failed" ? null : stream.#state === "closed" ? 0 : stream.#most - stream.#waiting; },
+			};
+			return this.#writer = writer;
+		}
+	}
+	class TransformStream {
+		#readable; #writable;
+		constructor(by = {}, writing) {
+			let out, asked = Promise.withResolvers();
+			const controller = {
+				enqueue: (chunk) => out.enqueue(chunk), error: (why) => { out.error(why); this.#writable.controller.error(why); asked.resolve(); },
+				terminate: () => { out.close(); this.#writable.controller.error(new TypeError("Invalid state: TransformStream has been terminated")); asked.resolve(); }, get desiredSize() { return out.desiredSize; },
+			};
+			this.#readable = new ReadableStream({
+				start(one) { out = one; },
+				pull() { asked.resolve(); },
+				cancel: async (why) => { asked.resolve(); this.#writable.controller.error(why); await by.cancel?.(why); },
+			});
+			this.#writable = new WritableStream({
+				start: () => by.start?.(controller),
+				// As much goes in as somebody takes out.
+				write: async (chunk) => {
+					if (out.desiredSize <= 0) { asked = Promise.withResolvers(); await asked.promise; }
+					try { if (by.transform) await by.transform(chunk, controller); else out.enqueue(chunk); } catch (error) { out.error(error); throw error; }
+				},
+				close: async () => { try { await by.flush?.(controller); } catch (error) { out.error(error); throw error; } if (out.desiredSize !== null) { try { out.close(); } catch {} } },
+				abort: async (why) => { out.error(why); await by.cancel?.(why); },
+			}, writing);
+		}
+		get readable() { return this.#readable; }
+		get writable() { return this.#writable; }
+	}
+	class TextDecoderStream extends TransformStream {
+		constructor(encoding = "utf-8", options) {
+			const decoder = new TextDecoder(encoding, options);
+			super({ transform(chunk, controller) { const text = decoder.decode(chunk, { stream: true }); if (text) controller.enqueue(text); }, flush(controller) { const text = decoder.decode(); if (text) controller.enqueue(text); } });
+			Object.assign(this, { encoding: decoder.encoding, fatal: decoder.fatal, ignoreBOM: decoder.ignoreBOM });
+		}
+	}
+	class TextEncoderStream extends TransformStream {
+		constructor() {
+			// The first half of a character can come with one piece and the second with the next.
+			let half = "";
+			super({
+				transform(chunk, controller) { const text = half + chunk, cut = /[\ud800-\udbff]$/.test(text) ? 1 : 0; half = text.slice(text.length - cut); if (text.length > cut) controller.enqueue(new TextEncoder().encode(text.slice(0, text.length - cut))); },
+				flush(controller) { if (half) controller.enqueue(new Uint8Array([0xef, 0xbf, 0xbd])); },
+			});
+			this.encoding = "utf-8";
+		}
+	}
+	class CountQueuingStrategy { constructor({ highWaterMark }) { this.highWaterMark = highWaterMark; } size() { return 1; } }
+	class ByteLengthQueuingStrategy { constructor({ highWaterMark }) { this.highWaterMark = highWaterMark; } size(chunk) { return chunk.byteLength; } }
 
 	const { all: kinds, bytesIn, sent: sentForm, read: readForm, typeText } = __blobs(Buffer, (bytes) => streamOf({ bytes }));
 	delete globalThis.__blobs;
@@ -278,7 +383,7 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 			return new Request(this.url, { ...this.#about, ...(stream && { body: stream, duplex: "half" }) });
 		}
 	}
-	for (const [Kind, name] of Object.entries({ Headers, Request, Response, ReadableStream }).map(([name, Kind]) => [Kind, name])) tag(Kind, name);
+	for (const [Kind, name] of Object.entries({ Headers, Request, Response, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream }).map(([name, Kind]) => [Kind, name])) tag(Kind, name);
 
 	const MOST_REDIRECTS = 20;
 	// Where no web server is, but something that could misunderstand a request (https://fetch.spec.whatwg.org/#port-blocking).
@@ -374,6 +479,6 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 		}
 	};
 	Object.assign(node("node:buffer"), { Blob: kinds.Blob, File: kinds.File, atob, btoa });
-	return { all: { ReadableStream, Headers, Request, Response, ...kinds }, fetchWith };
+	return { all: { ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, CountQueuingStrategy, ByteLengthQueuingStrategy, Headers, Request, Response, ...kinds }, fetchWith };
 })(__node);
 "##
