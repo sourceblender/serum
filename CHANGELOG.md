@@ -19,6 +19,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
+- Claude works without a key on a server that has an identity, by workload identity federation.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
