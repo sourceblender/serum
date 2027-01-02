@@ -349,6 +349,7 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("write some")) return write_some(ctx, number, atoll(a), bytes);
     if (IS("fstat")) return fstat(number, &st) < 0 ? refuse(ctx, errno) : stat_of(ctx, &st);
     if (IS("ftruncate")) return DONE(ftruncate(number, (off_t)atoll(a)));
+    if (IS("isatty")) return JS_NewBool(ctx, isatty(number));
     if (IS("fsync")) return DONE(fsync(number));
     if (IS("fchmod")) return DONE(fchmod(number, (mode_t)atoi(a)));
     if (IS("link")) return DONE(link(a, b));
