@@ -2057,3 +2057,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/self_update.blood`: **a command of your own for `serum update`**, from pi's
+  `getConfiguredSelfUpdateArgv` and `runConfiguredSelfUpdate` at `65caf26a5a`.
+  - Different: the variable is `SERUM_SELF_UPDATE_COMMAND`. A command meant for pi would install pi.
+  - Different: the chat tells of a new version only when Serum can be updated, by the installer or such a command.
