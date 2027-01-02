@@ -329,7 +329,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T265 | todo | Truncating and slicing keep styles, close links and never split a character. | tui.md:20 | tui/truncate-to-width, ca/truncate-to-width, tui/slice-graphemes, tui/regression-slice-by-column-ansi-order, ca/truncate-surrogates | - |
 | T266 | todo | Wrapping keeps colors, backgrounds and OSC 8 links across line breaks. | tui.md:20 | tui/wrap-ansi | - |
 | T267 | todo | Terminal size falls back to `COLUMNS` and `LINES`, and refreshing it after resume tolerates refused signals. | - | tui/terminal, tui/regression-sigwinch-kill-eacces | - |
-| T268 | todo | Tool output is stripped of ANSI control sequences, including ones split across chunks. | - | ca/ansi-utils | Serum shows the sequences as text (`\e[31m`) in tool output. `!` commands are clean |
+| T268 | matched | Tool output is stripped of ANSI control sequences, including ones split across chunks. | - | ca/ansi-utils | `tool_output_tests.blood` checks split controls, restored results without calls and separate codemode text blocks. `tools/user_shell_tests.blood` covers chunked commands. `parity/reconcile_terminal.py` compares colored bash output with Pi. |
 
 ## Markdown
 
