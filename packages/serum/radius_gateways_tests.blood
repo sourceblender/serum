@@ -1,0 +1,199 @@
+/// Tests for Radius and gateways like it (pi `ai/test/radius-provider.test.ts`, `ai/test/radius-oauth.test.ts` and
+/// `test/radius.test.ts`). Nothing here asks a real one.
+namespace serum
+
+fn one_of_gateway(id: str, more: str = "") -> str {
+    "{\"id\":\"$id\",\"name\":\"The $id\",\"reasoning\":true,\"input\":[\"text\"],\"cost\":{\"input\":1,\"output\":2,\"cacheRead\":0,\"cacheWrite\":0},\"contextWindow\":9000,\"maxTokens\":900$more}"
+}
+
+/// What a gateway answers that has chat models with `ids`, and recommends the one called `best`.
+fn gateway_offers(ids: Vec<str>, best: str = "", more: str = "", address: str = "https://radius.pi.dev/v1") -> serum.ai.Fetched {
+    let word = if best.is_empty() { "" } else { ",\"defaultModel\":\"$best\"" }
+    answer(200, "{\"baseUrl\":\"$address\",\"models\":[${std.text.join(ids.map { id => one_of_gateway(id) }, ",")}]$word$more}")
+}
+
+/// The gateways' lists, with what stands in the files now, and what was asked for.
+fn ask_gateways(refresh: Refresh, answers: Vec<serum.ai.Fetched>) -> (Vec<Catalog>, Vec<serum.ai.FetchRequest>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let found = provide { serum.ai.Fetch.Canned(answers.clone(), asked.share()) } { load_provider_catalogs(refresh, read_models_file()) }
+    let requests = asked.with_mutex { seen => seen.clone() }
+    std.sync.Shared.release_mutex(move asked)
+    (found, requests)
+}
+
+fn with_files(models: str, auth: str = "{}") needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+    std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+    std.sys.write_text("/home/me/.serum/agent/auth.json", auth)?
+}
+
+/// The model a run starts with, and what there is to say about it.
+fn run_starts(ask: ModelAsk, start: Option<StartModel>, answers: Vec<serum.ai.Fetched>) -> (str, Vec<serum.ai.FetchRequest>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let line = provide { serum.ai.Fetch.Canned(answers.clone(), asked.share()) } {
+        try {
+            let got = first_run_model(LiteLLMConfig {}, ask, start)?
+            "${got.model.provider}/${got.model.id} ${got.config.api_base} ${got.config.api_key}${got.config.own.key}${if got.config.allow_http { " http" } else { "" }} ${got.warning ?? ""}"
+        } catch {
+            NoSuchModel { message } => message,
+        }
+    }
+    let requests = asked.with_mutex { seen => seen.clone() }
+    std.sync.Shared.release_mutex(move asked)
+    (line.trim().clone(), requests)
+}
+
+test "radius: everyone's models are there before the gateway was asked, and its own list takes their place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["RADIUS_API_KEY"])?) } {
+        let (usual, none) = ask_gateways(.Never, [])
+        assert usual.len() == 1 && usual[0].provider == "radius" && usual[0].models.len() == 43 && usual[0].recommended.is_none() && none.is_empty()
+        assert usual[0].models.all { model => model.api == "pi-messages" && model.base_url == "https://radius.pi.dev/v1" && model.context_window.is_some() }
+        let (live, asked) = ask_gateways(.WhenOld, [gateway_offers(["a", "b"], "b")])
+        assert ids(live[0]) == ["a", "b"] && live[0].live && live[0].failure.is_none() && live[0].recommended == .Some("b")
+        assert live[0].models[0].name == "The a" && live[0].models[0].max_tokens == .Some(900) && live[0].models[0].abilities.reasoning == .Some(true)
+        assert asked.len() == 1 && asked[0].url == "https://radius.pi.dev/v1/config" && asked[0].api_key == "sk-secret" && !asked[0].allow_http && !asked[0].allow_private_ips
+        // What it recommended then doesn't count later.
+        for refresh in [Refresh.Never, Refresh.WhenOld] {
+            let (kept, quiet) = ask_gateways(refresh, [])
+            assert ids(kept[0]) == ["a", "b"] && kept[0].recommended.is_none() && quiet.is_empty()
+        }
+        for entry in std.sys.Fs.list("/home/me/.serum/agent/lists")? {
+            assert !std.sys.Fs.read_text("/home/me/.serum/agent/lists/${entry.name}")?.contains("sk-secret")
+        }
+        // Another account may use other models.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("RADIUS_API_KEY", "other")])?) } {
+            assert ask_gateways(.Never, []).0[0].models.len() == 43
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        let (nobody, quiet) = ask_gateways(.Now, [gateway_offers(["a"])])
+        assert nobody.is_empty() && quiet.is_empty()
+    }
+}
+
+test "radius: entries that make no sense are left out, and trouble keeps the last list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["RADIUS_API_KEY"])?) } {
+        let good = one_of_gateway("ok", ",\"thinkingLevelMap\":{\"high\":\"most\"},\"lab\":\"x\"")
+        let odd = [good.replace("\"name\":\"The ok\",", ""), good.replace("900,", "\"900\","), good.replace("9000", "null"), good.replace("true", "1"), good.replace("[\"text\"]", "\"text\""), good.replace("\"id\":\"ok\"", "\"id\":5"), "null", "7", "[]"]
+        let (sieved, _) = ask_gateways(.Now, [answer(200, "{\"baseUrl\":\"https://radius.pi.dev/v1\",\"models\":[${std.text.join(odd.to_vec(), ",")},$good],\"defaultModel\":9}")])
+        assert ids(sieved[0]) == ["ok"] && sieved[0].recommended == .Some("") && sieved[0].models[0].thinking_level_map.len() == 1
+        let long = std.text.join(Vec.filled(600, "é"), "")
+        for (trouble, said) in [
+            (answer(500, " out\u{1b}[2J\n "), "Could not load Radius config from https://radius.pi.dev: 500: out?[2J"), (answer(403, long), "Could not load Radius config from https://radius.pi.dev: 403: ${std.text.join(Vec.filled(256, "é"), "")}…"),
+            (answer(200, "<html>"), "Invalid Radius config from https://radius.pi.dev"), (answer(200, "{\"models\":[]}"), "Invalid Radius config from https://radius.pi.dev"),
+            (answer(200, "{\"baseUrl\":\"https://x.test\"}"), "Invalid Radius config from https://radius.pi.dev"), (down(), "Could not load Radius config from https://radius.pi.dev: connection refused"),
+        ] {
+            std.sys.Clock.Test.advance(std.time.seconds(5 * 60 * 60))
+            let (kept, asked) = ask_gateways(.WhenOld, [trouble.clone()])
+            std.test.assert_eq_str("why", kept[0].failure ?? "", said)
+            assert ids(kept[0]) == ["ok"] && !kept[0].live && kept[0].recommended == .Some("") && asked.len() == 1
+            // It isn't asked again at once.
+            let (still, none) = ask_gateways(.WhenOld, [])
+            assert ids(still[0]) == ["ok"] && still[0].failure.is_none() && none.is_empty()
+        }
+    }
+}
+
+test "radius: gateways of one's own have lists of their own, and a key never goes to another one" {
+    let models = r#"{"providers":{"g1":{"oauth":"radius","baseUrl":"http://one.test/v1","apiKey":"k1"},"g2":{"oauth":"radius","name":"Second","baseUrl":"http://one.test","apiKey":"$K2"},"g3":{"oauth":"radius","baseUrl":"https://three.test"}}}"#
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("K2", "k2"), ("RADIUS_API_KEY", "public")])?) } {
+        with_files(models)?
+        let (all, asked) = ask_gateways(.WhenOld, [gateway_offers(["r"]), gateway_offers(["a"], "", "", "http://one.test/v1"), gateway_offers(["b"], "", "", "http://one.test/v1")])
+        let seen = std.text.join(asked.map { one => "${one.url} ${one.api_key} ${one.allow_http} ${one.allow_private_ips}" }, "; ")
+        // The third has no key, and Radius's own isn't for it.
+        std.test.assert_eq_str("asked", seen, "https://radius.pi.dev/v1/config public false false; http://one.test/v1/config k1 true true; http://one.test/v1/config k2 true true")
+        std.test.assert_eq_str("lists", std.text.join(all.map { one => "${one.provider}:${std.text.join(ids(one), ",")}" }, " "), "radius:r g1:a g2:b")
+        let (kept, none) = ask_gateways(.Never, [])
+        std.test.assert_eq_str("kept", std.text.join(kept.map { one => "${one.provider}:${std.text.join(ids(one), ",")}" }, " "), "radius:r g1:a g2:b")
+        assert none.is_empty()
+        assert read_models_file().without_key(std.sys.Env.vars(), ModelAsk { model: "g3/x" }) == ["No API key found for g3. Save one with \"serum auth login g3\"."]
+    }
+    // A key that was saved for one address, and another stands in the file now.
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        let auth = r#"{"g":{"type":"api_key","key":"saved","origins":["https://one.test"]}}"#
+        with_files(r#"{"providers":{"g":{"oauth":"radius","baseUrl":"https://one.test/v1"}}}"#, auth)?
+        let (there, asked) = ask_gateways(.Now, [gateway_offers(["a"], "", "", "https://one.test/v1")])
+        assert there.len() == 1 && ids(there[0]) == ["a"] && asked.len() == 1 && asked[0].api_key == "saved"
+        with_files(r#"{"providers":{"g":{"oauth":"radius","baseUrl":"https://two.test/v1"}}}"#, auth)?
+        let (gone, none) = ask_gateways(.Now, [gateway_offers(["a"])])
+        assert gone.is_empty() && none.is_empty()
+        // No command is run for a list.
+        with_files(r#"{"providers":{"g":{"oauth":"radius","baseUrl":"https://two.test/v1","apiKey":"!cat key"}}}"#)?
+        let (quiet, nobody) = ask_gateways(.Now, [gateway_offers(["a"])])
+        std.test.assert_msg((quiet[0].failure ?? "").starts_with("Serum can't run a command for a key") && quiet[0].models.is_empty() && nobody.is_empty(), quiet[0].failure ?? "")
+    }
+}
+
+test "radius: a run starts with the saved model, then the one that is recommended, then the usual one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["RADIUS_API_KEY", "DEEPSEEK_API_KEY"])?) } {
+        let usual = "deepseek-v4.1-flash"
+        let at = "https://radius.pi.dev/v1 sk-secret"
+        let (any, mine) = (ModelAsk { model: "" }, Option.Some(StartModel { provider: "radius", id: "a" }))
+        let (first, asked) = run_starts(any, .None, [gateway_offers(["a", "b", usual.clone()], "b")])
+        // Looking for the lists is enough to know.
+        assert first == "radius/b $at" && asked.len() == 1
+        // The saved list doesn't say, so it's asked again.
+        let (again, more) = run_starts(any, .None, [gateway_offers(["a", "b", usual.clone()], "a")])
+        assert again == "radius/a $at" && more.len() == 1 && more[0].limit_ms == 5_000
+        assert run_starts(any, mine, []).0 == "radius/a $at"
+        std.test.assert_eq_str("not allowed", run_starts(any, .None, [gateway_offers(["a", usual.clone()], "gone")]).0, "radius/$usual $at")
+        // One that is newer than the saved list.
+        let (new, looked) = run_starts(any, .Some(StartModel { provider: "radius", id: "new" }), [gateway_offers(["a", "new", usual.clone()], "a")])
+        assert new == "radius/new $at" && looked.len() == 1
+        std.test.assert_eq_str("down", run_starts(any, .None, [down()]).0, "radius/$usual $at Could not refresh the Radius model catalog.")
+        // Nothing of this account's is the one or the other. The next provider has its usual one.
+        assert run_starts(any, .None, [gateway_offers(["a"])]).0.starts_with("deepseek/deepseek-v4-pro ")
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("RADIUS_API_KEY", "sk-secret"), ("DEEPSEEK_API_KEY", "sk-secret"), ("SERUM_OFFLINE", "1")])?) } {
+            let (offline, none) = run_starts(any, .None, [gateway_offers(["a"], "a")])
+            assert offline.starts_with("deepseek/") && none.is_empty()
+            // With everyone's list it's the usual one, offline too.
+            provide { std.sys.MemFs } { assert run_starts(any, .None, []).0 == "radius/$usual $at" }
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        with_files(r#"{"providers":{"g":{"oauth":"radius","baseUrl":"http://one.test/team/v1","apiKey":"k"}}}"#)?
+        let told = "http://one.test/elsewhere"
+        assert run_starts(ModelAsk { model: "" }, .None, [gateway_offers(["a", "b"], "b", "", told)]).0 == "g/b $told k http"
+        // Without a word it's the first.
+        assert run_starts(ModelAsk { model: "" }, .None, [gateway_offers(["a", "b"], "", "", told)]).0 == "g/a $told k http"
+    }
+}
+
+test "radius: models.json adds to a gateway's models, and the gateway says where its own are" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        with_files(r#"{"providers":{"g":{"oauth":"radius","baseUrl":"https://one.test/v1","apiKey":"k","modelOverrides":{"a":{"name":"Mine"}},"models":[{"id":"own"},{"id":"far","baseUrl":"https://one.test/far"}]}}}"#)?
+        let (all, _) = ask_gateways(.Now, [gateway_offers(["a"], "", "", "https://one.test/told")])
+        let seen = std.text.join(all[0].models.map { model => "${model.id} ${model.name} ${model.api} ${model.base_url}" }, "; ")
+        std.test.assert_eq_str("models", seen, "a Mine pi-messages https://one.test/told; own own pi-messages https://one.test/v1; far far pi-messages https://one.test/far")
+    }
+    // A plain address moves Radius itself, its list and its key too.
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["RADIUS_API_KEY"])?) } {
+        with_files(r#"{"providers":{"radius":{"baseUrl":"https://proxy.test/v1"}}}"#)?
+        let (all, asked) = ask_gateways(.Now, [gateway_offers(["a"])])
+        assert all[0].models[0].base_url == "https://proxy.test/v1" && asked.len() == 1 && asked[0].url == "https://proxy.test/v1/config"
+    }
+}
+
+test "radius: models that decide or draw come from the gateway, too" {
+    let entry = "\"name\":\"N\",\"input\":[\"text\",\"image\",\"sound\"],\"cost\":{\"input\":1,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}"
+    let more = ",\"decision\":[{\"id\":\"d\",$entry,\"contextWindow\":5},{\"id\":\"no\",$entry}],\"images\":[{\"id\":\"i\",$entry,\"output\":[\"image\",\"sound\"]},{\"id\":\"no\",$entry,\"output\":[\"text\"]}]"
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["RADIUS_API_KEY"])?) } {
+            let context = std.json.Value.parse(r#"{"input":[{"type":"text","text":"x"}]}"#)?
+            let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+            let run = std.tasks.CancelSource.new()
+            defer run.close()
+            provide { serum.ai.Fetch.Canned([gateway_offers(["a"], "", more), answer(400, "no")], asked.share()) } {
+                let file = read_models_file()
+                assert gateway_media(.Never, file).len() == 19
+                let found = file.media(gateway_media(.WhenOld, file)).filter { model => model.provider == "radius" }
+                let seen = std.text.join(found.map { model => "${model.kind} ${model.id} ${model.api} ${model.base_url} ${(model.entry.get("input") ?? std.json.Value.Null).encode()}${(model.entry.get("output") ?? std.json.Value.Null).encode()}" }, "; ")
+                std.test.assert_eq_str("models", seen, r#"classifier d pi-decision https://radius.pi.dev/v1 ["text","image","sound"]null; image i pi-image https://radius.pi.dev/v1 ["text","image"]["image"]"#)
+                let _ = file.ask_media(found[1], context, serum.ai.MediaOptions {}, run.token())
+            }
+            let sent = asked.with_mutex { seen => seen.clone() }
+            std.sync.Shared.release_mutex(move asked)
+            assert sent.len() == 2 && sent[1].url == "https://radius.pi.dev/v1/image" && sent[1].api_key == "sk-secret"
+        }
+    }
+}
