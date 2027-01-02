@@ -95,7 +95,13 @@ Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Comma
 wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
+editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
+makes that `"fork"` or `"none"`.
+
+Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
+`$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
+shell's `fg` brings it back. Native Windows can't do that.
 
 | Key | What it does |
 |---|---|
