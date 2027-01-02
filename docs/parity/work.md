@@ -150,10 +150,10 @@ See [README.md](README.md) for how to read and update a row.
 | W95 | todo | Agent subscribers receive every event in order and are awaited before the run is considered settled | - | agent/agent | packages/agent/README.md |
 | W96 | matched | `beforeToolCall` can block a call and `afterToolCall` can replace its result | - | agent/agent-loop | packages/agent/README.md. `agent/agent_loop_tests` "runToolCall validates, runs the hooks, and reports failures as error outcomes", "should allow afterToolCall to mark a tool batch as terminating" |
 | W97 | matched | `finishTurn` can end the run or force another turn after each turn | - | agent/agent-loop | packages/agent/README.md. `agent/agent_loop_tests` "action:end skips queue polling and next-turn preparation", "makes exactly one context-only request when no natural request satisfies continuation" |
-| W98 | todo | `transformContext` and `convertToLlm` rewrite the conversation just before each request without changing stored messages | - | agent/agent-loop | packages/agent/README.md |
-| W99 | todo | Applications can add their own message types and decide how they are converted for the model | - | agent/agent-loop | TypeScript declaration merging; packages/agent/README.md |
+| W98 | different | `transformContext` and `convertToLlm` rewrite the conversation just before each request without changing stored messages | - | agent/agent-loop | Serum is a program, not a TypeScript library. Extensions change the messages with the `context` event. `packages/agent` has `transform_context`: agent/agent_loop_tests "should apply transform_context before the provider request" |
+| W99 | different | Applications can add their own message types and decide how they are converted for the model | - | agent/agent-loop | Serum is a program, not a TypeScript library. Extensions add messages of their own, which reach the model as the user's (C230) |
 | W100 | todo | Tool definitions infer their argument types from a TypeBox schema | - | agent/agent-tool-typebox | compile-time TypeScript feature |
-| W101 | todo | `streamProxy` sends model requests through an application's own HTTP server and rebuilds the stream locally | - | agent/proxy | packages/agent/README.md |
+| W101 | different | `streamProxy` sends model requests through an application's own HTTP server and rebuilds the stream locally | - | agent/proxy | Serum is a program, not a TypeScript library. It is for apps in a browser that have no keys |
 | W102 | matched | `runToolCall` executes one tool call through the same validation and hooks as the loop | - | agent/agent-loop | packages/agent/README.md. `agent/agent_loop_tests` "runToolCall validates, runs the hooks, and reports failures as error outcomes" and the four after it |
 | W103 | matched | Tool results record how long the tool ran | extensions.md:613 | agent/agent-loop | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: successful read records durationMs. |
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
@@ -241,7 +241,7 @@ See [README.md](README.md) for how to read and update a row.
 | W161 | matched | Opening a file that is not a Pi session fails without overwriting it | - | ca/session-manager/file-operations, ca/session-file-invalid | `an empty file becomes a session, and any other file that is not one is left alone` |
 | W162 | matched | Very large session files load without hitting string size limits | - | ca/session-manager/file-operations | `a session file of a gigabyte opens` |
 | W163 | matched | Session discovery follows symlinked session folders | - | ca/suite/regressions/7497-session-discovery-symlink | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. `--continue` and `--session` with an ID |
-| W164 | todo | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | The store does this. The fork during a tool call (W172) is pending |
+| W164 | different | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | Serum is a program, not a TypeScript library. `--no-session` keeps one in memory (C81), and a fork during a tool call is W172 |
 | W165 | matched | SDK users can list sessions for one folder or for all folders | extensions.md:1428 | ca/session-manager/file-operations, ca/suite/regressions/7497-session-discovery-symlink | `SessionManager.list` and `listAll`. `list_sessions` and `list_all_sessions`; `the working folder's sessions come first, and an exact ID beats the start of one` |
 
 ## Session tree
@@ -372,7 +372,7 @@ See [README.md](README.md) for how to read and update a row.
 | W257 | todo | Each resource records where it came from: user, project, package or temporary | extensions.md:1789 | ca/source-info, ca/resource-loader | `sourceInfo` is there, but every prompt and skill is `local` and `temporary` in it |
 | W258 | matched | Broken resource fields in a package manifest are ignored while valid ones still load | - | ca/suite/regressions/7187-malformed-package-manifest, ca/resource-loader | `resources/found_tests`: pi's answers for manifests with wrong fields |
 | W259 | matched | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | `resources_tests "a skill needs a description, and an odd name is only a warning"`, `settings_save_tests`, and mcp.json, trust.json and auth.json tried with the built program |
-| W260 | todo | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | - |
+| W260 | different | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | Serum is a program, not a TypeScript library. The command line adds and leaves out resources |
 | W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi (`resources/themes_tests`), but aren't watched yet |
 
 ## Extension loading
@@ -391,7 +391,7 @@ See [README.md](README.md) for how to read and update a row.
 | W271 | todo | Timers and connections should start in `session_start` and stop in `session_shutdown`, because extension functions can run without a session | extensions.md:252 | - | advice; Pi does not enforce it |
 | W272 | todo | Extension modules are cached for repeated loads in one folder until a reload, while the extension function runs again each time | - | ca/suite/regressions/extension-factory-cache | Serum runs the module again for each session |
 | W273 | matched | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | Serum: `one that can't load says why, and the others still do`. As in pi, the program then stops with code 1 |
-| W274 | todo | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | - |
+| W274 | different | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | Serum is a program, not a TypeScript library. Extensions come from files and packages |
 | W275 | matched | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | As T301 |
 | W276 | todo | The bundled example extensions load and work | extensions.md:3316 | ca/git-merge-and-resolve-extension, ca/input-transform-streaming-example, ca/plan-mode-extension, ca/plan-mode-utils, ca/subagent-extension, ca/suite/regressions/8261-subagent-project-trust, ca/jev-router-example, ca/tool-renderer-examples, ca/trigger-compact-extension, ca/compaction-extensions-example | examples are TypeScript |
 
@@ -609,11 +609,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W452 | todo | `CodemodeSandbox` runs scripts with an application's own tools and globals in a worker | - | codemode/sandbox | packages/codemode/README.md |
+| W452 | different | `CodemodeSandbox` runs scripts with an application's own tools and globals in a worker | - | codemode/sandbox | Serum is a program, not a TypeScript library. Scripts run in the codemode tool, with the session's tools |
 | W453 | todo | Results separate script, timeout, abort and sandbox errors and list every call as ok, failed or cancelled | - | codemode/sandbox | packages/codemode/README.md |
-| W454 | todo | An application can limit how many workers live at once, and a stopped worker lets the process exit promptly | - | codemode/worker-lifetime | packages/codemode/README.md; Bun may exit later |
-| W455 | todo | `InlineCodemodeSandbox` runs scripts without a worker, bounded by an interrupt budget | - | codemode/portable | packages/codemode/README.md |
-| W456 | todo | `RemoteCodemodeSandbox` runs the script on a remote host and the tools at the caller | - | codemode/portable | packages/codemode/README.md; built for Cloudflare |
-| W457 | todo | `sandbox.start()` runs a script deterministically from a fixed clock and seed, so it can be replayed | - | codemode/deterministic | packages/codemode/README.md |
+| W454 | different | An application can limit how many workers live at once, and a stopped worker lets the process exit promptly | - | codemode/worker-lifetime | Serum is a program, not a TypeScript library. The program's own limit is W448 |
+| W455 | different | `InlineCodemodeSandbox` runs scripts without a worker, bounded by an interrupt budget | - | codemode/portable | Serum is a program, not a TypeScript library. Scripts run in the codemode tool |
+| W456 | different | `RemoteCodemodeSandbox` runs the script on a remote host and the tools at the caller | - | codemode/portable | Serum is a program, not a TypeScript library. Scripts run in the codemode tool, on the same machine |
+| W457 | different | `sandbox.start()` runs a script deterministically from a fixed clock and seed, so it can be replayed | - | codemode/deterministic | Serum is a program, not a TypeScript library. Scripts run in the codemode tool |
 | W458 | matched | JSON Schemas are turned into readable TypeScript signatures for the model | - | codemode/declarations | packages/codemode/README.md. Serum: `a lookup answers what pi answers` |
-| W459 | todo | `parseCodemodeSource` and a grammar for script input are exported | - | codemode/source | packages/codemode/README.md |
+| W459 | different | `parseCodemodeSource` and a grammar for script input are exported | - | codemode/source | Serum is a program, not a TypeScript library. The codemode tool reads the source itself (W424, W427) |
