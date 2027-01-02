@@ -73,3 +73,155 @@ fn codex_refusal(status: u16, body: str, now_ms: i64) -> str {
     let said = litellm_string_field(error, "message")
     if said.is_empty() { whole } else { said }
 }
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// `model` with what this API does for everyone: a tool that isn't strict says `null`, and all may be strict unless the
+/// model is said not to take that.
+fn codex_model(model: Model) -> Model {
+    let quirks = ResponsesCompat { strict_tools: !model.responses_compat.never_strict, strict_or_null: true, ..model.responses_compat }
+    Model { responses_compat: quirks, ..model.clone() }
+}
+
+/// How hard to think, in the host's word. With thinking off that is said too, unless the model has no word for it.
+fn codex_effort(model: Model, options: RequestOptions) -> Option<str> {
+    if model.abilities.reasoning != .Some(true) { return .None }
+    if options.reasoning_effort is .Some(level) { return .Some(level_word(model, level)) }
+    match level_entry(model, "off") { .Some(entry) => entry.word, .None => .Some("none") }
+}
+
+/// The input without the first effort it tells of, and without those that change nothing. The first one goes in
+/// `reasoning`, and stays the same there for the whole conversation, so that the cache holds (pi `effortBaseline`).
+fn with_first_effort_apart(items: Vec<str>) -> (Vec<str>, Option<str>) {
+    let out: Vec<str> = []
+    let first: Option<str> = .None
+    let last = ""
+    for item in items {
+        if !item.starts_with("{\"type\":\"configuration_update\"") {
+            out.push(item.clone())
+            continue
+        }
+        if item == last { continue }
+        last = item.clone()
+        if first.is_some() {
+            out.push(item.clone())
+        } else {
+            first = .Some(litellm_string_field(inside(std.json.Value.parse(item) ?? std.json.Value.Null, "reasoning"), "effort"))
+        }
+    }
+    (out, first)
+}
+
+/// The JSON body (pi `buildRequestBody`).
+pub fn build_codex_body(asked: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    let model = codex_model(asked)
+    let quirks = model.responses_compat
+    let messages = messages_in_place(model, context.messages)
+    let named = named_tools(quirks, messages)
+    let prompt = ItemOptions { grammars: grammar_arguments(model, messages), covered: named.covered, effort: effort_update(model, options), loose: options.loose_tools }
+    let (items, first) = with_first_effort_apart(convert_to_items(model, messages, prompt))
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("store", "false")
+    body.set("stream", "true")
+    body.set("input", litellm_json_array(items))
+    body.set("text", "{\"verbosity\":\"low\"}")
+    body.set("include", "[\"reasoning.encrypted_content\"]")
+    if options.session() is .Some(session) {
+        body.set("prompt_cache_key", litellm_json_string(first_chars(session, 64)))
+    }
+    body.set("tool_choice", if options.chosen() is .Some(choice) { choice.encode() } else { "\"auto\"" })
+    body.set("parallel_tool_calls", "true")
+    let ceiling = if options.max_tokens > 0 { options.max_tokens } else { model.max_tokens ?? 0 }
+    if ceiling > 0 && quirks.max_output_tokens {
+        body.set("max_output_tokens", litellm_json_number(std.num.max<u64>(fit_answer(model, context.messages, ceiling), MIN_OUTPUT_TOKENS)))
+    }
+    if options.temperature is .Some(value) {
+        body.set("temperature", litellm_json_float(value))
+    }
+    let tools = named.listed.map { tool => responses_tool(tool, quirks, options.loose_tools) }
+    if !tools.is_empty() {
+        body.set("tools", litellm_json_array(tools))
+    }
+    if (if first.is_some() { first } else { codex_effort(model, options) }) is .Some(word) {
+        body.set("reasoning", "{\"effort\":${litellm_json_string(word)},\"summary\":\"auto\"}")
+    }
+    body.text()
+}
+
+/// Why `model` can't be asked, if the sign-in isn't one of ChatGPT's.
+fn codex_problem(model: Model, options: RequestOptions) -> Option<str> {
+    if options.api_key.is_empty() { return .Some("No API key for provider: ${model.provider}") }
+    if codex_account(options.api_key).is_none() { .Some("Failed to extract accountId from token") } else { .None }
+}
+
+fn codex_request(model: Model, context: TranscriptContext, options: RequestOptions) -> WireRequest {
+    WireRequest {
+        url: codex_url(model),
+        body: build_codex_body(model, context, options),
+        zstd: true,
+        headers: codex_headers(model, options, codex_account(options.api_key) ?? ""),
+        allow_http: options.allow_http,
+        allow_private_ips: options.allow_private_ips,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The answer
+// ---------------------------------------------------------------------------
+
+/// An event as it comes (pi `mapCodexEvents`). Failures have their own words here, and there are more names for the end.
+fn StreamState.push_codex_event(mut state: StreamState, data: str) -> ChunkOutcome {
+    let keep = state.read_codex_event(data)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+fn StreamState.read_codex_event(mut state: StreamState, data: str) -> bool {
+    if data.trim().is_empty() || data.trim() == "[DONE]" { return true }
+    let event = std.json.Value.parse(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = .Some("Invalid Codex SSE JSON")
+            return false
+        },
+    }
+    let response = inside(event, "response")
+    match litellm_string_field(event, "type") {
+        "" => true,
+        "error" => {
+            let nested = inside(event, "error")
+            let said = litellm_string_field_opt(event, "message") ?? litellm_string_field(nested, "message")
+            let code = litellm_string_field_opt(event, "code") ?? litellm_string_field(nested, "code")
+            state.failure = .Some("Codex error: ${if !said.is_empty() { said } else if !code.is_empty() { code } else { event.encode() }}")
+            false
+        }
+        "response.failed" => {
+            let said = litellm_string_field(inside(response, "error"), "message")
+            state.failure = .Some(if said.is_empty() { "Codex response failed" } else { said })
+            false
+        }
+        "response.done" | "response.completed" | "response.incomplete" => {
+            state.begin()
+            let _ = state.end_response(as_known(response))
+            false
+        }
+        _ => state.consume_response_event("", data),
+    }
+}
+
+/// `response` without a status that the Responses API doesn't have, and without the tier `fast`, which costs no more here.
+fn as_known(response: std.json.Value) -> std.json.Value {
+    let known = ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].to_vec().contains(litellm_string_field(response, "status"))
+    let fast = litellm_string_field(response, "service_tier") == "fast"
+    object_of(members_of(response).filter { member => !(member.0 == "status" && !known) && !(member.0 == "service_tier" && fast) })
+}
+
+/// What became of the request, with a refusal in Codex's words.
+fn codex_outcome(outcome: WireOutcome, now_ms: i64) -> WireOutcome {
+    let .Some(said) = outcome.failure else { return outcome.clone() }
+    if outcome.status < 300 { return outcome.clone() }
+    let start = "HTTP ${outcome.status} from the provider: "
+    if !said.starts_with(start) { return outcome.clone() }
+    WireOutcome { failure: .Some(codex_refusal(outcome.status, said[start.len()..].clone(), now_ms)), ..outcome.clone() }
+}
