@@ -29,6 +29,7 @@ typedef pthread_mutex_t Lock;
 
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
+int serum_js_zip_begin(JSContext *ctx);
 struct File;
 void serum_js_close_all(struct File *files);
 
@@ -270,7 +271,7 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out)
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
-    if (reaches_out) {
+    if (reaches_out && !serum_js_zip_begin(vm->ctx)) {
         JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
         JS_SetPropertyStr(vm->ctx, g, "__run", JS_NewCFunction(vm->ctx, serum_js_run, "__run", 1));
         JS_SetPropertyStr(vm->ctx, g, "__terminal", JS_NewCFunction(vm->ctx, js_terminal, "__terminal", 1));
@@ -327,6 +328,7 @@ int32_t serum_js_start(uint64_t h, const char *code, size_t len, const char *nam
     JS_FreeValue(vm->ctx, vm->recv);
     vm->recv = take(vm->ctx, g, "__recv");
     JSValue script = eval(vm, code, len, name, name_len);
+    JS_SetAsyncContext(vm->ctx, JS_UNDEFINED);
     JSValue v = JS_IsException(script) ? JS_EXCEPTION : JS_Call(vm->ctx, run, g, 1, &script);
     JS_FreeValue(vm->ctx, script);
     JS_FreeValue(vm->ctx, run);
@@ -341,6 +343,7 @@ int32_t serum_js_recv(uint64_t h, const char *text, size_t len) {
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JSValue f = JS_IsUndefined(vm->recv) ? JS_GetPropertyStr(vm->ctx, g, "__recv") : JS_DupValue(vm->ctx, vm->recv);
     JSValue a = JS_NewStringLen(vm->ctx, text, len);
+    JS_SetAsyncContext(vm->ctx, JS_UNDEFINED);
     JSValue v = JS_IsException(a) ? JS_EXCEPTION : JS_Call(vm->ctx, f, g, 1, &a);
     JS_FreeValue(vm->ctx, a);
     JS_FreeValue(vm->ctx, f);

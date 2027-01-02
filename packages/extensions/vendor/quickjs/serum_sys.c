@@ -11,6 +11,7 @@ struct File {
     int fd;
 };
 struct File **serum_js_files(JSContext *ctx);
+JSValue serum_js_zip(JSContext *ctx, int argc, JSValueConst *argv);
 
 #ifdef _WIN32
 void serum_js_close_all(struct File *files) { (void)files; }
@@ -517,6 +518,12 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("signals")) return numbers_of(ctx, 0);
     if (IS("usage")) return usage(ctx);
     if (IS("person")) return person(ctx);
+    /* What AsyncLocalStorage knows now, and another one in its place. */
+    if (IS("context")) return JS_GetAsyncContext(ctx);
+    if (IS("keep")) {
+        JS_SetAsyncContext(ctx, JS_DupValue(ctx, bytes));
+        return JS_UNDEFINED;
+    }
     /* What has become of a promise: 0 nothing yet, 1 a value, 2 an error. */
     if (IS("promise")) {
         const int state = JS_PromiseState(ctx, bytes);
@@ -616,6 +623,12 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
 /* `__sys(what, text, text, number, bytes)` */
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
+    if (argc && JS_IsString(argv[0])) {
+        const char *what = JS_ToCString(ctx, argv[0]);
+        const int is_zip = what && !strcmp(what, "zip");
+        JS_FreeCString(ctx, what);
+        if (is_zip) return serum_js_zip(ctx, argc, argv);
+    }
     const char *text[3] = { "", "", "" };
     int32_t number = 0;
     JSValue out = JS_EXCEPTION;
