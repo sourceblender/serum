@@ -63,6 +63,15 @@ export default async function () {
 	say("events", await after(zlib.createGunzip(), (one) => one.end(packed)), "|", await after(zlib.createGunzip(), (one) => one.end("nonsense")), "|", await after(zlib.createGunzip(), (one) => one.end(packed.subarray(0, 20))), "|", await after(zlib.createGunzip(), (one) => one.close()), "|", await after(zlib.createInflateRaw(), (one) => { one.write(Buffer.concat([zlib.deflateRawSync("a"), Buffer.from("xyz")])); one.end(); }));
 	const twice = zlib.createDeflate(); twice.reset(); twice.end("x");
 	say("reset", (await Array.fromAsync(twice)).map((one) => one.toString("hex")).join(""), twice instanceof zlib.Deflate, zlib.createGzip().constructor.name, zlib.Gunzip.length);
+	const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms)), all = async (stream: any) => Buffer.concat(await Array.fromAsync(stream) as Buffer[]);
+	const full = zlib.createGunzip(); full.end(zlib.gzipSync(Buffer.alloc(3000000, "a"))); await sleep(30);
+	say("nobody reads", full.readableLength, full.bytesWritten > 0, (await all(full)).length);
+	const ended = zlib.createDeflate({ flush: zlib.constants.Z_FINISH, finishFlush: zlib.constants.Z_SYNC_FLUSH }); ended.end(short); say("stronger", (await all(ended)).toString("hex"));
+	let unwritten: any; say("destroyed", await after(zlib.createGzip(), (one) => { one.write(long); one.write("more", (error: any) => { unwritten = error?.code; }); one.destroy(); }), await sleep(5), unwritten);
+	say("part of a buffer", zlib.deflateSync(new DataView(Buffer.from("0123456789").buffer.slice(0), 2, 3)).toString("hex") === zlib.deflateSync(new Uint8Array(Buffer.from("0123456789").buffer.slice(2, 5))).toString("hex"), zlib.deflateSync(new Uint16Array([1, 2, 3, 4]).subarray(1, 3)).toString("hex"));
+	const turned = zlib.createDeflate({ level: 0 }), much = all(turned); turned.write(long); await new Promise<void>((done) => turned.params(9, zlib.constants.Z_FILTERED, () => done())); turned.end(long); say("other level", sum(await much), zlib.inflateSync(await much).length);
+	const again = zlib.createDeflateRaw({ dictionary: Buffer.from("the quick brown fox") }); again.reset(); again.end(short); say("dictionary again", (await all(again)).toString("hex"));
+	say("two, byte by byte", (await all(Readable.from([...two].map((one) => Buffer.from([one]))).pipe(zlib.createUnzip()))).toString());
 	const made = (zlib as any).Inflate.call(Object.create(zlib.Inflate.prototype));
 	say("without new", made === undefined, typeof new (class extends (zlib as any).Inflate {})()._processChunk);
 
@@ -82,5 +91,6 @@ export default async function () {
 		const back = new Response(new Response(long).body!.pipeThrough(new CompressionStream(format)).pipeThrough(new DecompressionStream(format)));
 		say(`web ${format}`, Buffer.from(await back.arrayBuffer()).equals(long));
 	}
+	say("web, more behind", await new Response(new Response(Buffer.concat([zlib.gzipSync("a"), Buffer.from("more")])).body!.pipeThrough(new DecompressionStream("gzip"))).text().catch((error) => `${error.name} ${error.code}`));
 	say("web wrong", fails(() => new CompressionStream("zip" as any)), await new Response(new Response("nonsense").body!.pipeThrough(new DecompressionStream("gzip"))).text().catch((error) => `${error.name} ${error.code}`), String(new CompressionStream("gzip")));
 }
