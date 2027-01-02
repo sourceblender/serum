@@ -2165,6 +2165,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · A client over RPC that stops reading (C237), in `parity/reconcile_rest.py`, next to pi 1.12.0.
   - Different: a `bash` command of the client waits once nobody takes its output, and goes on when the client reads again. pi
     lets it run to its end. The client gets the same lines either way.
+- 2027-01-02 · Login and logout in a single chat (M37).
+  - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
+    (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
+    The lock on `auth.json` protects concurrent writes. It gives no ordering guarantee for entire login flows across callers.
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
