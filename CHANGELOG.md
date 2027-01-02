@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Extensions can wait for a program with `execSync`, `execFileSync` and `spawnSync`, and lend it the terminal with `tui.stop()` and
+  `tui.start()`. With Pi's example `interactive-shell.ts`, `!vim notes.txt` opens `vim` from the chat.
 - GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
 - Sign in to GitHub Copilot: `serum auth login github-copilot` or `/login`, also at your company's GitHub Enterprise. Serum
   shows a code, turns on the models that your plan leaves undecided, and lists only those that the plan has.

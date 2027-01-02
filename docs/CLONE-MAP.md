@@ -401,7 +401,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: text put in the editor while a component has its place stays there. pi brings back what was there before.
   - Different: a question of Serum itself, such as one for a key, comes before any component.
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
-  - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
+  - 2027-01-02: `tui.stop()` comes back once the chat has let go of the terminal, and `tui.start()` gives it back, so pi's own example
+    `interactive-shell.ts` runs `vim` and `less` from the chat, with the same results in both. Ctrl+C is for the program meanwhile.
+  - Different: when nobody gives the terminal back, the chat does go on: at once if the component failed, and otherwise after Ctrl+C.
+    pi ends without a word.
+  - Different: until `tui.stop()`, a program with `stdio: "inherit"` gets nothing of the terminal. In pi it writes over the chat.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
@@ -1610,7 +1614,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
     model. pi has one line for both.
   - 2027-01-02: programs run in the extensions' own engine (`packages/extensions/spawned.blood`), so they also do while it loads.
-  - Not there yet: a program connected to a file or to another stream, `fork`, and the functions that wait, such as `execSync`.
+  - 2027-01-02, `packages/extensions/waited.blood` and `vendor/quickjs/serum_run.c`: `execSync`, `execFileSync` and `spawnSync`, after
+    Node's documentation. `fixtures/node_waits.txt` is what Node 24 answers to the same 82 calls, and Serum's is the same. The ten
+    seconds that an extension may compute without a pause don't count while it waits. Different: at most three streams.
+  - Not there yet: `fork`, and `spawn` with a file or another stream.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
   sign-in page has the same parameters in both programs, but for the name of the program.
