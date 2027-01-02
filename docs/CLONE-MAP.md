@@ -304,8 +304,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     variables, which need sessions, `!` commands and Windows.
 - 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), which runs ripgrep as pi does. 2,000
   random searches of random folders gave pi's result, details and error. Different on purpose:
-  - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
-    (W67).
+  - `rg` came from the PATH alone until 2027-01-02. See the entry on helper programs.
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
 - 2026-12-31 — `serum.ai` (`packages/ai/providers.blood`): **the model lists of pi's 21 chat-completions
   providers**, from Ant Ling to Z.AI (pi `packages/ai/catalog` and `src/providers`). Pi's generator reads
@@ -330,7 +329,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
   for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
   error. Different on purpose:
-  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
@@ -2382,3 +2380,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
+- 2027-01-02 · `packages/serum/tools/helpers.blood`: **`rg` and `fd` are downloaded when they're missing**, from pi's
+  `utils/tools-manager.ts` at 1.12.0: from the same releases on GitHub, into `bin` in the agent folder, when a chat opens or a tool
+  needs one, and with pi's words.
+  - Different: a download has to have the SHA-256 that GitHub's API gives for it, or it's thrown away. pi checks nothing.
+  - Different: programs on the PATH come first, and Serum's own after them, also for commands. In pi its own come first.
+  - Different: the chat can be used meanwhile. pi takes no input until both are there.
+  - Different: `curl` does the download, as in the installer, and the newest version comes from GitHub's API, which allows 60
+    questions an hour from one address. pi reads it off a redirect.
+  - Not here: pi's advice for Android, where Serum doesn't run.

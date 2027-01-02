@@ -1,0 +1,217 @@
+/// Downloads of `rg` and `fd`, from a server that stands in for GitHub.
+namespace serum.tools
+
+/// Sends the files below `folder`, one caller after the other, until `over`.
+fn serve_files(listener: std.os.Fd, folder: str, over: std.tasks.CancelToken) needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    while !over.is_cancelled() {
+        let came = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(caller) = move came else {
+            let _ = over.wait_timeout(1_000_000)
+            continue
+        }
+        let _ = try send_file(caller, folder)
+        std.sys.Net.close_quiet(move caller)
+    }
+}
+
+fn send_file(caller: std.os.Fd, folder: str) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(caller, false)?
+    let bytes = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(bytes.view_of()).contains("\r\n\r\n") {
+        if std.sys.Net.recv_upto(caller, mut bytes, 4_096)? == 0 { return }
+    }
+    let path = std.text.from_utf8_lossy(bytes.view_of()).split(" ")[1].clone()
+    let Result.Ok(body) = try std.sys.Fs.read("$folder$path") else {
+        std.sys.Net.send(caller, "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")?
+        return
+    }
+    std.sys.Net.send(caller, "HTTP/1.1 200 OK\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n")?
+    std.sys.Net.send(caller, body.view_of())?
+}
+
+/// What a download gives while the server sends what is below `folder/web`. The helpers go to `folder/own`.
+fn download_from(folder: str, helper: Helper, machine: str = "linux/x64") -> Result<str, str> needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let over = stop.token()
+    let web = std.path.join(folder, "web")
+    scope {
+        let server = fork { serve_files(listener, web, over) }
+        let got = helper.download(plan_for(folder, "http://127.0.0.1:$port", machine), .None)
+        stop.cancel()
+        server.join_ok()
+        got
+    }
+}
+
+fn plan_for(folder: str, address: str, machine: str = "linux/x64") -> HelperPlan {
+    HelperPlan { search_path: std.path.join(folder, "bin"), folder: std.path.join(folder, "own"), machine: machine.clone(), other_address: .Some(address.clone()) }
+}
+
+/// Why a download failed.
+fn why_not(folder: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    match download_from(folder, ripgrep())? {
+        .Ok(path) => "got $path",
+        .Err(why) => why,
+    }
+}
+
+/// Makes `folder/bin` with the programs that a download needs, and without the helpers that this machine may have.
+fn only_curl_and_tar(folder: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let bin = std.path.join(folder, "bin")
+    std.sys.Fs.make_dir_all(bin)?
+    for name in ["curl", "tar"] {
+        let place = find_program(name, std.sys.Env.var("PATH") ?? "") ?? ""
+        assert !place.is_empty()
+        std.sys.Fs.symlink(place, std.path.join(bin, name))?
+    }
+}
+
+/// Puts a release on the server: the archive, and what GitHub says about it. Its program says its name.
+fn publish(folder: str, helper: Helper, tag: str, target: str, which: str = "latest", digest: Option<str> = .None) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, NotFound } {
+    let build = "${helper.name}-$tag-$target"
+    put_program(folder, "$build/${helper.program}", "echo this is ${helper.program}")?
+    let files = "$folder/web/${helper.repository}/releases/download/$tag"
+    std.sys.Fs.make_dir_all(files)?
+    let packed = std.sys.Process.run_status(std.sys.Command { args: ["-czf", "$files/$build.tar.gz", "-C", folder.clone(), build.clone()], ..std.sys.command("tar") })?
+    assert packed.status is .Code { code: 0 }
+    let counted = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$files/$build.tar.gz")?.view_of()))
+    put(folder, "web/repos/${helper.repository}/releases/$which", "{\"tag_name\":\"$tag\",\"assets\":[{\"name\":\"other.tar.gz\",\"digest\":\"sha256:00\"},{\"name\":\"$build.tar.gz\",\"digest\":\"${digest ?? "sha256:$counted"}\"}]}")?
+}
+
+test "helpers: a missing one is downloaded from the newest release, checked, and there from then on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            publish(folder, ripgrep(), "15.2.0", "x86_64-unknown-linux-musl")?
+            publish(folder, fd(), "v10.5.2", "x86_64-unknown-linux-musl")?
+            only_curl_and_tar(folder)?
+            let plan = plan_for(folder, "")
+            for helper in [ripgrep(), fd()] {
+                assert helper.found(plan).is_none() && helper.refusal(plan).is_none()
+                let place = "$folder/own/${helper.program}"
+                assert download_from(folder, helper)? is .Ok(path) && path == place
+                assert helper.found(plan) == .Some(place.clone())
+                let ran = std.sys.Process.run_status(std.sys.command(place))?
+                std.test.assert_eq_str("runs", ran.stdout, "this is ${helper.program}\n")
+            }
+            // Nothing of the work is left.
+            assert std.sys.Fs.list("$folder/own")?.len() == 2
+        })?
+    }
+}
+
+test "helpers: one that is installed comes first, also fd under Debian's name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            let plan = HelperPlan { search_path: "$folder/a:$folder/b", folder: "$folder/own", machine: "linux/x64", is_offline: true }
+            for name in ["rg", "fd"] { put_program(folder, "own/$name", "true")? }
+            assert ripgrep().found(plan) == .Some("$folder/own/rg") && fd().found(plan) == .Some("$folder/own/fd")
+            put_program(folder, "b/rg", "true")?
+            put_program(folder, "b/fd", "true")?
+            assert ripgrep().found(plan) == .Some("$folder/b/rg") && fd().found(plan) == .Some("$folder/b/fd")
+            std.sys.Fs.remove("$folder/b/fd")?
+            std.sys.Fs.remove("$folder/own/fd")?
+            put_program(folder, "b/fdfind", "true")?
+            assert fd().found(plan) == .Some("$folder/b/fdfind")
+        })?
+    }
+}
+
+test "helpers: offline, or on a machine without a build, nothing is tried" {
+    let plan = HelperPlan { search_path: "", folder: "/own", machine: "linux/riscv64" }
+    std.test.assert_eq_str("machine", ripgrep().refusal(plan) ?? "", "ripgrep not found. Automatic download is not supported on linux/riscv64. Install ripgrep with your system package manager.")
+    std.test.assert_eq_str("offline", fd().refusal(HelperPlan { is_offline: true, ..plan }) ?? "", "fd not found. Offline mode enabled, skipping download.")
+    for machine in ["darwin/arm64", "darwin/x64", "linux/arm64", "linux/x64"] {
+        assert fd().refusal(HelperPlan { search_path: "", folder: "/own", machine: machine.clone() }).is_none()
+    }
+}
+
+test "helpers: a download that isn't what GitHub published is thrown away, and every failure says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            only_curl_and_tar(folder)?
+            let asset = "ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz"
+            assert why_not(folder)?.contains("404")
+            for (digest, want) in [
+                ("sha256:${std.text.repeat("0", 64)}", "the checksum of $asset isn't the one that GitHub published"),
+                ("", "the release 15.2.0 of BurntSushi/ripgrep has no checksum for $asset"),
+            ] {
+                publish(folder, ripgrep(), "15.2.0", "x86_64-unknown-linux-musl", "latest", .Some(digest.clone()))?
+                std.test.assert_eq_str(digest, why_not(folder)?, want)
+            }
+            // Right, but without the program.
+            put(folder, "web/BurntSushi/ripgrep/releases/download/15.2.0/$asset", "no archive")?
+            let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("no archive").view_of()))
+            put(folder, "web/repos/BurntSushi/ripgrep/releases/latest", "{\"tag_name\":\"15.2.0\",\"assets\":[{\"name\":\"$asset\",\"digest\":\"sha256:$digest\"}]}")?
+            assert why_not(folder)?.contains("tar")
+            for tag in ["../../x", ""] {
+                put(folder, "web/repos/BurntSushi/ripgrep/releases/latest", "{\"tag_name\":\"$tag\",\"assets\":[]}")?
+                std.test.assert_eq_str(tag, why_not(folder)?, "the newest release of BurntSushi/ripgrep has no version")
+            }
+            assert std.sys.Fs.list("$folder/own")?.is_empty()
+            let bare = HelperPlan { search_path: "$folder/none", ..plan_for(folder, "") }
+            assert ripgrep().download(bare, .None) is .Err(why) && why == "curl is not installed"
+        })?
+    }
+}
+
+test "helpers: an Intel Mac gets the fd that still has a build for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            publish(folder, fd(), "v10.3.0", "x86_64-apple-darwin", "tags/v10.3.0")?
+            only_curl_and_tar(folder)?
+            assert download_from(folder, fd(), "darwin/x64")?.is_ok()
+        })?
+    }
+}
+
+test "helpers: grep and find download theirs when they're used, and say so when they can't" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            publish(folder, fd(), "v10.5.2", "x86_64-unknown-linux-musl")?
+            let place = Place { cwd: folder.clone(), home: "/" }
+            only_curl_and_tar(folder)?
+            // curl reads files as well.
+            let plan = plan_for(folder, "file://$folder/web")
+            let found = find_files(schema(r#"{"pattern":"a"}"#), place, plan.search_path, .None, .Some(plan.clone()))?
+            std.test.assert_eq_str("find", serum.ai.user_block_text(found.content), "this is fd")
+            // There is no ripgrep on the server.
+            let none: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try grep_files(schema(r#"{"pattern":"a"}"#), place, plan.search_path, .None, .Some(plan.clone()))
+            assert none is .Err(e) && e.message == "ripgrep (rg) is not available and could not be downloaded"
+            let offline = HelperPlan { is_offline: true, folder: "$folder/empty", ..plan.clone() }
+            let none: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try find_files(schema(r#"{"pattern":"a"}"#), place, plan.search_path, .None, .Some(offline))
+            assert none is .Err(e) && e.message == "fd is not available and could not be downloaded"
+        })?
+    }
+}
+
+test "helpers: commands find Serum's own after the user's programs" {
+    let options = ShellOptions {
+        env: .Some([("PATH", "/usr/bin:/bin"), ("A", "b")]),
+        helpers: .Some(HelperPlan { search_path: "/usr/bin:/bin", folder: "/home/.serum/agent/bin", machine: "linux/x64" }),
+    }
+    assert command_env(options) == .Some(["PATH=/usr/bin:/bin:/home/.serum/agent/bin", "A=b"])
+}
+
+test "TEMPORARY helpers: the real GitHub" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-helpers", { folder =>
+            for machine in ["linux/x64", "linux/arm64", "darwin/arm64", "darwin/x64"] {
+                let plan = HelperPlan { search_path: std.sys.Env.var("PATH") ?? "", folder: "$folder/$machine", machine: machine.clone() }
+                for helper in [ripgrep(), fd()] {
+                    match helper.download(plan, .None) {
+                        .Ok(path) => if machine == "linux/x64" {
+                            let ran = std.sys.Process.run_status(std.sys.Command { args: ["--version"], ..std.sys.command(path) })?
+                            assert ran.stdout.starts_with(helper.name)
+                        },
+                        .Err(why) => std.test.assert_eq_str("$machine ${helper.name}", why, ""),
+                    }
+                }
+            }
+        })?
+    }
+}

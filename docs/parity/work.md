@@ -104,7 +104,7 @@ See [README.md](README.md) for how to read and update a row.
 | W64 | matched | Find returns at most 1000 results by default and adds a notice only when more exist | - | ca/tools | minimum limit is 1; output also capped at 50KB; `find says when there is more` |
 | W65 | matched | Find answers `No files found matching pattern` when nothing matches | - | ca/tools | `find matches names at any depth, and paths from the searched folder` |
 | W66 | matched | Find aborted before it starts never launches fd | - | ca/find-abort-before-spawn | `a cancelled find or ls doesn't start` |
-| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets; `grep` and `find` use `rg` and `fd` from the PATH so far |
+| W67 | matched | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | `helpers: grep and find download theirs when they're used, and say so when they can't`, `helpers: one that is installed comes first, also fd under Debian's name`. The PATH goes before its own folder, see CLONE-MAP |
 
 ## Tool ls
 

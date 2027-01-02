@@ -1,0 +1,179 @@
+/// serum.tools — the programs that `grep` and `find` run, and where they come from when nobody installed them (pi
+/// `utils/tools-manager.ts`).
+///
+/// The ones on `PATH` come first. Without them Serum gets its own from their releases on GitHub, into a folder of its own.
+/// Nothing is kept whose checksum isn't the one that GitHub publishes.
+namespace serum.tools
+
+/// A program that a tool runs.
+pub struct Helper {
+    /// What it's called in what the user reads.
+    pub name: str,
+    program: str,
+    /// Other names that it's installed under.
+    others: Vec<str> = [],
+    /// Whose releases on GitHub have it.
+    repository: str,
+    /// Before the version in the name of a release.
+    tag_start: str = "",
+}
+
+/// Where helpers are looked for, and how missing ones are got.
+pub struct HelperPlan {
+    /// Folders to look in first, as in `PATH`.
+    pub search_path: str,
+    /// Where Serum puts its own.
+    pub folder: str,
+    /// Nothing may be downloaded.
+    pub is_offline: bool = false,
+    /// What they have to run on, in the words of Node.js: `darwin/arm64`.
+    pub machine: str,
+    /// Has the releases instead of GitHub, for a test. May be without TLS.
+    pub other_address: Option<str> = .None,
+}
+
+/// A download that didn't end in a program.
+struct NoHelper { why: str }
+
+const LATEST_SECONDS: u64 = 10
+const DOWNLOAD_SECONDS: u64 = 120
+
+/// A release's description is some hundred kilobytes, and the programs are a few megabytes.
+const HELPER_MAX_BYTES: u64 = 104_857_600
+
+pub fn ripgrep() -> Helper { Helper { name: "ripgrep", program: "rg", repository: "BurntSushi/ripgrep" } }
+
+/// Debian calls it `fdfind`.
+pub fn fd() -> Helper { Helper { name: "fd", program: "fd", others: ["fdfind"], repository: "sharkdp/fd", tag_start: "v" } }
+
+/// The helper in `search_path`.
+fn Helper.installed(helper: Helper, search_path: str) -> Option<str> needs { std.sys.Fs } {
+    if find_program(helper.program, search_path) is .Some(path) { return .Some(path) }
+    for other in helper.others {
+        if find_program(other, search_path) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// The helper, if it's installed or was downloaded before.
+pub fn Helper.found(helper: Helper, plan: HelperPlan) -> Option<str> needs { std.sys.Fs } {
+    helper.installed("${plan.search_path}:${plan.folder}")
+}
+
+/// Why it's not even tried to download the helper.
+pub fn Helper.refusal(helper: Helper, plan: HelperPlan) -> Option<str> {
+    if plan.is_offline { return .Some("${helper.name} not found. Offline mode enabled, skipping download.") }
+    if target_of(plan.machine).is_none() {
+        return .Some("${helper.name} not found. Automatic download is not supported on ${plan.machine}. Install ${helper.name} with your system package manager.")
+    }
+    .None
+}
+
+/// For a tool: the helper, which is downloaded when it has to be.
+fn Helper.ready(helper: Helper, search_path: str, plan: Option<HelperPlan>, signal: Option<std.tasks.CancelToken>) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let .Some(plan) = plan else { return helper.installed(search_path) }
+    if helper.found(plan) is .Some(path) { return .Some(path) }
+    if helper.refusal(plan).is_some() { return .None }
+    let got = helper.download(plan, signal)
+    if signal is .Some(token) && token.is_cancelled() { fail aborted() }
+    match got {
+        .Ok(path) => .Some(path),
+        .Err(_) => .None,
+    }
+}
+
+/// Gets the newest release of the helper, and gives the path of the program or why there's none.
+pub fn Helper.download(helper: Helper, plan: HelperPlan, signal: Option<std.tasks.CancelToken>) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (pid, count) = std.sys.Fs.temp_seed(helper.program)
+    // In the same folder, so that the last step only renames.
+    let work = std.path.join(plan.folder, ".${helper.program}-$pid-$count")
+    let got: Result<str, NoHelper> = try helper.download_in(work, plan, signal)
+    let _ = try std.sys.Fs.remove_tree(work)
+    match got {
+        .Ok(path) => .Ok(path),
+        .Err(NoHelper { why }) => .Err(why),
+    }
+}
+
+fn Helper.download_in(helper: Helper, work: str, plan: HelperPlan, signal: Option<std.tasks.CancelToken>) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { NoHelper } {
+    let target = target_of(plan.machine) ?? ""
+    make_private(work, plan.folder) catch { std.sys.IoError { kind, .. } => fail NoHelper { why: "${kind.message()}: $work" } }
+
+    let api = plan.other_address ?? "https://api.github.com"
+    // The last fd that was known to come with a build for Intel Macs (pi does the same).
+    let which = if helper.program == "fd" && plan.machine == "darwin/x64" { "tags/v10.3.0" } else { "latest" }
+    let about = std.path.join(work, "release.json")
+    fetch_file("$api/repos/${helper.repository}/releases/$which", about, LATEST_SECONDS, plan, signal)?
+    let release = std.json.Value.parse(std.sys.Fs.read_text(about) ?? "") catch { std.json.Bad { .. } => std.json.Value.Null }
+    let tag = serum.ai.field_text(release, "tag_name") ?? ""
+    let version = if tag.starts_with(helper.tag_start) { tag[helper.tag_start.len()..].clone() } else { "" }
+    // It becomes part of addresses and paths.
+    let _ = semver.Version.parse(version) catch { semver.Error { .. } => fail NoHelper { why: "the newest release of ${helper.repository} has no version" } }
+
+    let build = "${helper.name}-$tag-$target"
+    let asset = "$build.tar.gz"
+    let .Some(wanted) = published_checksum(release, asset) else {
+        fail NoHelper { why: "the release $tag of ${helper.repository} has no checksum for $asset" }
+    }
+    let archive = std.path.join(work, "archive.tar.gz")
+    let files = plan.other_address ?? "https://github.com"
+    fetch_file("$files/${helper.repository}/releases/download/$tag/$asset", archive, DOWNLOAD_SECONDS, plan, signal)?
+    let bytes = std.sys.Fs.read(archive) catch { std.sys.IoError { kind, .. } => fail NoHelper { why: "${kind.message()}: $archive" } }
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != wanted {
+        fail NoHelper { why: "the checksum of $asset isn't the one that GitHub published" }
+    }
+
+    // Only the program, whatever else the archive has.
+    run_helper_step("tar", ["-xzf", archive, "-C", work.clone(), "$build/${helper.program}"], plan, signal)?
+    let place = std.path.join(plan.folder, helper.program)
+    std.sys.Fs.rename(std.path.join(std.path.join(work, build), helper.program), place) catch {
+        std.sys.IoError { kind, .. } => fail NoHelper { why: "${kind.message()}: $place" },
+    }
+    place
+}
+
+fn make_private(work: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.create_dir_mode(work, 0o700)?
+}
+
+/// What the builds for `machine` are called. The ones for Linux need no C library.
+fn target_of(machine: str) -> Option<str> {
+    match machine {
+        "darwin/arm64" => .Some("aarch64-apple-darwin"),
+        "darwin/x64" => .Some("x86_64-apple-darwin"),
+        "linux/arm64" => .Some("aarch64-unknown-linux-musl"),
+        "linux/x64" => .Some("x86_64-unknown-linux-musl"),
+        _ => .None,
+    }
+}
+
+/// The SHA-256 that GitHub counted when `asset` was uploaded, in hex.
+fn published_checksum(release: std.json.Value, asset: str) -> Option<str> {
+    let .Some(std.json.Value.List { items }) = release.get_first_view("assets") else { return .None }
+    for item in items.view_of() {
+        if serum.ai.field_text(item, "name") is .Some(name) && name == asset {
+            let digest = serum.ai.field_text(item, "digest") ?? ""
+            return if digest.starts_with("sha256:") { .Some(std.text.lower(digest["sha256:".len()..].clone())) } else { .None }
+        }
+    }
+    .None
+}
+
+/// With curl, as the installer does. It knows the user's proxies and certificates.
+fn fetch_file(address: str, file: str, seconds: u64, plan: HelperPlan, signal: Option<std.tasks.CancelToken>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { NoHelper } {
+    let args: Vec<str> = ["-q", "-fsSL", "--retry", "2", "--max-redirs", "5", "--connect-timeout", "10", "--max-time", "$seconds", "--max-filesize", "$HELPER_MAX_BYTES", "-A", "serum", "-o", file.clone()]
+    if plan.other_address.is_none() {
+        for one in ["--proto", "=https", "--tlsv1.2"] { args.push(one.clone()) }
+    }
+    args.push(address.clone())
+    run_helper_step("curl", args, plan, signal)?
+}
+
+fn run_helper_step(name: str, args: Vec<str>, plan: HelperPlan, signal: Option<std.tasks.CancelToken>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { NoHelper } {
+    let .Some(program) = find_program(name, plan.search_path) else { fail NoHelper { why: "$name is not installed" } }
+    let end = run_program(name, program, args, plan.folder, signal, { _ => true }) catch { serum.agent.ToolError { message } => fail NoHelper { why: message } }
+    if end.code is .Some(0) { return }
+    let said = end.errors.trim()
+    fail NoHelper { why: if said.is_empty() { "$name failed" } else { said.clone() } }
+}
