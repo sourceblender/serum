@@ -21,6 +21,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
+  a tool's call and result, for tools of others as well (`registerToolRenderer`).
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
