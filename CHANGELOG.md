@@ -57,6 +57,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
   also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
   hashes and random values.
+- Extensions can import most of `@earendil-works/pi-coding-agent` now: `generateSummary`, `compact` and what goes with them,
+  `SessionManager`, `SettingsManager`, `loadSkills`, `parseArgs`, `generateDiffString` and 23 of the chat's components, such as
+  `ToolExecutionComponent` and `TreeSelectorComponent`. `Buffer` has all that Node's has, and `node:fs` can open files and read or
+  write parts of them.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 

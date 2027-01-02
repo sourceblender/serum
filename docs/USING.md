@@ -549,6 +549,26 @@ export default function (pi) {
 }
 ```
 
+pi's own functions come along, too. this command sums up your last message and everything after it, without touching the conversation:
+
+```ts
+import { generateSummary } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  pi.registerCommand("catch-me-up", {
+    async handler(_args, ctx) {
+      const messages = ctx.sessionManager.getBranch().filter((entry) => entry.type === "message").map((entry) => entry.message);
+      const from = messages.findLastIndex((message) => message.role === "user");
+      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+      ctx.ui.notify(await generateSummary(messages.slice(from), ctx.model, 2000, auth.apiKey, auth.headers));
+    },
+  });
+}
+```
+
+`SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
+a program around pi, such as `createAgentSession`, isn't.
+
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
 take a second or more.
 
