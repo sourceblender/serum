@@ -372,6 +372,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
   - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
   - Different: a failed edit has one empty line above its error, where pi has two.
+- 2027-01-02 · **Summaries and skills in the chat, which open with a click**, in `packages/serum/chat_folded.blood`, from pi's
+  `components/compaction-summary-message.ts`, `branch-summary-message.ts`, `skill-invocation-message.ts`,
+  `compacted-history-notice.ts` and `renderKeptEntriesBelowNotice` in `interactive-mode.ts` at `65caf26a5a`.
+  - Different: the key that opens them is written as elsewhere in Serum, `Ctrl+O`.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
@@ -1545,8 +1549,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
-  - Serum's chat shows a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
-  - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
   `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
   `65caf26a5a`. Two extensions with ten shortcuts ran in the terminal of pi 1.12.0 and of Serum, with a `keybindings.json` that moves two

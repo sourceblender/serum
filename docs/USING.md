@@ -110,7 +110,7 @@ shell's `fg` brings it back. Native Windows can't do that.
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
 | `Ctrl+T` | show or hide what the model thinks. A click does that for one thought |
-| `Ctrl+O` | open or fold what tools returned. A click does that for one of them |
+| `Ctrl+O` | open or fold what tools returned, summaries and skills. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 

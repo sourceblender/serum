@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
+  Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 
 ### Fixed
 
