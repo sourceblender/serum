@@ -31,6 +31,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- A regular screen mode: with `--tui-mode regular`, or `"tuiMode": "regular"` in your settings, the chat stays in the terminal's own
+  screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 - `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
