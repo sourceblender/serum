@@ -17,11 +17,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`. Signing in to it comes later.
+- iTerm2 shows pictures between the text in regular mode, also those that extensions draw.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
 - The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
-  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session, and RPC clients are told too.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
@@ -70,11 +72,19 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
   also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
   hashes and random values.
+- Extensions can import most of `@earendil-works/pi-coding-agent` now: `generateSummary`, `compact` and what goes with them,
+  `SessionManager`, `SettingsManager`, `loadSkills`, `parseArgs`, `generateDiffString` and 23 of the chat's components, such as
+  `ToolExecutionComponent` and `TreeSelectorComponent`. They can also make a picture smaller, copy text, find a model by a part of
+  its name, and read a project's instructions. `Buffer` has all that Node's has, and `node:fs` can open files and read or
+  write parts of them.
+- Extensions can send forms and files: they have `Blob`, `File` and `FormData` now. So npm packages like `@anthropic-ai/sdk` work.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
+  what an extension set in `process.env`.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
