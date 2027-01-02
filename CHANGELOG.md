@@ -14,6 +14,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
+  send during a summary goes out after it. It used to stay in the queue until you sent something else.
+- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
+  at once. `get_state` says `isCompacting` then.
 
 ## [0.2.0] - 2027-01-02
 
@@ -48,10 +52,6 @@ Serum is still early pre-alpha. It has no built-in sandbox.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
   longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
-- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
-  send during a summary goes out after it. It used to stay in the queue until you sent something else.
-- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
-  at once. `get_state` says `isCompacting` then.
 - An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
