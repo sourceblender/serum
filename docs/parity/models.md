@@ -131,7 +131,7 @@ See [README.md](README.md) for how to read and update a row.
 | M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
 | M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
 | M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
-| M109 | todo | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | - |
+| M109 | matched | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | serum/bedrock_login_tests "a saved token, profile or existing login is what the next prompt uses"; 12 setups with pi and Amazon's library |
 | M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
