@@ -10,6 +10,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Added
+
+- `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
+  extensions suggest arguments for their commands with `getArgumentCompletions`.
+
 ## [0.2.0] - 2027-01-02
 
 Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
@@ -20,9 +26,6 @@ Serum is still early pre-alpha. It has no built-in sandbox.
 
 ### Added
 
-- `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
-- The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
-  extensions suggest arguments for their commands with `getArgumentCompletions`.
 - a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
   Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
 - the questions of such a sign-in keep what you answered before on the screen.
