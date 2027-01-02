@@ -18,6 +18,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Added
 
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
+- Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
+  chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
@@ -32,6 +34,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- A regular screen mode: with `--tui-mode regular`, or `"tuiMode": "regular"` in your settings, the chat stays in the terminal's own
+  screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
@@ -50,6 +54,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02
 
