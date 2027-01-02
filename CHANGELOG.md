@@ -87,6 +87,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- While a failed request waits to be made again, the chat counts down and says which keys stop it. It showed the error with a stray
+  `\n` in it. Compaction and branch summaries say how to stop them too.
 - An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
   the first update in place of the result.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
