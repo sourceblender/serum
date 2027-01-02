@@ -1,0 +1,101 @@
+/// Extensions hear when somebody is asked something, and when that's over. What they hear is what pi 1.12.0 said.
+namespace serum.extensions
+
+/// Runs `/go <way>` for a client that gives `answer` to what it's asked, if there is one. What the client hears, and after it
+/// what the extension said.
+fn said_to_client(file: str, way: str, answer: str, dialogs: bool = true) -> (Vec<str>, Vec<str>) needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.test.Asserts, std.tasks.Tasks } {
+    let (asked, heard): (Vec<str>, str) = ([], "")
+    provide { std.sys.Stdio.Capture } {
+        let extensions = load_extensions(["packages/extensions/fixtures/$file"]).extensions
+        extensions.tell_at_once()
+        extensions.session("{\"cwd\":\"/w\",\"mode\":\"${if dialogs { "rpc" } else { "print" }}\",\"dialogs\":$dialogs}")
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        scope {
+            let token = over.token()
+            let going = fork { extensions.keep_going(token) }
+            let running = fork { extensions.command("/go $way", .None) }
+            let (quiet, open): (u64, Vec<str>) = (0, [])
+            while quiet < 40 {
+                quiet += 1
+                let all = extensions.news()
+                if !all.is_empty() { quiet = 0 }
+                for news in all {
+                    let line = match news {
+                        .ForClient(line) => line.clone(),
+                        .Wrong(failure) => {
+                            std.sys.Stdio.eprintln(failure.line())
+                            continue
+                        }
+                    }
+                    let request = std.json.Value.parse(line) catch { std.json.Bad { .. } => std.json.Value.Null }
+                    let id = field(request, "id").as_str() ?? ""
+                    assert field(request, "type").as_str() == .Some("extension_ui_request") && id.len() == 36
+                    asked.push("< ${line.replace("\"type\":\"extension_ui_request\",\"id\":\"$id\",", "")}")
+                    if ["select", "confirm", "input", "editor"].to_vec().contains(field(request, "method").as_str() ?? "") { open.push(id) }
+                }
+                // Once nothing else is said.
+                if all.is_empty() && !answer.is_empty() {
+                    for id in std.mem.take(mut open) {
+                        // One that nobody asked for, the answer, and one more that comes too late.
+                        extensions.answer_client("{\"id\":\"0\",\"value\":\"wrong\",\"confirmed\":true}")
+                        extensions.answer_client("{\"id\":\"$id\",${answer[1..answer.len()]}")
+                        extensions.answer_client("{\"id\":\"$id\",\"value\":\"again\"}")
+                    }
+                }
+                if !waited() { break }
+            }
+            running.join_ok()
+            over.cancel()
+            going.join_ok()
+        }
+        heard = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    (asked, heard.trim().lines())
+}
+
+test "extensions hear when a wait for the user begins and ends, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let ways = std.sys.Fs.read_text("packages/extensions/test_data/pi_prompt_events.txt")?.trim().split("\n# ")
+        assert ways.len() == 14
+        for recorded in ways {
+            let rows = recorded.lines()
+            let way = rows[0].replace("# ", "").replace("print ", "")
+            let (_, heard) = said_to_client("prompt_events.ts", way, if way == "late" { "" } else { "{\"value\":\"a\",\"confirmed\":true}" }, !recorded.contains("print "))
+            let said = heard.map { line => if line.ends_with(": no start") { "! ui_prompt_start no start" } else { line.clone() } }
+            std.test.assert_eq_str(way, std.text.join(said, "\n"), std.text.join(rows.slice(1, rows.len()), "\n"))
+        }
+    }
+}
+
+test "a client is asked and told what extensions want, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let ways = std.sys.Fs.read_text("packages/extensions/test_data/pi_client_dialogs.txt")?.trim().split("\n# ")
+        assert ways.len() == 32
+        for recorded in ways {
+            let rows = recorded.lines()
+            let words = rows[0].replace("# ", "").split(" ")
+            let answer = std.text.join(words.slice(1, words.len()), " ")
+            let (asked, heard) = said_to_client("client_dialogs.ts", words[0], answer)
+            asked.append_cloned(heard)
+            std.test.assert_eq_str(rows[0], std.text.join(asked, "\n"), std.text.join(rows.slice(1, rows.len()), "\n"))
+        }
+    }
+}
+
+test "once the client is gone, nobody waits for its answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } { provide { std.sys.Stdio.Capture } {
+        let extensions = load_extensions(["packages/extensions/fixtures/client_dialogs.ts"]).extensions
+        extensions.session("{\"cwd\":\"/w\",\"mode\":\"rpc\",\"dialogs\":true}")
+        scope {
+            let running = fork { extensions.command("/go two", .None) }
+            while extensions.news().is_empty() { let _ = waited() }
+            extensions.lose_client()
+            running.join_ok()
+        }
+        let _ = extensions.news()
+        let _ = extensions.command("/go confirm", .None)
+        assert extensions.news().is_empty()
+        std.test.assert_eq_str("said", std.sys.Stdio.Capture.stderr_text()?, "@ got [null,false]\n@ got false\n")
+     } }
+}
