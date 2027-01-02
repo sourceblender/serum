@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
+  answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
+  longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
 - An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
@@ -171,6 +174,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   the list above the prompt offer (`addAutocompleteProvider`), and listen to every key (`onTerminalInput`). A component can say
   what it waits for (`blocked`), and your terminal is told.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
+- Tool output in the chat no longer shows terminal color codes or fragments of links as plain text.
+  Reopened sessions and codemode show separate text blocks on separate lines.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
