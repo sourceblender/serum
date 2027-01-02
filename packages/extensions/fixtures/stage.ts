@@ -1,4 +1,5 @@
 // Components in place of the prompt, on top of the chat and around it. Each command says what its component answered.
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import { Container, type Focusable, matchesKey, Text } from "@earendil-works/pi-tui";
 
 // Says every key it gets, and ends with "q".
@@ -32,11 +33,51 @@ export default function (pi: any) {
 		};
 	})));
 	command("counts", async (_: string, ctx: any) => says(await ctx.ui.confirm("Quick?", "", { timeout: 1900 })));
+	// Keeps "x", makes "a" a "b", and stops at "!".
+	command("listens", async (_: string, ctx: any) => {
+		await new Promise<void>((stopped) => {
+			const stop = ctx.ui.onTerminalInput((data: string) => {
+				if (data === "!") { stop(); stop(); stopped(); }
+				if (data === "?") throw new Error("odd key");
+				return data === "x" || data === "!" ? { consume: true } : data === "a" ? { data: "b" } : undefined;
+			});
+		});
+		says("stopped");
+	});
+	// A prompt of its own: "!" makes it loud, and everything else is pi's.
+	command("own_prompt", async (_: string, ctx: any) => {
+		class Loud extends CustomEditor {
+			handleInput(data: string) { if (data === "!") this.setText(this.getText().toUpperCase()); else super.handleInput(data); }
+			render(width: number) { return [`loud ${this.getText()}`]; }
+		}
+		const make = (tui: any, theme: any, keys: any) => new Loud(tui, theme, keys);
+		ctx.ui.setEditorComponent(make);
+		says([ctx.ui.getEditorComponent() === make, ctx.ui.getEditorText()]);
+		await ctx.ui.confirm("Over it?", "");
+		says(ctx.ui.getEditorText());
+	});
+	// "#" completes numbers, and everything else is as it was, in capitals.
+	command("completes", async (_: string, ctx: any) => {
+		ctx.ui.addAutocompleteProvider((before: any) => ({
+			...before, triggerCharacters: ["$"],
+			async getSuggestions(lines: string[], line: number, column: number, options: any) {
+				const token = lines[line].slice(0, column).match(/[#$]\d*$/)?.[0];
+				if (token) return { prefix: token, items: ["1", "12"].map((number) => ({ value: token[0] + number, label: number, description: "a number" })) };
+				const found = await before.getSuggestions(lines, line, column, options);
+				return found && { ...found, items: found.items.map((item: any) => ({ ...item, label: item.label.toUpperCase() })) };
+			},
+		}));
+	});
+	command("default_prompt", async (_: string, ctx: any) => { ctx.ui.setEditorComponent(undefined); says([ctx.ui.getEditorComponent() ?? null, ctx.ui.getEditorText()]); });
 	command("themed", async (_: string, ctx: any) => says(await ctx.ui.custom((tui: any, theme: any, keys: any, done: any) => {
 		const box = new Container();
 		box.addChild(new Text(theme.fg("accent", `${tui.mode} ${tui.terminal.columns}x${tui.terminal.rows} ${keys.getKeys("tui.select.confirm")}`), 0, 0));
 		return Object.assign(box, { handleInput: done });
 	})));
+	command("waits", async (_: string, ctx: any) => {
+		const over = panel(ctx, "over", { overlay: true, blocked: { kind: "auth", message: "Sign in" } });
+		says([await panel(ctx, "inline", { blocked: { kind: "permission", message: "May I?" } }), await over]);
+	});
 	command("at_once", async (_: string, ctx: any) => says(await ctx.ui.custom((_t: any, _h: any, _k: any, done: any) => { done("early"); return new Text("never"); })));
 	command("fails", async (_: string, ctx: any) => { try { await ctx.ui.custom(() => { throw new Error("no component"); }); } catch (error: any) { says(error.message); } });
 	command("breaks", async (_: string, ctx: any) => says(await ctx.ui.custom(() => ({ render() { throw new Error("can't draw"); }, invalidate() {} })) ?? "nothing"));
