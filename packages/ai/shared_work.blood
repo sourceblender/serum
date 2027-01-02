@@ -1,0 +1,126 @@
+/// serum.ai — what several callers want at the same moment is looked up once (pi
+/// `modes/interactive/model-catalog-refresh.ts`).
+namespace serum.ai
+
+/// What is being looked up, and what came of it for those who still wait.
+pub struct SharedWork {
+    next: u64 = 0,
+    going: std.Map<WorkName, GoingWork> = std.Map.new(),
+    /// By the number of the work.
+    done: std.Map<u64, DoneWork> = std.Map.new(),
+}
+
+/// Work with the same name gives the same result.
+@derive(Eq, Hash)
+pub enum WorkName {
+    Request(FetchRequest),
+    Search(str),
+}
+
+struct GoingWork {
+    number: u64,
+    waiting: u64 = 0,
+}
+
+struct DoneWork {
+    /// `None` when whoever did it was stopped.
+    result: Option<WorkResult>,
+    waiting: u64,
+}
+
+/// What a lookup gives: the answer to a request, or who failed in a search and why.
+pub struct WorkResult {
+    pub answer: Fetched = Fetched {},
+    pub failed: Vec<(str, str)> = [],
+}
+
+/// What a caller has to do.
+pub enum WorkTurn {
+    /// The work, and then [`finish_work`].
+    Work,
+    /// Nothing: someone else did it.
+    Done(WorkResult),
+    /// The caller was stopped while it waited. The work goes on for the others.
+    Stopped,
+}
+
+/// How often someone who waits looks again.
+const WORK_LOOK_NS: u64 = 10_000_000
+
+pub fn no_work() -> std.sync.Shared<std.sync.Mutex<SharedWork>> { std.sync.Shared.new_mutex(SharedWork {}) }
+
+pub fn forget_work(move all: std.sync.Shared<std.sync.Mutex<SharedWork>>) { std.sync.Shared.release_mutex(move all) }
+
+/// Waits while someone else does the work named `key`. When that one is stopped, the next takes over.
+pub fn wait_for_turn(all: std.sync.Shared<std.sync.Mutex<SharedWork>>, key: WorkName, stop: std.tasks.CancelToken) -> WorkTurn needs { std.tasks.Tasks } {
+    loop {
+        let found = all.with_mutex { mut state => state.join(key) }
+        let .Some(number) = found else { return .Work }
+        loop {
+            let stopped = stop.wait_timeout(WORK_LOOK_NS)
+            let done = all.with_mutex { mut state => state.leave(key, number, stopped) }
+            if stopped { return .Stopped }
+            if done is .Some(work) {
+                if work.result is .Some(result) { return .Done(result.clone()) }
+                break
+            }
+        }
+    }
+}
+
+/// Says what came of the work, or with `None` that it was stopped.
+pub fn finish_work(all: std.sync.Shared<std.sync.Mutex<SharedWork>>, key: WorkName, result: Option<WorkResult>) {
+    all.with_mutex { mut state =>
+        if state.going.remove(key) is .Some(going) && going.waiting > 0 {
+            state.done.insert(going.number, DoneWork { result: result.clone(), waiting: going.waiting })
+        }
+    }
+}
+
+/// The number of the work to wait for. `None` for who has to do it.
+fn SharedWork.join(mut all: SharedWork, key: WorkName) -> Option<u64> {
+    if all.going.lookup(key) is .Some(going) {
+        let number = going.number
+        all.going.insert(key.clone(), GoingWork { number, waiting: going.waiting + 1 })
+        return .Some(number)
+    }
+    all.next += 1
+    all.going.insert(key.clone(), GoingWork { number: all.next })
+    .None
+}
+
+/// What came of work `number`, if it's over. Who has seen that, or was `stopped`, waits no more.
+fn SharedWork.leave(mut all: SharedWork, key: WorkName, number: u64, stopped: bool) -> Option<DoneWork> {
+    if all.done.lookup(number) is .Some(done) {
+        if done.waiting > 1 { all.done.insert(number, DoneWork { result: done.result.clone(), waiting: done.waiting - 1 }) }
+        else { let _ = all.done.remove(number) }
+        return .Some(done)
+    }
+    if stopped && all.going.lookup(key) is .Some(going) && going.number == number {
+        all.going.insert(key.clone(), GoingWork { number, waiting: going.waiting - 1 })
+    }
+    .None
+}
+
+/// Like the one around it, but a list that is being fetched isn't fetched a second time: who asks for it meanwhile gets
+/// the same answer. Each caller can be stopped alone.
+pub layer Fetch.Together: Fetch needs { Fetch, std.tasks.Tasks } {
+    let all: std.sync.Shared<std.sync.Mutex<SharedWork>> = no_work()
+    defer forget_work(move all)
+
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        // Only what changes nothing can be shared, and who can't be stopped doesn't wait for another.
+        let .Some(stop) = cancel else { return Fetch.get(request, cancel) }
+        if !request.form.is_empty() || !request.json.is_empty() { return Fetch.get(request, cancel) }
+        let key = WorkName.Request(request.clone())
+        match wait_for_turn(all, key, stop) {
+            .Done(result) => result.answer.clone(),
+            .Stopped => Fetched { failure: .Some("stopped") },
+            .Work => {
+                let answer = Fetch.get(request, cancel)
+                finish_work(all, key, if stop.is_cancelled() { .None } else { .Some(WorkResult { answer: answer.clone() }) })
+                answer
+            },
+        }
+    }
+}
