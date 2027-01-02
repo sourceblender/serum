@@ -122,6 +122,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
+- Scrollbars and search highlights follow your theme. The current match is bold and inverted, and other matches are underlined.
 - Drag the scrollbar or click its track to navigate. Click `Jump to latest message`
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
