@@ -155,7 +155,7 @@ See [README.md](README.md) for how to read and update a row.
 | M130 | matched | OpenCode: requests carry a session header from the session ID | - | ai/opencode-provider-headers, ai/identity, ca/sdk-client-identity | ai/hosts_tests "each model", "a one-off request names no session" |
 | M131 | matched | xAI: every built-in model uses the Responses API with encrypted reasoning | - | ai/xai-responses | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M132 | matched | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | ai/providers_tests "lists, prices, levels and host settings" |
-| M133 | todo | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | Needs code: Serum sends `User-Agent: blood`. A configured header wins, as in Pi 1.12.0 (`parity/reconcile_rest.py`) |
+| M133 | matched | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | `client_identity_tests.blood`: the headers that pi 1.12.0 sent with 72 `models.json` files, with Serum's name. Bedrock gets the same user agent as the others |
 | M134 | todo | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | - |
 | M135 | todo | Radius: an easter-egg animation morphs the pi logo into the Radius logo and offers sign-up only when asked | - | ca/easter-egg-radius | cosmetic |
 
