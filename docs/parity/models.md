@@ -131,7 +131,7 @@ See [README.md](README.md) for how to read and update a row.
 | M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
 | M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
 | M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
-| M109 | todo | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | - |
+| M109 | matched | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | serum/bedrock_login_tests "a saved token, profile or existing login is what the next prompt uses"; 12 setups with pi and Amazon's library |
 | M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
@@ -452,7 +452,7 @@ See [README.md](README.md) for how to read and update a row.
 | M357 | matched | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | Serum: `mcp/connection_tests.blood` |
 | M358 | matched | Field protocol "2026-07-28" pins the stateless revision; the default is auto | mcp.md:30, mcp.md:107 | mcp/client, ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
 | M359 | matched | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
-| M360 | todo | Field description supplies the server's summary for the prompt, tool search and describeNamespace() | mcp.md:30, mcp.md:218 | ca/suite/agent-session-mcp, mcp/naming | - |
+| M360 | matched | Field description supplies the server's summary for the prompt, tool search and describeNamespace() | mcp.md:30, mcp.md:218 | ca/suite/agent-session-mcp, mcp/naming | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. The prompt, `tool_search` and `describeNamespace()` |
 | M361 | matched | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | Serum: `mcp/config_tests.blood` |
 | M362 | matched | env and header values take ${NAME} interpolation or a whole-value !command | mcp.md:78 | ca/resolve-config-value | mcp/settings_tests "variables in a setting", "a command as a setting" |
 | M363 | matched | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | Serum: `mcp/config_tests.blood` |
@@ -476,7 +476,7 @@ See [README.md](README.md) for how to read and update a row.
 | M376 | matched | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | Serum: `mcp/follow_tests.blood`, `mcp talk: a tool that comes back is offered again` |
 | M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | matched | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | Serum: `serum/mcp_talk_tests.blood` |
-| M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
+| M379 | matched | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. serum/brought_servers_tests "brought servers: they come and go as extensions say, and one in the user's file stays" |
 | M380 | matched | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | `built_ins_tests "a conversation has those that are on, and makes room for an extension's"` |
 | M381 | matched | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | `-builtin:mcp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"` |
 | M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |

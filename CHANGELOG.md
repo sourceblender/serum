@@ -28,6 +28,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
+- `serum auth login amazon-bedrock` and `/login` save a bearer token or an AWS profile for Amazon Bedrock, or have it use the AWS
+  login you already have. A saved profile goes before AWS keys and Bedrock tokens in the environment.
 - When Amazon Bedrock refuses a request or breaks off, the session keeps Amazon's error code and request ID, which AWS support
   asks for.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -205,6 +207,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Up and Down remember the prompt column across short lines and wrapped rows.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- The prompt borders follow the current thinking level and switch to the shell color for `!` commands.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
