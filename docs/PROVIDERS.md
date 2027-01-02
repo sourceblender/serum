@@ -549,6 +549,9 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 - when your membership's credits run out and the model goes on with pay-as-you-go credits, serum says so once. the footer shows
   `(sub)` or `(payg)`.
 - signing in with a browser isn't here yet.
+- `serum auth login radius` also adds Radius's own MCP server to the `mcp.json` for all your projects, and that server then uses
+  the same login. if the file has that server already, it only gets the login, in place of a sign-in of its own. another server of
+  yours that is called `radius` stays as it is. `/login radius` in the chat asks you first.
 
 ## what it can't talk to yet
 
@@ -578,7 +581,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
-| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, over plain HTTP. Not yet over WebSocket, and not yet with a sign-in of its own. |
+| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, over a WebSocket or over HTTP with server-sent events. Not yet with a sign-in of its own. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |
