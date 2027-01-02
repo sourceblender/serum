@@ -29,7 +29,7 @@ export default (pi: any) => pi.on("session_start", async () => {
 		const within = (folder: string) => { try { return readdirSync(folder); } catch { return []; } };
 		const ours = (before ?? "").split(":").flatMap((folder) => within(folder).filter((name) => !theirs(name) && runs(join(folder, name)))).sort()[0];
 		console.log(`ours: ${ours !== undefined}`);
-		for (const [name, env] of [["no variables", {}], ["no path", { SEEN: "x" }], ["an undefined path", { PATH: undefined }]] as const) for (const command of [ours, "true"])
+		for (const [name, env] of [["no variables", {}], ["no path", { SEEN: "x" }], ["an undefined path", { PATH: undefined }], ["a path of null", { PATH: null as any }]] as const) for (const command of [ours, "true"])
 			await say(`${name}, ${command === ours ? "ours" : command}`, (done) => { const child = spawn(command, { cwd: at, env }); child.on("error", (error: any) => done(error.code)); child.on("exit", (code) => done(String(code))); });
 		delete process.env.PATH;
 		await say("pi.exec after the path was deleted", async (done) => { const { code } = await pi.exec(ours, [], { cwd: at }); done(String(code)); });
