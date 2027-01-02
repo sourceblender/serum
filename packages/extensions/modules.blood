@@ -1,0 +1,213 @@
+/// What the `import` lines of an extension find: its own files and the packages it brings along, `__modules`. Names are looked up
+/// as Node and pi's loader do it. Sucrase makes `require` of every `import`, so a module that waits while it loads (`await`
+/// outside of a function) is run before those that import it.
+namespace serum.extensions
+
+const MODULES: str = r##"globalThis.__modules = (node, builtin) => {
+	"use strict";
+	const fs = node("node:fs"), path = node("node:path"), url = node("node:url");
+	const ENDS = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".json"];
+	const CORE = new Set("assert async_hooks child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib".split(" "));
+	const Waiting = (async () => {}).constructor;
+	const coded = (code, message) => Object.assign(new Error(message), { code });
+	const isCore = (name) => name.startsWith("node:") || CORE.has(name.split("/")[0]);
+
+	// --- Which file a name stands for
+	const kindOf = (at) => { const found = fs.statSync(at, { throwIfNoEntry: false }); return found?.isFile() ? "file" : found?.isDirectory() ? "folder" : undefined; };
+	const real = (at) => { try { return fs.realpathSync(at); } catch { return at; } };
+	// The package.json of a folder.
+	const manifests = new Map();
+	const manifest = (folder) => {
+		if (!manifests.has(folder)) {
+			const at = path.join(folder, "package.json");
+			let about;
+			if (kindOf(at) === "file") {
+				try { about = JSON.parse(fs.readFileSync(at, "utf8")); } catch (error) { throw coded("ERR_INVALID_PACKAGE_CONFIG", `Invalid package config ${at}: ${error.message}`); }
+			}
+			manifests.set(folder, about);
+		}
+		return manifests.get(folder);
+	};
+	const fileAt = (at) => {
+		if (kindOf(at) === "file") return at;
+		for (const end of ENDS) if (kindOf(at + end) === "file") return at + end;
+		// TypeScript lets people write the name that the file would have once it's compiled.
+		const typed = at.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
+		if (typed !== at && kindOf(typed) === "file") return typed;
+		if (kindOf(at) !== "folder") return;
+		const main = manifest(at)?.main;
+		if (typeof main === "string" && path.join(at, main) !== path.join(at, ".")) {
+			const found = fileAt(path.join(at, main));
+			if (found) return found;
+		}
+		for (const end of ENDS) if (kindOf(path.join(at, `index${end}`)) === "file") return path.join(at, `index${end}`);
+	};
+	// What `exports` or `imports` of a package.json say: a path, null when it's refused, undefined when they don't say.
+	const chosen = (target, star, ways) => {
+		if (typeof target === "string") return target.replaceAll("*", () => star);
+		if (target === null) return null;
+		if (Array.isArray(target)) {
+			for (const one of target) { const found = chosen(one, star, ways); if (found) return found; }
+			return;
+		}
+		if (typeof target !== "object") return;
+		for (const way of Object.keys(target)) {
+			if (way !== "default" && !ways.includes(way)) continue;
+			const found = chosen(target[way], star, ways);
+			if (found !== undefined) return found;
+		}
+	};
+	const listed = (table, name, ways) => {
+		if (Object.hasOwn(table, name) && !name.includes("*")) return chosen(table[name], "", ways);
+		let best;
+		for (const key of Object.keys(table)) {
+			const at = key.indexOf("*");
+			if (at < 0 || !name.startsWith(key.slice(0, at)) || !name.endsWith(key.slice(at + 1)) || name.length < key.length) continue;
+			if (!best || at > best.at) best = { key, at };
+		}
+		return best && chosen(table[best.key], name.slice(best.at, name.length - (best.key.length - best.at - 1)), ways);
+	};
+	const exported = (folder, about, below, isImport) => {
+		const { exports } = about, isTable = typeof exports === "object" && !Array.isArray(exports) && Object.keys(exports)[0]?.startsWith(".");
+		const ways = isImport ? ["import", "require"] : ["require", "import"];
+		for (const way of ways) {
+			const found = listed(isTable ? exports : { ".": exports }, `.${below}`, ["node", way]);
+			if (found) return fileAt(path.join(folder, found));
+		}
+		throw coded("ERR_PACKAGE_PATH_NOT_EXPORTED", below ? `Package subpath '.${below}' is not defined by "exports" in ${path.join(folder, "package.json")}` : `No "exports" main defined in ${path.join(folder, "package.json")}`);
+	};
+	const upwards = function* (folder) { for (;;) { yield folder; const next = path.dirname(folder); if (next === folder) return; folder = next; } };
+	const packaged = (name, from, isImport) => {
+		const [, own, below = ""] = /^(@[^/]+\/[^/]+|[^@/][^/]*)(\/.*)?$/.exec(name) ?? [];
+		if (!own) return;
+		for (const folder of upwards(from)) {
+			const about = manifest(folder);
+			if (!about) continue;
+			// A package can import itself.
+			if (about.name === own && about.exports != null) return exported(folder, about, below, isImport);
+			break;
+		}
+		for (const folder of upwards(from)) {
+			if (path.basename(folder) === "node_modules") continue;
+			const at = path.join(folder, "node_modules", own);
+			if (kindOf(at) !== "folder") continue;
+			const about = manifest(at);
+			const found = about?.exports != null ? exported(at, about, below, isImport) : fileAt(at + below);
+			if (found) return found;
+		}
+	};
+	const inner = (name, from, isImport) => {
+		for (const folder of upwards(from)) {
+			const about = manifest(folder);
+			if (!about) continue;
+			const found = about.imports && listed(about.imports, name, ["node", isImport ? "import" : "require"]);
+			if (!found) break;
+			return found.startsWith("./") ? fileAt(path.join(folder, found)) : packaged(found, folder, isImport);
+		}
+		throw coded("ERR_PACKAGE_IMPORT_NOT_DEFINED", `Package import specifier "${name}" is not defined`);
+	};
+	const find = (name, by, isImport) => {
+		const from = path.dirname(by);
+		if (name.startsWith("file:")) name = url.fileURLToPath(name.replace(/[?#].*$/, ""));
+		const found = name.startsWith("#") ? inner(name, from, isImport) : /^(?:\.\.?(?:\/|$)|\/)/.test(name) ? fileAt(path.resolve(from, name)) : packaged(name, from, isImport);
+		return found && real(found);
+	};
+
+	// --- The modules of one extension. Each runs once.
+	return (entry, code) => {
+		const done = new Map(), made = new Map();
+		const locate = (name, by, isImport) => {
+			const found = find(name, by, isImport);
+			if (found) return found;
+			const stack = [by];
+			throw Object.assign(coded("MODULE_NOT_FOUND", `Cannot find module '${name}'\nRequire stack:\n- ${by}`), { requireStack: stack });
+		};
+		// A package of that name stands in for a module of Node that isn't here.
+		const stands = (name, by) => { try { return name.startsWith("node:") ? undefined : find(name, by, true); } catch { return undefined; } };
+		const compile = (at) => {
+			let one = made.get(at);
+			if (one) return one;
+			if (at.endsWith(".node")) throw new Error(`Serum can't run the native code in ${at}`);
+			const text = (at === entry ? code : fs.readFileSync(at, "utf8")).replace(/^\uFEFF/, "");
+			if (at.endsWith(".json")) {
+				try { one = { value: JSON.parse(text) }; } catch (error) { error.message = `${at}: ${error.message}`; throw error; }
+			} else {
+				const isTyped = /\.[cm]?tsx?$/.test(at), isModule = isTyped || (!at.endsWith(".cjs") && /\b(?:import|export)\b/.test(text));
+				const script = (isModule ? __ts(text, at, isTyped ? undefined : ["imports"]) : text.replace(/^#!.*/, ""))
+					.replace(/\bimport\.meta\b/g, "__meta")
+					.replace(/Promise\.resolve\(\)\.then\(\(\) => (\w+)\(require\(/g, "Promise.resolve().then(() => __later($1)((");
+				const build = (Kind) => new Kind("require", "module", "exports", "__filename", "__dirname", "__meta", "__later", `${script}\n//# sourceURL=${at}`);
+				one = { isModule, needs: isModule ? [...script.matchAll(/\brequire\((['"])([^'"\n]+)\1\)/g)].map((match) => match[2]) : [] };
+				try { one.run = build(Function); }
+				catch (error) {
+					if (!isModule || !/\bawait\b/.test(script)) throw error;
+					try { one.run = build(Waiting); } catch { throw error; }
+					one.waits = true;
+				}
+			}
+			made.set(at, one);
+			return one;
+		};
+		const begin = (at, one) => {
+			const module = { id: at, filename: at, path: path.dirname(at), exports: {}, loaded: false, children: [], paths: [] };
+			done.set(at, module);
+			const meta = { url: url.pathToFileURL(at).href, filename: at, dirname: module.path, resolve: (name) => builtin(name, true) || isCore(name) ? name : url.pathToFileURL(locate(name, at, true)).href };
+			const later = (shape) => async (name) => shape(await bring(String(name), at));
+			return { module, over: one.run.call(module.exports, asker(at, one.isModule), module, module.exports, at, module.path, meta, later) };
+		};
+		const run = (at) => {
+			const before = done.get(at);
+			if (before) return before.exports;
+			const one = compile(at);
+			if (Object.hasOwn(one, "value")) { done.set(at, { exports: one.value }); return one.value; }
+			if (one.waits) throw coded("ERR_REQUIRE_ASYNC_MODULE", `require() can't be used on ${at}: it has an \`await\` outside of a function`);
+			try { const { module } = begin(at, one); module.loaded = true; return module.exports; }
+			catch (error) { done.delete(at); throw error; }
+		};
+		// Runs what `at` imports and has to be waited for. What goes wrong with a name is told when it's imported.
+		const settle = async (at, seen) => {
+			if (seen.has(at)) return;
+			seen.add(at);
+			const one = compile(at);
+			if (!one.isModule) return;
+			for (const name of one.needs) {
+				let next;
+				try { if (own(name, at, true) === undefined) next = find(name, at, true); if (next) compile(next); } catch { continue; }
+				if (next) await settle(next, seen);
+			}
+			if (!one.waits) return;
+			one.over ??= (async () => {
+				try { const { module, over } = begin(at, one); await over; module.loaded = true; }
+				catch (error) { done.delete(at); one.over = undefined; throw error; }
+			})();
+			await one.over;
+		};
+		const bring = async (name, by) => {
+			const mine = own(name, by);
+			if (mine !== undefined) return mine;
+			const at = locate(name, by, true);
+			await settle(at, new Set());
+			return run(at);
+		};
+		const Module = { createRequire: (from) => asker(String(from).startsWith("file:") ? url.fileURLToPath(from) : String(from), false), isBuiltin: isCore, builtinModules: [...CORE] };
+		// What Serum has itself under this name.
+		const own = (name, by, justAsk) => {
+			if (/^(?:node:)?module$/.test(name)) return Module;
+			const mine = builtin(name, justAsk);
+			if (mine !== undefined || !isCore(name)) return mine;
+			// It says so when something of it is used.
+			return stands(name, by) ? undefined : builtin(name, justAsk, true);
+		};
+		const asker = (by, isImport) => {
+			const require = (name) => {
+				const mine = own(String(name), by);
+				return mine !== undefined ? mine : run(locate(String(name), by, isImport));
+			};
+			require.resolve = (name) => builtin(name, true) || isCore(name) ? name : locate(name, by, isImport);
+			require.cache = {};
+			return require;
+		};
+		return (async () => { await settle(entry, new Set()); return run(entry); })();
+	};
+};
+"##
