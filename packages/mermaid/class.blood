@@ -1,0 +1,192 @@
+/// `classDiagram`: boxes with a name, attributes and methods.
+namespace serum.mermaid
+
+/// Longest first, so that `--|>` wins over `--`.
+const CLASS_SIGNS: [str; 14] = [
+    "<|--", "--|>", "<|..", "..|>", "*--", "--*", "o--", "--o", "<--", "-->", "<..", "..>", "--", "..",
+]
+
+fn class_head(end: u8, is_triangle: bool) -> Head {
+    match end {
+        '*' => .FilledDiamond,
+        'o' => .OpenDiamond,
+        '<' | '>' => if is_triangle { .Triangle } else { .Arrow },
+        _ => .None,
+    }
+}
+
+const NO_BODY: i64 = -1
+/// The body of something that couldn't be read.
+const SKIPPED_BODY: i64 = -2
+
+fn annotate(mut g: Graph, i: u64, kind: str) { g.nodes[i].sections[0] = ["«$kind»", generics(g.nodes[i].label)] }
+
+fn add_line(mut lines: Vec<str>, text: str) {
+    if lines.len() < MAX_MEMBERS { lines.push(text.clone()) } else if lines.len() == MAX_MEMBERS { lines.push("…") }
+}
+
+/// An attribute or, with a `(`, a method.
+fn add_member(mut g: Graph, i: u64, raw: str) {
+    if raw.starts_with("<<") {
+        if split_once(raw[2..].clone(), ">>") is .Some((kind, _)) { annotate(mut g, i, trim(kind)) }
+        return
+    }
+    let member = decode_entities(generics(trim(raw)))
+    add_line(mut g.nodes[i].sections[if member.contains("(") { 2 } else { 1 }], member)
+}
+
+fn declare_class(mut g: Graph, token: str) -> Option<u64> {
+    let (id, tags) = take_tags(token)
+    let i = g.node(id, .None, .Rect) ?? return .None
+    if g.nodes[i].sections.is_empty() { g.nodes[i].sections = [[generics(id)], [], []] }
+    g.add_classes(i, tags)
+    .Some(i)
+}
+
+/// The name and the label of `A["Label"]:::tag`, the name with its tag.
+fn labeled_class(name: str) -> (str, str) {
+    if name.is_empty() { return ("", "") }
+    let open = name.find_from("[", std.text.decode_char(name, 0).len) ?? name.len()
+    if has_space(name[..open]) { return (name.clone(), "") }
+    let close = name.len()
+    while close > open + 2 {
+        close -= 1
+        if name.byte(close) != ']' { continue }
+        let is_tag = has_at(name, close + 1, ":::") && name.len() > close + 4 && !has_space(name[close + 1..])
+        if close + 1 == name.len() || is_tag {
+            return ("${name[..open]}${name[close + 1..]}", clean_label(name[open + 1..close]))
+        }
+    }
+    (name.clone(), "")
+}
+
+struct Relation { from: str, to: str, edge: Edge }
+
+/// Where a relation's sign stands, and the sign.
+fn class_sign(st: str) -> Option<(u64, str)> {
+    let quoted = false
+    let at: u64 = 0
+    // Whether an `o` here would belong to a name.
+    let in_name = false
+    while at < st.len() {
+        let one = std.text.decode_char(st, at)
+        // The `..` of a cardinality like "0..*" isn't a dotted line.
+        if st.byte(at) == '"' { quoted = !quoted }
+        for k in 0..CLASS_SIGNS.len() {
+            let sign = CLASS_SIGNS[k]
+            if quoted || !has_at(st, at, sign) { continue }
+            if sign.starts_with("o") && in_name { continue }
+            if sign.ends_with("o") && starts_name(st, at + sign.len()) { continue }
+            return .Some((at, sign.clone()))
+        }
+        in_name = starts_name(st, at)
+        at += one.len
+    }
+    .None
+}
+
+fn starts_name(s: str, at: u64) -> bool {
+    at < s.len() && (s.byte(at) == '_' || std.text.is_alphanumeric(std.text.decode_char(s, at).c))
+}
+
+/// `A "1" --> "*" B : label`
+fn read_relation(st: str) -> Option<Relation> {
+    let (at, sign) = class_sign(st) ?? return .None
+    let from = trim(st[..at])
+    let to = trim(st[at + sign.len()..])
+    let is_triangle = sign.contains("|")
+    let head_from = class_head(sign.byte(0), is_triangle)
+    let head_to = class_head(sign.byte(sign.len() - 1), is_triangle)
+    let edge = Edge { from: 0, to: 0, head_from, head_to, line: line_of(sign) }
+    if from.ends_with("\"") {
+        let quoted = from[..from.len() - 1].clone()
+        if (try std.text.rfind(quoted, "\"")) is .Ok(open) {
+            edge.card_from = quoted[open + 1..].clone()
+            from = trim(quoted[..open])
+        }
+    }
+    if to.starts_with("\"") && (try to.find_from("\"", 1)) is .Ok(close) {
+        edge.card_to = to[1..close].clone()
+        to = trim(to[close + 1..])
+    }
+    if split_colon(to) is .Some((name, label)) {
+        edge.label = decode_entities(trim(label))
+        to = trim(name)
+    }
+    if from.is_empty() || to.is_empty() || has_space(from) || has_space(to) { .None } else { .Some(Relation { from, to, edge }) }
+}
+
+fn read_classes(all: Vec<str>) -> Option<Graph> {
+    let g = Graph {}
+    // The class whose body is open.
+    let body = NO_BODY
+    for i in 1..all.len() {
+        let st = all[i].clone()
+        if body != NO_BODY {
+            if st == "}" { body = NO_BODY } else if body >= 0 { add_member(mut g, body.to_u64(), st) }
+            continue
+        }
+        let (first, rest) = command(st)
+        match first {
+            "direction" => {
+                let parts = words(rest)
+                g.dir = if parts.is_empty() { .Down } else { dir_of(parts[0]) }
+            }
+            "classdef" => g.class_def(rest),
+            "note" | "callback" | "style" | "namespace" | "}" => {}
+            "link" | "click" => g.link(rest),
+            "cssclass" => { if !g.assign(rest.replace("\"", "")) { g.drop(st) } }
+            "class" => { body = read_class(mut g, st, trim(rest)) }
+            _ => read_class_statement(mut g, st),
+        }
+        if !g.truncated.is_empty() { break }
+    }
+    finished(g)
+}
+
+/// `class A`, with a `{` when its members follow. Gives the class whose body it opens.
+fn read_class(mut g: Graph, st: str, rest: str) -> i64 {
+    let opens = rest.ends_with("{")
+    let (name, label) = labeled_class(if opens { trim(rest[..rest.len() - 1]) } else { rest.clone() })
+    // Without a body, `class A focus` gives the class `focus` to A.
+    if !opens && has_space(name) {
+        let _ = g.assign(name)
+        return NO_BODY
+    }
+    if name.is_empty() || has_space(name) {
+        g.drop(st)
+        return if opens { SKIPPED_BODY } else { NO_BODY }
+    }
+    let .Some(i) = declare_class(mut g, name) else { return if opens { SKIPPED_BODY } else { NO_BODY } }
+    if !label.is_empty() {
+        let last = g.nodes[i].sections[0].len() - 1
+        g.nodes[i].sections[0][last] = label.clone()
+        g.nodes[i].label = label
+    }
+    if opens { i.to_i64() } else { NO_BODY }
+}
+
+/// `<<kind>> A`, a relation, or `A : member`.
+fn read_class_statement(mut g: Graph, st: str) {
+    if st.starts_with("<<") {
+        let (kind, after) = split_once(st[2..].clone(), ">>") ?? ("", "")
+        let name = trim(after)
+        if name.is_empty() || has_space(name) { g.drop(st) }
+        else if declare_class(mut g, name) is .Some(i) { annotate(mut g, i, trim(kind)) }
+        return
+    }
+    if read_relation(st) is .Some(relation) {
+        let .Some(from) = declare_class(mut g, relation.from) else { return }
+        let .Some(to) = declare_class(mut g, relation.to) else { return }
+        let edge = relation.edge.clone()
+        edge.from = from
+        edge.to = to
+        let _ = g.add_edge(edge)
+        return
+    }
+    let (before, after) = split_colon(st) ?? ("", "")
+    let name = trim(before)
+    let member = trim(after)
+    if name.is_empty() || has_space(name) || member.is_empty() { g.drop(st) }
+    else if declare_class(mut g, name) is .Some(i) { add_member(mut g, i, member) }
+}

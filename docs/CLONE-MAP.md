@@ -1511,6 +1511,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
   - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
+  `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
+  `65caf26a5a`. Two extensions with ten shortcuts ran in the terminal of pi 1.12.0 and of Serum, with a `keybindings.json` that moves two
+  actions. The warnings are word for word the same, without pi's heading and paths above each. So is what every key does to a draft,
+  from an extension's own prompt too, and a shortcut that is registered later waits for the next start or `/reload` in both.
+  - Different: pi takes a shortcut on Ctrl+Shift+D and never calls it, because its debug log is on that key. Serum says that the
+    key is taken.
+  - Different: pi ends when a handler throws before its first `await`. Serum shows the error, as both do for one that throws later.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -1792,8 +1800,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
   The other languages are checked with highlight.js's own samples, 188 of them.
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
-  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
-    diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
+  - Not there yet: all that extensions can change (T278).
 - 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
   `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
   - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
@@ -1882,13 +1889,29 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
   tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
-  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
-    each time, where pi draws only its changed blocks.
+  - What was drawn stays until its text, the width or the theme changes.
   - 2027-01-01 · T171. The active user theme reloads after a save. Serum checks its file stamp every 250 ms
     in a background task, adapted from pi-blood `Ui.theme_edited`. Pi watches the directory and waits 100 ms.
     Themes outside the user theme directory still need `/reload`.
-  - Not there yet: themes of packages and of the `themes` setting,
-    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+  - Not there yet: themes of packages and of the `themes` setting, and theme colors for
+    the editor, the footer, the scrollbar and search.
+- 2027-01-01 · `packages/mermaid`, and `packages/markdown/code_blocks.blood`: **Mermaid diagrams** (C380, T273), from pi's
+  `packages/coding-agent/src/modes/interactive/components/mermaid.ts`, `settings-manager.ts` and `settings-selector.ts` at
+  `65caf26a5a`, and the package that pi draws with, `lovely-mermaid` 0.3.3. Adapted from the `mermaid*.blood` files of
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`, and corrected with lovely-mermaid's source where the two differed.
+  Blood's own `mermaid` package makes SVG only. `test_data/` has 366 sources with what lovely-mermaid draws and 323 messages with
+  what pi's Markdown shows; `scripts/drawings.mjs` makes them. All come out the same. Compared locally as well: 22,304 random
+  and damaged diagrams and 6,531 messages, all the same.
+  - Different: columns are counted as everywhere in Serum and in pi-tui. lovely-mermaid has its own table, which disagrees
+    for 1,088 characters on their own, such as the vowel signs of Indic scripts, Yijing signs and lone flag letters. Its boxes
+    are crooked there, and Serum's are straight. The files above have none of these.
+  - Different: "Mermaid diagrams" comes after "Notices" in `/settings`, which has fewer rows than pi's, in another order.
+  - Not there yet: pi draws diagrams in summaries of the conversation too. Serum's chat doesn't show summaries (T292).
+- 2027-01-01 · `packages/markdown/draw.blood`, `packages/serum/chat_rows.blood`: **Only changed blocks are drawn again** (T277),
+  from `packages/tui/src/components/markdown.ts` at `65caf26a5a`. While a reply comes in, its blocks before the first change
+  stay as they were drawn.
+  - Different: pi finds a drawn block by its text wherever it stands. Serum reuses the blocks from the first one up to the
+    first change, which is the same while a text grows. The text is still split into blocks anew each time.
 - 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
   `components/settings-selector.ts` at `65caf26a5a`.
   - Different: `/settings` covers the chat in Serum, so the menu shows a few sample lines in the theme under the cursor.
@@ -2088,6 +2111,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a saved `!command` for the key isn't run. Serum says so, and a `$NAME` works.
   - Different: a saved server without a key doesn't get `LLAMA_API_KEY`, unless that is for the same server.
   - Different: an address of Hugging Face that leads to another site isn't followed, so the token stays there.
+- 2027-01-02 · **Leaving the terminal for a while.** Ctrl+G, Ctrl+Z, double Escape and a terminal that is gone, from pi's
+  `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
+  [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
+  `parity/reconcile_step_out.py` does the same in both.
+  - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
+    twice still do.
+  - The temporary folder is called `serum-editor-…`.
 - 2027-01-02 · Small behaviors next to pi 1.12.0, in `parity/reconcile_rest.py`.
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.

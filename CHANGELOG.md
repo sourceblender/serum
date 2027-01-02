@@ -36,10 +36,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
   a tool's call and result, for tools of others as well (`registerToolRenderer`).
 - Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
+- Extensions can have keys of their own in the chat (`registerShortcut`), and what they show goes by your `keybindings.json`.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- Mermaid code blocks are drawn as diagrams in the chat, also while the reply comes in. `markdown.mermaid` in `settings.json` or
+  "Mermaid diagrams" in `/settings` turns that off, or has it wait for the whole reply.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.
@@ -169,6 +172,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Stopping Serum also works while it reads something that never answers, such as a pipe nobody writes to.
 - A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
@@ -179,6 +183,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Such a reply could end as "Its result doesn't fit".
 - When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
 - In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
+- While a long reply comes in, only the part of it that changed is drawn again.
 - When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - The footer follows Git branch changes while the chat is idle, including in linked worktrees and reftable repositories.
