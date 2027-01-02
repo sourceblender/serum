@@ -1,0 +1,176 @@
+/// The events of an answer that is coming in, of the whole transcript before it's sent, and the order of them all.
+namespace serum
+
+const SAW_ALL: str = "@ whole messages,type"
+const UNLED: str = "Handler removed the leading system message; the request has no prompt or initial tool declarations. Keep it at index 0 or replace a dropped prefix with getCurrentSystemMessage()."
+
+/// What the model is sent: who says what, with the prompt as `(prompt)` and what a handler put there, and the tools.
+fn asked_of_model(request: serum.ai.WireRequest) -> str {
+    let body = std.json.decode<std.json.Value>(request.body) catch { std.json.Bad { .. } => return "no JSON" }
+    let said: Vec<str> = []
+    for message in saved_items(body, "messages") {
+        let words = saved_content_text(message)
+        if saved_text(message, "role") == "system" && words.len() > 200 {
+            let more = ["(prompt)", "FORCED", "late words", "PATCH"].to_vec().filter { one => one == "(prompt)" || words.contains(one) }
+            words = std.text.join(more, "+")
+        }
+        said.push("${saved_text(message, "role")}:$words")
+    }
+    let tools = saved_items(body, "tools").map { tool => saved_text(saved_field(tool, "function") ?? std.json.Value.Null, "name") }
+    "${std.text.join(said, " / ")} ${if tools.contains("look") { "with" } else { "without" }} tools"
+}
+
+fn streamed_turn() -> Vec<str> {
+    let out = [
+        r#"{"role":"assistant","reasoning_content":"hm"}"#, r#"{"reasoning_content":" ok"}"#, r#"{"content":"let"}"#, r#"{"content":" me"}"#,
+        r#"{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"look","arguments":"{\"at\":\"he"}}]}"#,
+        r#"{"tool_calls":[{"index":0,"function":{"arguments":"re\"}"}}]}"#,
+    ].to_vec().map { delta => sse(chunk_with_delta("c", "test-model", delta)) }
+    out.push(sse(r#"{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#))
+    out.push(sse("[DONE]"))
+    out
+}
+
+fn said_while(way: str, turns: Vec<Vec<str>>) -> (Vec<str>, Vec<str>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let (err, sent) = extended("request_events.ts", turns, "%$way go")
+    let lines = err.trim().replace("0: serum: Extension", "0: \nserum: Extension").split("\n").filter { line => line != "0: " }.map { line =>
+        let parts = line.split("request_events.ts): ")
+        if line.contains("Extension error") { "! ${parts[parts.len() - 1]}" } else { line.replace("0: ", "") }
+    }
+    (lines, sent.map { one => asked_of_model(one) })
+}
+
+test "request events: a handler sees the answer grow, tool arguments included" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, _) = said_while("stream", [streamed_turn(), canned_text_turn()])
+        let all = "assistantMessageEvent,message,type"
+        // Pi 1.12.0 says the same, but its message may be ahead of what it tells.
+        let wanted: Vec<str> = [
+            "start \"\" pending",
+            "thinking_start 0 \"\" | () | $all contentIndex,partial,type",
+            "thinking_delta 0 \"hm\" | (hm) | $all contentIndex,delta,partial,type",
+            "thinking_delta 0 \" ok\" | (hm ok) | $all contentIndex,delta,partial,type",
+            "text_start 1 \"\" | (hm ok)+ | $all contentIndex,partial,type",
+            "text_delta 1 \"let\" | (hm ok)+let | $all contentIndex,delta,partial,type",
+            "text_delta 1 \" me\" | (hm ok)+let me | $all contentIndex,delta,partial,type",
+            "toolcall_start 2 \"\" | (hm ok)+let me+look{} | $all contentIndex,partial,type",
+            "toolcall_delta 2 \"{\\\"at\\\":\\\"he\" | (hm ok)+let me+look{\"at\":\"he\"} | $all contentIndex,delta,partial,type",
+            "toolcall_delta 2 \"re\\\"}\" | (hm ok)+let me+look{\"at\":\"here\"} | $all contentIndex,delta,partial,type",
+            "thinking_end 0 \"hm ok\" | (hm ok)+let me+look{\"at\":\"here\"} | $all content,contentIndex,partial,type",
+            "text_end 1 \"let me\" | (hm ok)+let me+look{\"at\":\"here\"} | $all content,contentIndex,partial,type",
+            "toolcall_end 2 {\"type\":\"toolCall\",\"id\":\"t1\",\"name\":\"look\",\"arguments\":{\"at\":\"here\"}} | (hm ok)+let me+look{\"at\":\"here\"} | $all contentIndex,partial,toolCall,type",
+            "end (hm ok)+let me+look{\"at\":\"here\"} toolUse",
+            "start \"\" pending",
+            "thinking_start 0 \"\" | () | $all contentIndex,partial,type",
+        ]
+        // After that come the role, the tokens so far, whether the two messages share their parts, and whether nothing runs.
+        let got = said.map { line => line.replace("@ ", "").replace(" assistant 0 true false", "").replace(" assistant 7 true false", "") }
+        std.test.assert_eq_str("the answer", std.text.join(got.slice(0, wanted.len()), "\n"), std.text.join(wanted, "\n"))
+        assert got[got.len() - 1] == "end (thinking )+Hi there! stop"
+        let counted = said.filter { line => line.contains(" assistant 7 true false") }.map { line => line.split(" ")[1].clone() }
+        // The tokens come with the last piece, before the parts end.
+        assert counted.slice(0, 3) == ["thinking_end", "text_end", "toolcall_end"].to_vec()
+    }
+}
+
+test "request events: what a handler does with an update stays its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (broke, _) = said_while("breaks", [canned_text_turn()])
+        std.test.assert_eq_str("one that throws", std.text.join(broke, "\n"), "! no thanks")
+        let (wrote, _) = said_while("rewrites", [canned_text_turn()])
+        std.test.assert_eq_str("one that changes the message", std.text.join(wrote, "\n"), "@ end (thinking )+Hi there! stop")
+    }
+}
+
+test "request events: a handler has the last word on the transcript, system messages included" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // What the handlers saw and did, and what was sent. Side by side with pi 1.12.0.
+        for (way, seen, second, asked) in [
+            ("plain", "system[tools] user:%plain go", "", "system:(prompt) / user:%plain go with tools"),
+            ("both", "system[tools] user:%both go user:from context", "", "system:(prompt) / user:%both go / user:from context with tools"),
+            ("system", "system[tools] user:%system go system[]", "", "system:(prompt)+late words / user:%system go with tools"),
+            ("folds", "system[tools] user:%folds go user:from context", "", "system:(prompt)+late words / user:%folds go / user:from context with tools"),
+            ("forced", "system[tools] user:%forced go", "", "system:FORCED / user:%forced go with tools"),
+            ("drops", "system[tools] user:%drops go", "! $UNLED\n@ second user:%drops go", "user:%drops go without tools"),
+            ("prompt", "system[tools] user:%prompt go", "", "system:MY PROMPT / user:%prompt go without tools"),
+            ("adds", "system[tools] user:%adds go", "@ second system[tools] user:%adds go user:pushed", "system:(prompt) / user:%adds go / user:pushed with tools"),
+            ("throws", "system[tools] user:%throws go", "! no whole\n@ second system[tools] user:%throws go user:pushed", "system:(prompt) / user:%throws go / user:pushed with tools"),
+            ("patch", "system[tools] user:%patch go", "", "system:(prompt)+PATCH / user:%patch go with tools"),
+            ("empty", "system[tools] user:%empty go", "! $UNLED", " without tools"),
+        ] {
+            let (said, sent) = said_while(way, [canned_text_turn()])
+            assert said[0].starts_with("$SAW_ALL $seen prompt=true tools=") && said[0].ends_with(",look")
+            // Errors come after what the handlers wrote.
+            let (rest, told) = (second.split("\n").filter { line => !line.is_empty() }, said.slice(1, said.len()))
+            rest.sort()
+            told.sort()
+            std.test.assert_eq_str("$way, heard", std.text.join(told, "\n"), std.text.join(rest, "\n"))
+            std.test.assert_eq_str("$way, sent", std.text.join(sent, "\n"), asked)
+        }
+        // Pi ends the run here. Serum says so and sends what it would have.
+        let (said, sent) = said_while("odd", [canned_text_turn()])
+        assert std.text.join(said, "\n").contains("! ") && sent[0].ends_with("with tools")
+    }
+}
+
+test "request events: an extension that hears nothing else gets them too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, _) = extended("only_these.ts", [canned_text_turn()], "go")
+        std.test.assert_eq_str("heard", err.replace("0: ", "").trim(), "@ whole system,user\n@ assistant Hi there!")
+    }
+}
+
+test "request events: an extension can read JSON that isn't all there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, _) = extended("request_events.ts", [canned_text_turn()], "/read")
+        std.test.assert_eq_str("read", err.trim(), "0: @ {\"at\":\"he\"}\n@ {\"at\":\"he\"}\n@ {\"a\":[1,{\"b\":true}]}\n@ {\"a\":1}\n@ {}\n@ {}")
+    }
+}
+
+/// What the model does when the prompt begins with `way`, and after it.
+fn every_turns(way: str) -> Vec<Vec<str>> {
+    let said: Vec<str> = [sse(chunk_with_delta("x", "m", r#"{"role":"assistant","content":"he"}"#)), sse(chunk_with_delta("x", "m", r#"{"content":"llo"}"#)), sse(r#"{"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#), sse("[DONE]")]
+    let calls: Vec<str> = []
+    let most: u64 = if way == "tools" { 2 } else { 1 }
+    for at in 0..most {
+        calls.push(sse(chunk_with_delta("x", "m", "{\"role\":\"assistant\",\"tool_calls\":[{\"index\":$at,\"id\":\"t$at\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo hi\\\"}\"}}]}")))
+    }
+    calls.push(sse(r#"{"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#))
+    calls.push(sse("[DONE]"))
+    match way {
+        "tool" | "tools" | "stop" => [calls, said],
+        "retry" => [[said[0].clone()], said],
+        "follow" | "steer" | "again" => [said.clone(), said],
+        // So much was read that the conversation is summed up, in two requests.
+        "full" => [said.map { part => part.replace("\"prompt_tokens\":5,", "\"prompt_tokens\":9500,").replace(":7}", ":9502}") }, said.clone(), said],
+        _ => [said],
+    }
+}
+
+test "request events: all of them come in the order that pi has" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let wanted = std.sys.Fs.read_text("packages/serum/test_data/pi_every_event.txt")?.lines()
+        assert wanted.len() == 20
+        for at in 0..wanted.len() {
+            if !wanted[at].starts_with("# ") { continue }
+            let ways = wanted[at].replace("# ", "").split("+")
+            let turns: Vec<Vec<str>> = []
+            for way in ways { turns.append_cloned(every_turns(way)) }
+            let home = std.r#test.TempDir.with_prefix("serum-every")?
+            defer { let _ = try home.close() }
+            std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+            std.sys.write_text("${home.path()}/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m","contextWindow":10000,"maxTokens":500}]}}}"#)?
+            std.sys.write_text("${home.path()}/.serum/agent/settings.json", r#"{"retry":{"baseDelayMs":1,"maxRetries":2},"compaction":{"reserveTokens":1000,"keepRecentTokens":1}}"#)?
+            let script = serum.ai.wire_script_turns(turns)
+            defer std.sync.Shared.release_mutex(move script)
+            let prompts = ways.map { way => "$way go" }
+            let told = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                let _ = run(RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), mode: "json", no_mcp: true, overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some("${home.path()}/s.jsonl") }, extensions: ["packages/extensions/fixtures/every_event.ts"] })?
+                std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+            }
+            let said = std.text.join(told.lines().filter { line => line.starts_with("@ ") }, "|")
+            // The folder of this repository has something to trust, the one of the recording had nothing.
+            std.test.assert_eq_str(wanted[at], said.replace("@ project_trust ", "@ "), "@ ${wanted[at + 1]}")
+        }
+    }
+}

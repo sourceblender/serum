@@ -40,7 +40,7 @@ See [README.md](README.md) for how to read and update a row.
 | T30 | matched | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | Bare skill names and full names in `completion_tests.blood`. `prompt_completion_tests.blood` checks acceptance and indentation. |
 | T31 | different | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | As C34, also while a reply is running, with Shift+Ctrl+D |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
-| T33 | todo | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | - |
+| T33 | matched | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | `command_arguments_tests.blood`, paired Pi and Serum PTYs with scoped and unscoped model searches, Enter and Tab |
 
 ## Keybindings
 
@@ -54,7 +54,7 @@ See [README.md](README.md) for how to read and update a row.
 | T39 | todo | `super` bindings work only in terminals that report that modifier (Kitty keyboard protocol). | keybindings.md:31 | tui/keys | - |
 | T40 | todo | One key may serve several actions in different contexts; rebinding one action never removes another action's defaults, and direct conflicts between user bindings are detectable. | - | tui/keybindings | - |
 | T41 | matched | Old un-namespaced action names in keybindings.json (e.g. `expandTools`) are accepted and rewritten to the new ids; the new id wins when both exist. | - | ca/keybindings-migration | All 59 names checked against Pi 1.12.0. `keybindings_migration_tests.blood` covers both orders, in-memory use and unchanged files. `parity/reconcile_terminal.py` checks the rewrite and effective shortcuts. Action coverage tracked separately under T34. |
-| T42 | todo | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | - |
+| T42 | matched | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | `platform_keys_tests.blood` and Pi 1.12.0 defaults under simulated Linux, Windows and WSL. Queue and suspend behavior tracked separately. |
 | T43 | matched | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | `config_screen` loads the same `EditorBindings` as the chat, and serum/config_screen_tests "serum config: the keys of keybindings.json count" |
 | T44 | todo | On-screen hints (dialogs, tool output, settings, bash) name the user's configured keys, and extension renderers receive the same key text. | - | ca/extension-keybinding-hints, ca/extension-editor, ca/settings-submenu, tui/settings-list, ca/bash-execution-width, ca/session-selector-rename | - |
 | T45 | todo | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | reserved keys follow the user's rebinding |
@@ -85,10 +85,10 @@ See [README.md](README.md) for how to read and update a row.
 | T65 | matched | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+K deletes to the line end and joins with the next line when already at the end. |
 | T66 | matched | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | Ctrl+Y restores killed text, including multiple lines. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
 | T67 | matched | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | Alt+Y cycles after yank. Typing ends the chain. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
-| T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | Ctrl+- and undo after paste verified in paired PTYs. WSL and Windows bindings still need verification. |
+| T68 | matched | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | `platform_keys_tests.blood` verifies platform dispatch. Paired PTYs on macOS with all three undo chords explicitly bound, plus paste undo in `parity/reconcile_terminal.py`. |
 | T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
 | T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
-| T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | In the session list it switches between this folder and all sessions: serum/session_picker_tests "the session list goes to every folder, renames and deletes". Autocomplete is open |
+| T71 | matched | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | In the session list it switches between this folder and all sessions: serum/session_picker_tests "the session list goes to every folder, renames and deletes". `prompt_completion_tests.blood` and paired Pi and Serum PTYs verify remapped open, navigation, cancel and accept. |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | matched | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | `config_screen_tests.blood` and `editor_settings_tests.blood` cover remapped movement. F2 moved back to system in both theme menus. |
 | T74 | matched | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | `editor_settings_tests.blood` covers wrapping. F3 moved to automatic in paired theme menus. |
@@ -116,7 +116,7 @@ See [README.md](README.md) for how to read and update a row.
 | T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
 | T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |
 | T98 | todo | `app.editor.external` (`ctrl+g`) opens the prompt in `externalEditor`, `$VISUAL`, `$EDITOR`, then Notepad on Windows or `nano` elsewhere, and loads the result back. | keybindings.md:120 | ca/external-editor, ca/settings-manager, ca/interactive-tui | a failing editor keeps the original text |
-| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | Files, a picture or text on macOS, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; moving the key in `clipboard_paste_tests.blood`. `alt+v` on Windows and WSL is missing. |
+| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | `parity/reconcile_clipboard.py` on macOS, `clipboard_paste_tests.blood` for remapping, `platform_keys_tests.blood` for both Windows and WSL paste chords with simulated platforms. Native Windows clipboard reads remain open. The Windows tests verify shortcut routing only. |
 | T100 | todo | `app.session.new` (unbound) starts a new session. | keybindings.md:133 | - | - |
 | T101 | matched | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | `picker_shortcuts_tests.blood` covers legacy and current keys. F2 opened the tree in paired terminals and Esc kept the draft. |
 | T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
@@ -220,11 +220,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T188 | todo | Extensions can use built-in select, confirm, input and multi-line editor dialogs. | tui.md:7 | ca/interactive-mode-extension-dialogs, ca/extension-selector, ca/extension-editor | extension API relies on running TypeScript |
+| T188 | matched | Extensions can use built-in select, confirm, input and multi-line editor dialogs. | tui.md:7 | ca/interactive-mode-extension-dialogs, ca/extension-selector, ca/extension-editor | `terminal_chat_tests "questions: …"`, `several lines are edited from what the extension gave, and the next question starts fresh`, and the clicks in `dialog_mouse_tests` |
 | T189 | matched | Extensions can show notifications, footer status text and persistent widgets around the editor. | tui.md:7, tui.md:188 | ca/suite/regressions/5943-session-start-notify | `terminal_stage_tests "stage: a component stands where the prompt was, with the conversation above"`, `terminal_chat_tests "widgets: lines stay above and below the prompt, ten of each at most"` and the tests for status and notices next to it |
 | T190 | todo | Extensions can replace the header, footer or editor and restore the default later. | tui.md:7, tui.md:46, tui.md:188 | ca/interactive-mode-paste, ca/interactive-mode-extension-dialogs | tests cover the editor only |
 | T191 | todo | Extensions can render their own tool calls, tool results, messages and session entries. | tui.md:7, tui.md:180 | ca/tool-execution-component, ca/extension-keybinding-hints, ca/custom-message, ca/tool-renderer-examples | - |
-| T192 | todo | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | - |
+| T192 | matched | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | `the newest extension question comes first and a withdrawal never answers`, `a covered question comes back as the user left it`, and with components in `stage_tests` |
 | T193 | matched | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | `components_tests "components: containers keep their lines until something in them changes"`, and the cases for text and drawing next to it, which are pi's own |
 | T194 | different | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | No row can be wider: Blood's `tui` draws on a grid of cells and cuts what is past its edge, so there is nothing to report (CLONE-MAP) |
 | T195 | todo | Styles and hyperlinks are reset after every rendered line. | tui.md:20 | tui/tui-render | - |
@@ -315,8 +315,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T258 | matched | `/settings` changes fullscreen exit output, scrollbar, copy on select and wheel lines. | - | ca/settings-selector, ca/settings-manager, ca/chat-viewport | `fullscreen_settings_tests.blood` covers live updates and failed saves. Paired Pi and Serum terminals persisted the same four settings, including cycling from 7 to 10 to auto and back through 1, 2, 3, 5 and 7. |
-| T259 | todo | `/settings` cycles the share destination between auto, gist and radius. | - | ca/settings-selector | - |
-| T260 | todo | `/settings` toggles individual notices: cache misses, cache warming, compaction costs and reasoning drops. | - | ca/settings-selector, ca/settings-manager | - |
+| T259 | matched | `/settings` cycles the share destination between auto, gist and radius. | - | ca/settings-selector | `notice_settings_tests.blood`, paired Pi and Serum PTYs (auto → gist → radius → auto) |
+| T260 | matched | `/settings` toggles individual notices: cache misses, cache warming, compaction costs and reasoning drops. | - | ca/settings-selector, ca/settings-manager | `notice_settings_tests.blood`, paired Pi and Serum PTYs (four separate toggles and return to the filtered settings list) |
 
 ## Rendering
 
@@ -373,9 +373,9 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T297 | todo | Startup lists loaded context files, skills, prompts, extensions and themes compactly, expandable, with short unique names. | - | ca/interactive-mode-status | - |
-| T298 | todo | `quietStartup` hides the header and listing, or with "header" only the listing; diagnostics still show. | - | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
-| T299 | todo | The header shows the active model scope and the cycle key. | - | ca/interactive-mode-model-scope | - |
+| T297 | matched | Startup lists loaded context files, skills, prompts, extensions and themes compactly, expandable, with short unique names. | - | ca/interactive-mode-status | serum/start_listing_tests. pi lists no themes either at `65caf26a5a` |
+| T298 | matched | `quietStartup` hides the header and listing, or with "header" only the listing; diagnostics still show. | - | ca/interactive-mode-status, ca/interactive-mode-model-scope | serum/start_listing_tests "quietStartup leaves out the list, or the header too, unless --verbose is given" |
+| T299 | matched | The header shows the active model scope and the cycle key. | - | ca/interactive-mode-model-scope | serum/start_listing_tests "the models to choose between are above the rest", "the models to choose between name the key that is set for the next one, and none without one" |
 | T300 | matched | Startup warnings such as invalid settings appear inside the transcript. | - | ca/suite/regressions/7829-invalid-settings-warning, ca/settings-diagnostics | serum/startup_notes_tests "a warning is a row of the conversation once, and not again with the next session" |
 | T301 | matched | After an update, new changelog entries for Pi and extension packages are shown once; first launch and resumed sessions skip them. | - | ca/interactive-mode-extension-changelog, ca/changelog | serum/changelog_tests "news of Serum: the first start only keeps the version, and an update is told once", "news of a package: once for all its extensions, under its name, and nothing the first time". A session that goes on is skipped, as in pi |
 | T302 | matched | Starting in a deleted folder prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
@@ -392,7 +392,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
 | T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
 | T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
-| T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
+| T311 | matched | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | serum/notices_tests |
 
 ## Images
 
@@ -422,27 +422,27 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T326 | todo | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | Kitty needs no configuration |
+| T326 | matched | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | serum/terminal_keys_tests "keys: a terminal without the Kitty protocol is asked for modifyOtherKeys, once", and run in a real terminal |
 | T327 | todo | In Apple Terminal, Return with Shift held counts as `Shift+Enter`, read from the local macOS modifier state. | terminal-setup.md:42 | tui/terminal | macOS native helper; not over SSH |
-| T328 | todo | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | user configuration |
+| T328 | matched | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | run in a real terminal: ESC DEL takes out a word, and `\n` adds a line |
 | T329 | todo | iTerm2 regular mode works without configuration; slow fullscreen trackpad scrolling is fixed by an iTerm2 setting. | terminal-setup.md:26, terminal-setup.md:30 | - | user configuration |
-| T330 | todo | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | user configuration |
+| T330 | matched | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | run in a real terminal: `ESC[27;2;13~` and `ESC[13;2u` add a line |
 | T331 | todo | WezTerm and Alacritty on macOS: `Option+Enter` queues a follow-up once forwarded as `\x1b[13;3u`. | terminal-setup.md:81, terminal-setup.md:119 | - | user configuration |
-| T332 | todo | `PI_HARDWARE_CURSOR=1` or `showHardwareCursor: true` shows the terminal cursor so IME windows follow it. | terminal-setup.md:108, terminal-setup.md:199 | tui/tui-render | test covers the option, not the variable |
-| T333 | todo | VS Code 1.109.5+ works by default; older versions and Zed need `\x1b[13;2u` forwarded for `Shift+Enter`. | terminal-setup.md:132, terminal-setup.md:153 | - | user configuration |
+| T332 | matched | `PI_HARDWARE_CURSOR=1` or `showHardwareCursor: true` shows the terminal cursor so IME windows follow it. | terminal-setup.md:108, terminal-setup.md:199 | tui/tui-render | serum/terminal_keys_tests "cursor: …", and run in a real terminal. In the prompt only, lists and questions keep the drawn cursor |
+| T333 | matched | VS Code 1.109.5+ works by default; older versions and Zed need `\x1b[13;2u` forwarded for `Shift+Enter`. | terminal-setup.md:132, terminal-setup.md:153 | - | run in a real terminal: `ESC[13;2u` adds a line |
 | T334 | todo | On native Windows, Return with Shift held counts as `Shift+Enter`; not in WSL or over SSH. | terminal-setup.md:172 | tui/terminal | Windows only |
 | T335 | todo | `Alt+Enter` can replace `Ctrl+Q` for follow-ups on Windows by forwarding it and rebinding `app.message.followUp`. | terminal-setup.md:187 | - | user configuration |
-| T336 | todo | xfce4-terminal, Terminator and IntelliJ cannot report modified Enter; `Ctrl+J` still inserts a new line. | terminal-setup.md:193, terminal-setup.md:199 | tui/keybindings | terminal limits |
-| T337 | todo | Shortcuts work on non-Latin keyboard layouts and on keypads. | - | tui/keys, tui/stdin-buffer | needs the Kitty protocol |
-| T338 | todo | Split or delayed escape sequences and terminal replies are never typed as text. | - | tui/stdin-buffer, tui/tui-cell-size-input, tui/terminal-colors, tui/terminal | - |
-| T339 | todo | A lone Escape is recognised after 10 ms, or 100 ms over SSH; `PI_TUI_ESC_TIMEOUT` changes it. | - | tui/terminal, tui/stdin-buffer | - |
-| T340 | matched | Hyperlink, image and truecolor support is detected per terminal, including through tmux. | terminal-setup.md:210 | tui/terminal-image, ca/theme-detection | serum/terminal_abilities_tests has Pi's cases. Serum in a real terminal and in tmux with and without links, next to what Pi's code finds for the same variables. |
+| T336 | matched | xfce4-terminal, Terminator and IntelliJ cannot report modified Enter; `Ctrl+J` still inserts a new line. | terminal-setup.md:193, terminal-setup.md:199 | tui/keybindings | run in a real terminal: Ctrl+J adds a line |
+| T337 | matched | Shortcuts work on non-Latin keyboard layouts and on keypads. | - | tui/keys, tui/stdin-buffer | serum/terminal_keys_tests "keys: shortcuts work on a layout without Latin letters, and typing stays as it is", "keys: the keypad types what is on its keys", and run in a real terminal |
+| T338 | matched | Split or delayed escape sequences and terminal replies are never typed as text. | - | tui/stdin-buffer, tui/tui-cell-size-input, tui/terminal-colors, tui/terminal | run in a real terminal: keys, mouse reports and replies in pieces 50 and 100 ms apart, and replies between typed letters |
+| T339 | matched | A lone Escape is recognised after 10 ms, or 100 ms over SSH; `PI_TUI_ESC_TIMEOUT` changes it. | - | tui/terminal, tui/stdin-buffer | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
+| T340 | matched | Hyperlink, image and truecolor support is detected per terminal, including through tmux. | terminal-setup.md:210 | tui/terminal-image, ca/theme-detection | serum/terminal_abilities_tests has Pi's cases. Serum in a real terminal and in tmux with and without links, next to what Pi's code finds for the same variables. Pictures are found out but not drawn yet (T312) |
 | T341 | matched | `PI_HYPERLINKS=1\|0\|auto` or `terminal.hyperlinks` overrides hyperlink detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | serum/terminal_abilities_tests "abilities: the variables have the say over what is found out", "abilities: the settings have the say over the variables", and run in a real terminal. The setting wins over the variable |
 | T342 | matched | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|none\|auto` or `terminal.images` overrides image detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | 12 combinations of both, side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`; the setting wins. |
 | T343 | matched | `PI_TRUE_COLOR=1\|0\|auto` or `terminal.trueColor` overrides truecolor detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests "with true color turned off, a theme only uses the terminal's 256 colors", themes/color_tests "a color finds the same one among 256 as in pi", and run in a real terminal. The setting wins over the variable |
 | T344 | matched | Under GNU screen (`TERM` starts with `screen`) Pi uses 256 colors and no hyperlinks. | terminal-setup.md:210 | tui/terminal-image | serum/terminal_abilities_tests "abilities: GNU screen gets 256 colors and no links", and run with `TERM=screen-256color` |
-| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence |
-| T346 | todo | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | - |
+| T345 | matched | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | run in a real terminal: after quitting, SIGTERM, SIGHUP and a crash |
+| T346 | matched | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | run in a real terminal: an extension's `session_shutdown` ends first, one that takes too long is left after 2 seconds, and a closed terminal gives 129 |
 
 ## Program status
 
@@ -466,9 +466,9 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T355 | todo | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | user configuration; restart the tmux server |
-| T356 | todo | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | user configuration |
-| T357 | todo | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | - |
+| T355 | matched | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | run in tmux 3.8b with `csi-u` |
+| T356 | matched | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | run in tmux 3.8b with `extended-keys-format xterm`, which is what 3.2 to 3.4 send |
+| T357 | matched | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | serum/terminal_keys_tests "keys: tmux, Zellij and screen are told apart from a terminal", and run in a real terminal |
 | T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug |
 
 ## Termux

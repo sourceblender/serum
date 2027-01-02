@@ -33,7 +33,7 @@ See [README.md](README.md) for how to read and update a row.
 | C13 | todo | Shows every tool call and result as it runs, without asking for approval first. | quickstart.md:70, usage.md:21 | - | - |
 | C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | - |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
-| C16 | todo | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | - |
+| C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
 | C17 | todo | The editor border shows the current thinking level. | usage.md:21 | - | - |
 | C18 | todo | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | - |
 | C19 | todo | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Windows Terminal reserves some Alt shortcuts |
@@ -134,7 +134,7 @@ See [README.md](README.md) for how to read and update a row.
 | C104 | matched | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
-| C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
+| C107 | matched | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | As T298 |
 | C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
@@ -162,7 +162,7 @@ See [README.md](README.md) for how to read and update a row.
 | C127 | different | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform. `update_tests`. Asks GitHub's releases page, and only when the installer put serum there |
 | C128 | todo | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | - |
 | C129 | todo | Downloads missing managed helper tools at startup, showing status, and reports the cause when a download fails. | - | ca/tools-manager | Refuses x86-64 binaries on other architectures |
-| C130 | todo | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | - |
+| C130 | different | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | No warning. pi's is for code that it loads on demand, and its own single-file version has none either (`detectInstallChange`). Serum is one file and goes on working without it: seen with the program deleted under an open chat |
 | C131 | todo | With PI_EXPERIMENTAL=1, the default agent directory and no settings.json, shows a first-time setup asking for analytics opt-in. | settings.md:170 | ca/first-time-setup, ca/first-time-setup-fork, ca/experimental | Skipped in forks; the settings doc only mentions it in passing |
 | C132 | todo | A question asked outside the TUI cleans up the terminal after an answer, end of input, Ctrl+C or cancellation. | - | ca/terminal-question | - |
 
@@ -443,10 +443,10 @@ See [README.md](README.md) for how to read and update a row.
 | C333 | matched | `thinkingBudgets` sets token budgets for minimal, low, medium and high. | settings.md:7 | - | ai/budgets_tests "thinking budgets go out as pi sends them, to every API that takes a number"; serum/settings_tests "thinkingBudgets is how much a model may think in a conversation, but not for a summary". Only whole numbers from 0 on |
 | C334 | matched | `enabledModels` limits startup selection and cycling with the same patterns as --models. | settings.md:7 | ca/model-scope-session-replacement, ca/model-resolver | serum/model_scope_tests "a new conversation starts with the saved model if it is one of them, or else the first" and serum/model_switch_tests "the next one and the one before, among those in the list that can still be had". Ctrl+P is a row of its own |
 | C335 | todo | `hideThinkingBlock` hides thinking in the transcript, default false. | settings.md:7 | ca/suite/regressions/5943-session-start-notify | - |
-| C336 | todo | `notices.cacheMisses` shows a notice when a response re-bills much of the prompt cache, default false. | settings.md:7 | ca/settings-manager, ca/settings-selector | - |
+| C336 | matched | `notices.cacheMisses` shows a notice when a response re-bills much of the prompt cache, default false. | settings.md:7 | ca/settings-manager, ca/settings-selector | serum/notices_tests |
 | C337 | todo | `notices.cacheWarming` shows the cost of cache warming, default false. | settings.md:7 | ca/settings-manager, ca/settings-selector | - |
-| C338 | todo | `notices.compactionCosts` shows the cost of compactions and branch summaries, default false. | settings.md:7 | ca/interactive-mode-compaction, ca/settings-manager | - |
-| C339 | todo | `notices.reasoningDrops` shows when a provider drops reasoning items, default false. | settings.md:7 | ca/interactive-mode-assistant-diagnostics, ca/settings-manager | - |
+| C338 | matched | `notices.compactionCosts` shows the cost of compactions and branch summaries, default false. | settings.md:7 | ca/interactive-mode-compaction, ca/settings-manager | serum/notices_tests |
+| C339 | matched | `notices.reasoningDrops` shows when a provider drops reasoning items, default false. | settings.md:7 | ca/interactive-mode-assistant-diagnostics, ca/settings-manager | serum/notices_tests |
 | C340 | todo | `cacheWarming` is off, streaming or idle (default, up to 30 minutes between runs) and is read from user settings only. | settings.md:7 | ca/settings-manager, ca/cache-warmer, ca/sdk-stream-options | Runs only when the estimated saving is at least $0.05 |
 | C341 | matched | `steeringMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi"; the old name `queueMode` too |
 | C342 | matched | `followUpMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi" |
@@ -467,7 +467,7 @@ See [README.md](README.md) for how to read and update a row.
 | C357 | matched | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | serum/leaving_tests "branchSummary.reserveTokens says how much" |
 | C358 | matched | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | serum/terminal_tree "the tree asks about a summary" |
 | C359 | matched | `theme` picks a built-in or custom theme, default system, which follows the terminal colours. | settings.md:94 | ca/theme-controller, ca/settings-manager | As T158, T166 and T167: serum/chat_theme_tests, serum/theme_menu_tests |
-| C360 | todo | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
+| C360 | matched | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | As T298 |
 | C361 | todo | `tuiMode` is fullscreen (default) or regular. | settings.md:94, usage.md:84 | ca/settings-manager, ca/interactive-tui | - |
 | C362 | matched | `fullscreenExitOutput` prints the transcript (default) or a resume hint when fullscreen exits. | settings.md:94 | ca/interactive-tui, ca/settings-manager | serum/chat_goodbye "goodbye: the whole conversation is printed, in its colors, and nothing in it controls the terminal" |
 | C363 | matched | `fullscreenScrollbar` is auto (default), always or hidden. | settings.md:94 | ca/settings-manager, ca/settings-selector | `transcript_bar_tests` "hidden and always modes honor the configured jump shortcut" and "the first press reveals the auto scrollbar and the next press scrolls" |
@@ -476,7 +476,7 @@ See [README.md](README.md) for how to read and update a row.
 | C366 | matched | `editorPaddingX` sets editor padding from 0 to 3, default 0. | settings.md:94 | - | Paired PTYs set padding to 1. Bounds in editor_settings_tests.blood and prompt insets in terminal_chat.blood. |
 | C367 | todo | `outputPad` sets transcript padding to 0 or 1, default 1. | settings.md:94 | ca/output-pad, ca/settings-manager | - |
 | C368 | matched | `autocompleteMaxVisible` shows 3 to 20 autocomplete entries, default 5. | settings.md:94 | - | Paired PTYs cycle 5 to 7. Bounds in editor_settings_tests.blood and menu height in terminal_chat.blood. |
-| C369 | todo | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | - |
+| C369 | matched | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | serum/terminal_keys_tests "cursor: …", and run in a real terminal |
 | C370 | matched | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | `false` sends no pictures: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C371 | matched | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | 20 cells, and 60 without the setting: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
@@ -554,14 +554,14 @@ See [README.md](README.md) for how to read and update a row.
 | C434 | todo | PI_SHARE_VIEWER_URL overrides the /share viewer address. | environment-variables.md:75 | - | Default https://pi.dev/session/ |
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |
-| C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
+| C437 | matched | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | serum/terminal_keys_tests "cursor: the setting goes before PI_HARDWARE_CURSOR, and without both there is none", and run in a real terminal |
 | C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
 | C440 | matched | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | serum/program_status_tests "status: a variable forces it or turns it off", and run in a real terminal |
 | C441 | matched | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | serum/program_resume_tests, and run in a real terminal |
 | C442 | matched | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | All four values: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |
-| C444 | todo | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | - |
+| C444 | matched | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
 | C445 | todo | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | - |
 | C446 | todo | HTTP_PROXY and HTTPS_PROXY route outbound requests through a proxy. | environment-variables.md:75 | ca/http-dispatcher | - |
 | C447 | todo | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | Undocumented |

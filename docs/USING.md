@@ -85,7 +85,8 @@ serum
 serum "find the failing test and fix it"
 ```
 
-Enter sends the prompt. Alt+Enter, or Enter after a trailing backslash, adds a line.
+Enter sends the prompt. Shift+Enter, Alt+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
+xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there.
 The editor comes back after each answer. Esc or Ctrl+C cancels a running answer and
 keeps the conversation open. In the editor, Esc closes the view and Ctrl+C clears
 the draft. Press Ctrl+C twice within half a second to close.
@@ -230,6 +231,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
+| `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
@@ -239,9 +241,13 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
+| `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
+| `notices.cacheMisses` | tells you under a reply when much of the conversation was paid for again instead of read from the provider's cache, with what likely caused it: another model, or a long break | `false` |
+| `notices.compactionCosts` | tells you under a summary of the conversation or of a branch what it cost | `false` |
+| `notices.reasoningDrops` | tells you when Anthropic or OpenAI left earlier reasoning out of a request, and why | `false` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
 | `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
 | `codemode.mode` | `only` gives the model `codemode` and nothing else. it reaches the other tools from scripts | `on` |
@@ -267,6 +273,9 @@ to have another set in every conversation, put it in your settings, below. the f
 some terminals show how the programs in them are doing. serum tells those when it works, waits for you, is done or has failed, with
 the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
 `PI_PROGRAM_STATUS=0` turns that off, and `1` is for a terminal that wants it but doesn't say so, such as one behind tmux.
+
+`PI_HARDWARE_CURSOR=1` does the same as `showHardwareCursor`, which goes first. `PI_TUI_ESC_TIMEOUT` is how many milliseconds a lone
+Esc waits for the rest of a key: 10 usually, 100 over SSH. set a higher number if Alt with a key acts like Esc.
 
 a terminal can also bring your session back after it restarts, if it gives serum an `OSC7577_TOKEN`. serum then tells it the command,
 with the flags you typed for tools, extensions, skills and instructions. leaving the chat takes the command back. programs that serum
@@ -444,7 +453,11 @@ export default function (pi) {
 ```
 
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
-sent. if a `tool_call` handler breaks, the tool doesn't run.
+sent. if a `tool_call` handler breaks, the tool doesn't run. `context` doesn't show the system prompt;
+`context_with_system` shows everything, and has the last word.
+
+`message_update` comes for every piece of an answer: `message` is the answer so far, and
+`assistantMessageEvent` what was just added.
 
 `input` gets what you typed before anything else does, and `before_agent_start` what the model is told:
 

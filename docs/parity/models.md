@@ -23,7 +23,7 @@ See [README.md](README.md) for how to read and update a row.
 | M13 | matched | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | `packages/serum/account_tokens_tests.blood`, three at a time |
 | M14 | matched | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | `packages/serum/account_tokens_tests.blood`; both programs with a made-up login |
 | M15 | matched | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | `packages/serum/account_tokens_tests.blood`: a stop during a renewal |
-| M16 | todo | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang | - |
+| M16 | matched | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang || `serum/first_login_tests.blood`, three tests: the saved or usual model, each way to find none, and the whole path through the chat. Pi 1.12.0 and Serum chose the same model in a real terminal |
 | M17 | matched | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | `serum/chat_login_tests.blood` "the chat asks who to log in to and how, saves the key for its owner only, and forgets it again"; `auth_login_tests` for the command |
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
@@ -135,7 +135,7 @@ See [README.md](README.md) for how to read and update a row.
 | M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
-| M113 | todo | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | - |
+| M113 | matched | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | ai/bedrock_tests "a failure keeps Amazon's status, code and request ID"; 29 answers with pi and Amazon's library |
 | M114 | todo | Bedrock: a custom fetch is rejected | - | ai/fetch-option | - |
 | M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
 | M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
@@ -616,7 +616,7 @@ See [README.md](README.md) for how to read and update a row.
 | M481 | matched | Claude can think between tool calls | - | ai/interleaved-thinking | ai/anthropic_tests "requests, events and replies"; not tried live |
 | M482 | matched | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | Serum: `ai/mistral_tests.blood` |
 | M483 | matched | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: after a tool and in a resumed session. For the other APIs "requests, events and replies are pi's" in ai/anthropic_tests, responses_tests, google_tests and bedrock_tests. two are live |
-| M484 | todo | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | - |
+| M484 | matched | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | serum/notices_tests, ai/responses_tests |
 
 ## Conversation replay
 
@@ -675,9 +675,9 @@ See [README.md](README.md) for how to read and update a row.
 | M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M521 | matched | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: replies, all three APIs |
 | M522 | matched | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live; side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
-| M523 | todo | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
-| M524 | todo | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | - |
-| M525 | todo | Pi detects prompt-cache misses and reports wasted tokens and cost | - | ca/cache-stats | - |
+| M523 | matched | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | sessions/totals_tests, serum/usage_tests |
+| M524 | matched | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | serum/footer_tests; 150 cases from pi. Radius billing is M97 |
+| M525 | matched | Pi detects prompt-cache misses and reports wasted tokens and cost | - | ca/cache-stats | serum/notices_tests, sessions/totals_tests; 45 sessions with pi's answers |
 
 ## Schema library
 

@@ -63,6 +63,9 @@ app.models.save=ctrl+s
 app.thinking.save=ctrl+s
 app.tools.expand=ctrl+o
 app.message.copy=ctrl+x
+app.message.followUp=alt+enter
+app.message.dequeue=alt+up
+app.suspend=ctrl+z
 app.clipboard.pasteImage=ctrl+v
 app.exit=ctrl+d
 app.clear=ctrl+c
@@ -133,27 +136,53 @@ fn editor_chord(raw: str) -> Option<tui.KeyChord> {
     .Some(tui.chord(code, mods))
 }
 
-fn EditorBindings.load(folder: str, windows: bool = false) -> EditorBindings needs { std.sys.Fs } {
-    let loaded = EditorBindings.read(folder, windows)
+@derive(Copy)
+enum KeyPlatform { Other, Windows, Wsl }
+
+fn key_platform(os: std.os.Os) -> KeyPlatform needs { std.sys.Env, std.sys.Fs } {
+    if os is .Windows { return .Windows }
+    if os is .Linux && is_wsl(false) { return .Wsl }
+    .Other
+}
+
+// pi-blood keybindings.blood WINDOWS, with Pi's native Windows exceptions.
+fn KeyPlatform.names(platform: KeyPlatform, id: str, usual: str) -> str {
+    if platform is .Other { return usual.clone() }
+    match id {
+        "tui.editor.undo" => if platform is .Windows { "ctrl+z" } else { "alt+z" },
+        "app.suspend" => if platform is .Windows { "" } else { "ctrl+z" },
+        "app.clipboard.pasteImage" => "alt+v ctrl+v",
+        "app.model.cycleBackward" => "alt+p",
+        "app.message.followUp" => "ctrl+q",
+        "app.message.dequeue" => "alt+q",
+        "tui.altScreen.previousPrompt" => "ctrl+up",
+        "tui.altScreen.nextPrompt" => "ctrl+down",
+        "tui.altScreen.search" => "ctrl+f",
+        _ => usual.clone(),
+    }
+}
+
+fn EditorBindings.load(folder: str, platform: KeyPlatform = .Other) -> EditorBindings needs { std.sys.Fs } {
+    let loaded = EditorBindings.read(folder, platform)
     if !loaded.actions.is_empty() { return loaded }
-    let keys = EditorBindings.for_platform("", "{}", windows)
+    let keys = EditorBindings.for_platform("", "{}", platform)
     keys.warning = loaded.warning.clone()
     keys
 }
 
-fn EditorBindings.read(folder: str, windows: bool) -> EditorBindings needs { std.sys.Fs } {
+fn EditorBindings.read(folder: str, platform: KeyPlatform) -> EditorBindings needs { std.sys.Fs } {
     if folder.is_empty() { return EditorBindings {} }
     let path = std.path.join(folder, "keybindings.json")
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, .. } => return EditorBindings { warning: if kind == std.sys.IoKind.NotFound { "" } else { "Invalid keybindings file $path: ${kind.message()}" } },
         std.Malformed { .. } => return EditorBindings { warning: "Invalid keybindings file $path: expected UTF-8" },
     }
-    EditorBindings.for_platform(path, text, windows)
+    EditorBindings.for_platform(path, text, platform)
 }
 
-fn EditorBindings.parse(path: str, text: str) -> EditorBindings { EditorBindings.for_platform(path, text, false) }
+fn EditorBindings.parse(path: str, text: str) -> EditorBindings { EditorBindings.for_platform(path, text, .Other) }
 
-fn EditorBindings.for_platform(path: str, text: str, windows: bool) -> EditorBindings {
+fn EditorBindings.for_platform(path: str, text: str, platform: KeyPlatform) -> EditorBindings {
     let plain = if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }
     let config = std.json.Value.parse(plain) ?? return EditorBindings { warning: "Invalid keybindings file $path: invalid JSON" }
     if !config.is_object() { return EditorBindings { warning: "Invalid keybindings file $path: expected a JSON object" } }
@@ -163,7 +192,7 @@ fn EditorBindings.for_platform(path: str, text: str, windows: bool) -> EditorBin
     for line in EDITOR_KEYS.lines() {
         let pair = line.split("=")
         let id = pair[0].clone()
-        let names_for_platform = if windows && id == "app.model.cycleBackward" { "alt+p" } else { pair[1].clone() }
+        let names_for_platform = platform.names(id, pair[1])
         let defaults: Vec<tui.KeyChord> = []
         for word in names_for_platform.split(" ") {
             if editor_chord(word) is .Some(key) { defaults.push(key) }
@@ -202,12 +231,20 @@ fn EditorBindings.for_platform(path: str, text: str, windows: bool) -> EditorBin
 
 fn EditorBindings.route(keys: EditorBindings, event: terminal.Event, menu: bool, empty: bool) -> PromptRoute {
     let terminal.Event.Key { code, mods, .. } = event else { return .None }
+    // CustomEditor handles app.clear before a shared selector key can become Escape.
+    if menu && keys.matches("app.clear", event) { return .Key { code: 'c', mods: terminal.MOD_CTRL } }
     let original = PromptRoute.Key { code, mods }
-    let fallback = original
+    // Legacy terminals also encode Ctrl+- as Ctrl+_.
+    let fallback = if code == '-' && mods == terminal.MOD_CTRL { PromptRoute.None }
+    else if code == '_' && mods == terminal.MOD_CTRL && keys.matches("tui.editor.undo", .Key { code: '-', mods, kind: terminal.KEY_PRESS }) {
+        PromptRoute.Key { code: '-', mods }
+    } else { original }
     // A menu and a prompt can assign the same physical key different meanings.
     for context in 0..3 {
         for action in keys.actions {
             if action.id.starts_with("tui.altScreen.") || action.id.starts_with("app.model.") || action.id.starts_with("app.thinking.") || action.id.starts_with("app.models.") || action.id.starts_with("app.session.") { continue }
+            // Queue and suspend shortcuts belong to the app, never to the text input.
+            if action.id == "app.message.followUp" || action.id == "app.message.dequeue" || action.id == "app.suspend" { continue }
             let selector = action.id.starts_with("tui.select.")
             if selector && !menu { continue }
             if action.id == "app.exit" && !empty { continue }
@@ -215,6 +252,7 @@ fn EditorBindings.route(keys: EditorBindings, event: terminal.Event, menu: bool,
             if context != priority { continue }
             let key = tui.chord(code, mods)
             if action.bound.contains(key) {
+                if action.id == "tui.editor.undo" { return .Key { code: '-', mods: terminal.MOD_CTRL } }
                 if action.id == "tui.editor.historyPrevious" { return .Older }
                 if action.id == "tui.editor.historyNext" { return .Newer }
                 if action.id == "app.message.copy" { return .CopyReply }

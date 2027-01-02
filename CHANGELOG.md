@@ -12,13 +12,22 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
+  cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
+  what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
+- `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
+  included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
+- When Amazon Bedrock refuses a request or breaks off, the session keeps Amazon's error code and request ID, which AWS support
+  asks for.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
   project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
   `/mcp reconnect` do that without the menu.
@@ -45,6 +54,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- Shift+Enter adds a line in more terminals, and in tmux. Shortcuts work on keyboard layouts without Latin letters.
+- `showHardwareCursor` shows the terminal's own cursor in the prompt, which input methods for Chinese, Japanese and Korean follow.
 - A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - A command of an extension can begin a new session, fork this one or open another, and go on there.
@@ -53,6 +64,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Undo with Ctrl+Z on Windows or Alt+Z in WSL. Both also accept Alt+V alongside Ctrl+V for paste,
+  Ctrl+F for search and Ctrl+Up or Ctrl+Down to jump between prompts.
 - Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
 - Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
 - The chat shows the pictures that tools return, in Kitty, Ghostty and other terminals that can. iTerm2 shows them once you leave.
@@ -84,6 +97,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Complete `/model` by provider and model in either order, and `/login` by provider name, ID or sign-in method.
 - Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
   Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
   and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
@@ -95,6 +109,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
 - Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
+- Rebind Tab, Up, Down and Escape for autocomplete. Ctrl+C still clears the prompt when the menu is open.
 - Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.
@@ -119,6 +134,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 - `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
   shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
+- The chat starts with a list of the instructions, skills, prompt files and extensions it loaded, and the models to choose between.
+  Ctrl+O or `--verbose` shows every path. `"quietStartup": true` or `"header"` in the settings hides it.
 
 ### Fixed
 
@@ -131,6 +148,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+- When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
+  A question with a time limit counts down.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either

@@ -109,20 +109,9 @@ fn model_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pr
     .Redraw
 }
 
-fn Talk.open_models(mut t: Talk, name: str, mut snapshot: ModelSnapshot, mut interrupt: Interrupt, cancel: std.tasks.CancelSource, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) -> ChatEvent needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, std.sys.Env, serum.ai.Fetch, terminal.TermWakeSys } {
-    let cached = model_snapshot(with_providers(t.base_config, t.extensions), .Never)
-    snapshot = cached.clone()
-    if cached.exact(t.scope, name) is .Some(found) {
-        return t.choose_entry(found.model, found.thinking, false, mut interrupt)
-    }
-    let current = "${t.model.provider}/${t.model.id}"
-    let saved = if read_settings(t.shortening.settings.known).start_model is .Some(m) { "${m.provider}/${m.id}" } else { "" }
-    let scope = t.scope.map { item => "${item.model.provider}/${item.model.id}" }
-    let show_now = name.is_empty() || !scope.is_empty()
-    if show_now {
-        send_chat_event(.ModelList { entries: cached.entries(t.scope), scope: scope.clone(), current: current.clone(), saved: saved.clone(), query: name.clone(), refreshing: true, status: "Refreshing model catalogs…" }, output, waker)
-    }
-    let (fresh, timed_out) = scope {
+/// Looks for the models there are now, for at most 15 seconds. Gives back whether that was too short.
+fn Talk.look_for_models(t: Talk, mut interrupt: Interrupt, cancel: std.tasks.CancelSource) -> (ModelSnapshot, bool) needs { Models, serum.extensions.Engine, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
         let done = std.tasks.CancelSource.new()
         defer done.close()
         let timer = fork {
@@ -140,6 +129,56 @@ fn Talk.open_models(mut t: Talk, name: str, mut snapshot: ModelSnapshot, mut int
         for (provider, _) in failed { if !fresh.failures.contains(provider) { fresh.failures.push(provider.clone()) } }
         (fresh, timer.join_ok())
     }
+}
+
+/// Chooses a model of `provider` for someone who had none and has just logged in to it (pi
+/// `completeProviderAuthentication`): the one they saved before, or else the one it's known for.
+fn Talk.first_model(mut t: Talk, provider: str, mut interrupt: Interrupt, cancel: std.tasks.CancelSource) -> ChatEvent needs { Models, serum.extensions.Engine, serum.ai.Fetch, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if provider == LLAMA { return .Told("Use /model to choose a llama.cpp model.") }
+    let wanted = [usual_model(provider)].to_vec()
+    if read_settings(t.shortening.settings.known).start_model is .Some(saved) && saved.provider == provider { wanted = [saved.id.clone(), wanted[0].clone()] }
+    let models = model_snapshot(with_providers(t.base_config, t.extensions), .Never).of(provider)
+    let trouble = ""
+    if first_of(wanted, models).is_none() {
+        let (fresh, timed_out) = t.look_for_models(mut interrupt, cancel)
+        if timed_out { return .Told("Looking for the models of $provider took too long. Use /model to try again.") }
+        interrupt.look()
+        if interrupt.stopped { return .ModelFailed("Model selection cancelled") }
+        models = fresh.of(provider)
+        if fresh.failures.contains(provider) { trouble = " Its list could not be refreshed." }
+    }
+    let .Some(model) = first_of(wanted, models) else {
+        let why = if models.is_empty() { "No models are available for $provider." } else if wanted.all({ id => id.is_empty() }) { "No default model is known for $provider." } else { "The default model of $provider, ${wanted[0]}, isn't available." }
+        return .Told("$why$trouble Use /model to choose one.")
+    }
+    let event = t.choose_entry(model, "", true, mut interrupt)
+    if event is .ModelChosen { provider: who, id, .. } { return .ModelChosen { provider: who.clone(), id: id.clone(), notice: "Selected $who/$id" } }
+    event
+}
+
+fn ModelSnapshot.of(s: ModelSnapshot, provider: str) -> Vec<serum.ai.Model> { s.models.filter { model => model.provider == provider } }
+
+fn first_of(wanted: Vec<str>, models: Vec<serum.ai.Model>) -> Option<serum.ai.Model> {
+    for id in wanted {
+        if models.find_index({ model => model.id == id }) is .Some(at) { return .Some(models[at].clone()) }
+    }
+    .None
+}
+
+fn Talk.open_models(mut t: Talk, name: str, mut snapshot: ModelSnapshot, mut interrupt: Interrupt, cancel: std.tasks.CancelSource, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) -> ChatEvent needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, std.sys.Env, serum.ai.Fetch, terminal.TermWakeSys } {
+    let cached = model_snapshot(with_providers(t.base_config, t.extensions), .Never)
+    snapshot = cached.clone()
+    if cached.exact(t.scope, name) is .Some(found) {
+        return t.choose_entry(found.model, found.thinking, false, mut interrupt)
+    }
+    let current = "${t.model.provider}/${t.model.id}"
+    let saved = if read_settings(t.shortening.settings.known).start_model is .Some(m) { "${m.provider}/${m.id}" } else { "" }
+    let scope = t.scope.map { item => "${item.model.provider}/${item.model.id}" }
+    let show_now = name.is_empty() || !scope.is_empty()
+    if show_now {
+        send_chat_event(.ModelList { entries: cached.entries(t.scope), scope: scope.clone(), current: current.clone(), saved: saved.clone(), query: name.clone(), refreshing: true, status: "Refreshing model catalogs…" }, output, waker)
+    }
+    let (fresh, timed_out) = t.look_for_models(mut interrupt, cancel)
     if timed_out {
         let status = "Model refresh timed out. Showing cached models."
         if show_now { return .ModelsUpdated { entries: cached.entries(t.scope), status } }
