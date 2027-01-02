@@ -1697,6 +1697,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
   Which models take it is the same for all 459 that pi lists for this API, and for GitHub Copilot's since it's here. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-02 · `packages/ai/copilot.blood`, **GitHub Copilot with a token**, from pi's `catalog/providers/github-copilot.ts`,
+  `providers/github-copilot.ts` and `api/github-copilot-headers.ts` at `65caf26a5a`. From the same models.dev list, pi's catalog code
+  makes the same 38 models (`test_data/pi_copilot_models.txt`), and 300 requests over five conversations are those of real pi 1.12.0,
+  headers too. So are its two decision models.
+  - Not here yet: signing in, and with it the models that your plan has and turning them on.
 - 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
   `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
   the model that answered. Anthropic's own list has it for the two models that pi has it for.
