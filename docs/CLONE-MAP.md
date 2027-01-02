@@ -1691,7 +1691,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `fixtures/node_http.txt` is what Node 24 says, and Serum's is the same.
   - Of the 101 npm packages that are compared with pi, 96 do the same. `undici`, `got` and `cheerio` need `node:http2`, `cross-spawn`
     doesn't load in pi either, and `yargs` only names another program.
-  - Different: `node:https` and `node:tls` aren't there yet.
+  - Different: `node:https` and `node:tls` aren't there yet. `bytesParsed` of a refused message names the start of the line, not the byte.
 - 2027-01-02 · `packages/extensions/node_more.blood` (`hooks`), **`AsyncLocalStorage`** and the rest of `node:async_hooks` for extensions.
   The code is ours, and QuickJS got one addition for it. A context now has one value, `async_context`, which goes along with promises:
   each reaction keeps the value from when it was made, and it's there again while the reaction runs (`promise_reaction_job`,

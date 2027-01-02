@@ -72,6 +72,35 @@ export default async function () {
 	attempt("bad protocol", () => http.get("https://a.b/")); attempt("bad path", () => http.get({ path: "/a b" })); attempt("bad method", () => http.request({ method: "A B" })); attempt("bad header", () => http.request({ headers: { "a b": "1" } })); attempt("bad url", () => http.get("nonsense")); attempt("bad host", () => http.request({ host: 5 as any }));
 	attempt("names ok", () => [http.validateHeaderName("x-a"), http.validateHeaderValue("x", "y")]); attempt("name", () => http.validateHeaderName("a b")); attempt("value", () => http.validateHeaderValue("x", "\u0001"));
 	say("lists", http.METHODS, http.STATUS_CODES[418], http.maxHeaderSize, Object.keys(http).filter((one) => one !== "default").sort());
+	{ // What's sent to a server and to a client, byte for byte: whoever reads it more loosely than others lets requests be smuggled.
+		const strict = http.createServer((one, answer) => { one.on("error", () => {}); let body = ""; one.on("data", (part) => { body += part; }); one.on("end", () => { heard.push(`${one.method} ${one.url} ${one.httpVersion} ${JSON.stringify(one.rawHeaders.slice(2))} ${JSON.stringify(body)} ${JSON.stringify(one.rawTrailers)}`); answer.end("ok"); }); });
+		let heard: string[] = [];
+		strict.on("clientError", (error: any, socket) => { heard.push(`${error.code} ${error.reason}`); socket.destroy(); });
+		strict.listen(0, "127.0.0.1"); await once(strict, "listening");
+		const send = async (parts: string[]) => { heard = []; const socket = net.connect((strict.address() as any).port, "127.0.0.1"); socket.on("error", () => {}); socket.resume(); const over = once(socket, "close"); for (const part of parts) { socket.write(part, "latin1"); await new Promise((done) => setTimeout(done, 25)); } socket.end(); await over; return heard; };
+		const H = "Host: x\r\n", post = (more: string, body = "") => [`POST / HTTP/1.1\r\n${H}${more}\r\n${body}`], chunked = (body: string) => post("Transfer-Encoding: chunked\r\n", body);
+		const all: Record<string, string[]> = {
+			"two lengths": post("Content-Length: 1\r\nContent-Length: 1\r\n", "a"), "length after coding": post("Transfer-Encoding: chunked\r\nContent-Length: 3\r\n", "0\r\n\r\n"), "coding after length": post("Content-Length: 3\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n"),
+			"length with a sign": post("Content-Length: +1\r\n", "a"), "length in hex": post("Content-Length: 0x1\r\n", "a"), "no length": post("Content-Length:\r\n"), "huge length": post("Content-Length: 99999999999999999999\r\n"),
+			"only LF in a header": [`GET / HTTP/1.1\r\n${H}A: b\nC: d\r\n\r\n`], "only LF at the end": [`GET / HTTP/1.1\r\n${H}\n`], "only LF in the first line": [`GET / HTTP/1.1\n${H}\r\n`],
+			"space before the colon": post("A : b\r\n"), "odd name": post("A(b: c\r\n"), "no name": post(": c\r\n"), "no colon": post("abc\r\n"), "folded": post("A: b\r\n c\r\n"), "zero byte": post("A: b\0c\r\n"), "CR inside": post("A: b\rc\r\n"), "high bytes": post("A: \xe9\r\n"), "tabs around": post("A:\t b \t\r\n"),
+			"chunks": chunked("3;x=y\r\nabc\r\nA\r\n0123456789\r\n0\r\nEnd: z\r\n\r\n"), "odd size": chunked("x\r\n"), "size with LF": chunked("1\na\r\n0\r\n\r\n"), "no CRLF after a chunk": chunked("1\r\nab\r\n0\r\n\r\n"), "LF after a chunk": chunked("1\r\na\n0\r\n\r\n"), "huge size": chunked("fffffffffffffffff\r\n"), "trailer without a colon": chunked("0\r\nabc\r\n\r\n"),
+			"other coding": post("Transfer-Encoding: gzip\r\n", "abc"), "coding twice": post("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n"), "chunked not last": post("Transfer-Encoding: chunked, gzip\r\n", "0\r\n\r\n"), "two codings": post("Transfer-Encoding: gzip, chunked\r\n", "1\r\na\r\n0\r\n\r\n"),
+			"after the last": [`GET /a HTTP/1.1\r\n${H}Connection: close\r\n\r\nGET /b HTTP/1.1\r\n${H}\r\n`], "one after the other": [`GET /a HTTP/1.1\r\n${H}\r\nGET /b HTTP/1.1\r\n${H}\r\n`], "empty lines before": [`\r\n\r\nGET / HTTP/1.1\r\n${H}\r\n`],
+			"cut anywhere": ["PO", "ST /ab", "c HTTP/1", ".1\r", "\nHo", "st: x\r\nContent-", "Length: ", "4\r\n\r", "\nab", "cd"], "chunks cut anywhere": ["POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", "1", "0\r", "\n01234567", "89abcdef\r", "\n0\r\n", "\r\n"], "over too early": ["POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab"], "over in a header": ["GET / HTTP/1.1\r\nHos"],
+			"other version": [`GET / HTTP/3.1\r\n${H}\r\n`], "odd version": [`GET / HTTP/x\r\n${H}\r\n`], "no version": ["GET /\r\n\r\n"], "other protocol": [`GET / FTP/1.1\r\n${H}\r\n`], "odd method": [`GOT / HTTP/1.1\r\n${H}\r\n`], "small method": [`get / HTTP/1.1\r\n${H}\r\n`], "odd url": [`GET a HTTP/1.1\r\n${H}\r\n`], "high url": [`GET /\xe9 HTTP/1.1\r\n${H}\r\n`], "control in url": [`GET /\x01 HTTP/1.1\r\n${H}\r\n`], "whole url": [`GET http://a.b/c?d HTTP/1.1\r\n${H}\r\n`], "star": [`OPTIONS * HTTP/1.1\r\n${H}\r\n`], "http2": ["PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"],
+		};
+		for (const [name, parts] of Object.entries(all)) say("sent", name, ...await send(parts));
+		strict.close();
+		let what = ""; const loose = net.createServer((socket) => { socket.on("error", () => {}); socket.once("data", () => socket.end(what, "latin1")); }); loose.listen(0, "127.0.0.1"); await once(loose, "listening");
+		for (const [name, answer] of Object.entries({
+			"to the end": "HTTP/1.1 200 OK\r\n\r\nall of it", "old version": "HTTP/1.0 200 OK\r\n\r\nold", "no reason": "HTTP/1.1 200\r\n\r\n", "nothing to read": "HTTP/1.1 204 No Content\r\nContent-Length: 3\r\n\r\n", "a hint first": "HTTP/1.1 103 Early Hints\r\nLink: a\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na", "too short": "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", "too long": "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabc", "odd status": "HTTP/1.1 20 OK\r\n\r\n", "odd version": "HTTP/1 200 OK\r\n\r\n", "two lengths": "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\na", "LF alone": "HTTP/1.1 200 OK\nA: b\n\n", "both": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n0\r\n\r\n", "other coding": "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nabc", "nothing": "", "half": "HTTP/1.1 2",
+		})) {
+			what = answer;
+			say("answered", name, await new Promise((done) => { const one = http.get({ port: (loose.address() as any).port, host: "127.0.0.1", agent: false }, (got) => { let body = ""; got.on("data", (part) => { body += part; }); got.on("error", (error) => done(`${got.statusCode} ${JSON.stringify(body)} ${failed(error)}`)); got.on("end", () => done(`${got.statusCode} ${got.statusMessage} ${got.httpVersion} ${JSON.stringify(got.rawHeaders)} ${JSON.stringify(body)}`)); }); one.on("error", (error: any) => done(`${failed(error)} ${error.reason}`)); }));
+		}
+		loose.close();
+	}
 	const closed = promisify(server.close.bind(server))(); server.closeAllConnections(); await closed; say("closed", server.listening);
 	say("after", await ask("/").catch(failed));
 }
