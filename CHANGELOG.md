@@ -24,6 +24,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
+- When Amazon Bedrock refuses a request or breaks off, the session keeps Amazon's error code and request ID, which AWS support
+  asks for.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
   project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
   `/mcp reconnect` do that without the menu.
@@ -91,6 +93,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Complete `/model` by provider and model in either order, and `/login` by provider name, ID or sign-in method.
 - Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
   Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
   and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
@@ -138,6 +141,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+- When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
+  A question with a time limit counts down.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either

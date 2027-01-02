@@ -40,7 +40,7 @@ See [README.md](README.md) for how to read and update a row.
 | T30 | matched | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | Bare skill names and full names in `completion_tests.blood`. `prompt_completion_tests.blood` checks acceptance and indentation. |
 | T31 | different | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | As C34, also while a reply is running, with Shift+Ctrl+D |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
-| T33 | todo | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | - |
+| T33 | matched | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | `command_arguments_tests.blood`, paired Pi and Serum PTYs with scoped and unscoped model searches, Enter and Tab |
 
 ## Keybindings
 
@@ -220,11 +220,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T188 | todo | Extensions can use built-in select, confirm, input and multi-line editor dialogs. | tui.md:7 | ca/interactive-mode-extension-dialogs, ca/extension-selector, ca/extension-editor | extension API relies on running TypeScript |
+| T188 | matched | Extensions can use built-in select, confirm, input and multi-line editor dialogs. | tui.md:7 | ca/interactive-mode-extension-dialogs, ca/extension-selector, ca/extension-editor | `terminal_chat_tests "questions: …"`, `several lines are edited from what the extension gave, and the next question starts fresh`, and the clicks in `dialog_mouse_tests` |
 | T189 | matched | Extensions can show notifications, footer status text and persistent widgets around the editor. | tui.md:7, tui.md:188 | ca/suite/regressions/5943-session-start-notify | `terminal_stage_tests "stage: a component stands where the prompt was, with the conversation above"`, `terminal_chat_tests "widgets: lines stay above and below the prompt, ten of each at most"` and the tests for status and notices next to it |
 | T190 | todo | Extensions can replace the header, footer or editor and restore the default later. | tui.md:7, tui.md:46, tui.md:188 | ca/interactive-mode-paste, ca/interactive-mode-extension-dialogs | tests cover the editor only |
 | T191 | todo | Extensions can render their own tool calls, tool results, messages and session entries. | tui.md:7, tui.md:180 | ca/tool-execution-component, ca/extension-keybinding-hints, ca/custom-message, ca/tool-renderer-examples | - |
-| T192 | todo | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | - |
+| T192 | matched | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | `the newest extension question comes first and a withdrawal never answers`, `a covered question comes back as the user left it`, and with components in `stage_tests` |
 | T193 | matched | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | `components_tests "components: containers keep their lines until something in them changes"`, and the cases for text and drawing next to it, which are pi's own |
 | T194 | different | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | No row can be wider: Blood's `tui` draws on a grid of cells and cuts what is past its edge, so there is nothing to report (CLONE-MAP) |
 | T195 | todo | Styles and hyperlinks are reset after every rendered line. | tui.md:20 | tui/tui-render | - |
