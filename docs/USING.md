@@ -96,7 +96,7 @@ place in it stops the answer. `/compact` stops the answer, keeps what there is o
 goes out after it. Other commands, such as `/model`, and `!commands` have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close, also during an answer. Ctrl+D closes, too, when the
 editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
 makes that `"fork"` or `"none"`.
 

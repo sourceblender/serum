@@ -31,6 +31,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
