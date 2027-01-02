@@ -241,7 +241,7 @@ See [README.md](README.md) for how to read and update a row.
 | W161 | matched | Opening a file that is not a Pi session fails without overwriting it | - | ca/session-manager/file-operations, ca/session-file-invalid | `an empty file becomes a session, and any other file that is not one is left alone` |
 | W162 | matched | Very large session files load without hitting string size limits | - | ca/session-manager/file-operations | `a session file of a gigabyte opens` |
 | W163 | matched | Session discovery follows symlinked session folders | - | ca/suite/regressions/7497-session-discovery-symlink | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. `--continue` and `--session` with an ID |
-| W164 | matched | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | sessions/file_tests "a session in memory takes entries from elsewhere and saves nothing"; the fork during a tool call is W172 |
+| W164 | different | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | Serum is a program, not a TypeScript library. `--no-session` keeps one in memory (C81), and a fork during a tool call is W172 |
 | W165 | matched | SDK users can list sessions for one folder or for all folders | extensions.md:1428 | ca/session-manager/file-operations, ca/suite/regressions/7497-session-discovery-symlink | `SessionManager.list` and `listAll`. `list_sessions` and `list_all_sessions`; `the working folder's sessions come first, and an exact ID beats the start of one` |
 
 ## Session tree
