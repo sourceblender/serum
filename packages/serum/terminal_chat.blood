@@ -58,6 +58,8 @@ enum ChatCommand {
     OpenScope,
     SetScope { ids: Option<Vec<str>>, save: bool },
     OpenTree,
+    /// The notices in `/settings` were changed.
+    ShowNotices,
     AboutSession,
     /// With the provider that was typed after it, or an empty text.
     LogIn(str),
@@ -131,6 +133,8 @@ enum ChatEvent {
     ModelFailed(str),
     TreeReady { view: serum.sessions.TreeView, skip_question: bool },
     TreeMoved { messages: Vec<serum.ai.Message>, draft: Option<str> },
+    /// The same conversation, with other lines between its messages.
+    Redrawn(Vec<serum.ai.Message>),
     TreeLabeled { id: str, label: Option<serum.sessions.Label> },
     TreeFailed(str),
     Close,
@@ -185,6 +189,8 @@ struct ChatScreen {
     copy_flash: str = "",
     copied_until: u64 = 0,
     transcript: ChatTranscript = ChatTranscript {},
+    /// What was wrong when the chat went on after a change. It comes below the messages, which are shown once more then.
+    warned: Vec<TranscriptRow> = [],
     questions: QuestionPanel = QuestionPanel {},
     signs: TerminalSigns = TerminalSigns {},
     own_cursor: OwnCursor = OwnCursor {},
@@ -618,6 +624,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             },
             TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts),
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
+            TranscriptRow.Warning(text) => paint_lines(mut lines, mut painted, text, width, screen.look.style(.Warning)),
             TranscriptRow.News(text) => {
                 append_gap(mut lines)
                 screen.append_markdown(mut lines, text, false, width)
@@ -848,7 +855,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.undo = PromptUndo {}
             screen.markers.clear()
             screen.pastes.clear()
-            let built_in = ["/compact", "/export"].to_vec().any { name => text == name || text.starts_with("$name ") }
+            let built_in = ["/compact", "/export", "/reload"].to_vec().any { name => text == name || text.starts_with("$name ") }
             if !model && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
@@ -902,6 +909,16 @@ fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: 
         open_resume(mut screen, folders, text)
     } else if !text.is_empty() {
         submit_chat(mut screen, text, prompts, active, false)
+    }
+}
+
+/// What the user hears when the chat goes on after a change.
+fn moved_notice(reason: str) -> str {
+    match reason {
+        "fork" => "Forked to new session",
+        "resume" => "Resumed session",
+        "reload" => "Reloaded keybindings, extensions, skills, prompts, themes, settings and context files",
+        _ => "",
     }
 }
 
@@ -978,6 +995,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         },
         TalkEvent.Taken { ticket, how } => screen.queue_taken(ticket, how),
         TalkEvent.Counted { footing } => screen.footing = .Some(footing.clone()),
+        TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
         TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
         TalkEvent.ShorteningEnd { result, error, .. } => screen.notice = error ?? if result.is_some() { "Conversation shortened" } else { "" },
         // The prompt comes back when all is done. Until then Ctrl+C stops what goes on.
@@ -995,6 +1013,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
 
 fn show_moved(mut screen: ChatScreen, messages: Vec<serum.ai.Message>, draft: Option<str>, notice: str) {
     reset_transcript(mut screen, messages)
+    screen.transcript.rows.append_cloned(std.mem.take(mut screen.warned))
     if draft is .Some(text) && screen.prompt.text().trim().is_empty() {
         screen.draft_number += 1
         screen.prompt.set_text(text.clone())
@@ -1155,6 +1174,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.ScopeReady { entries, enabled } => {
             finish_tree_command(mut screen, active)
             screen.scope_panel = .Some(scope_entries(entries, enabled, screen.bindings))
+        },
+        ChatEvent.Redrawn(messages) => {
+            finish_tree_command(mut screen, active)
+            reset_transcript(mut screen, messages)
         },
         ChatEvent.ScopeChanged { message, models } => {
             if screen.listing is .Some(listing) { screen.listing = .Some(StartListing { models: models.clone(), ..listing.clone() }) }
@@ -1456,7 +1479,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
             } else {
                 let moved = talk.go_to(id, leaving, mut interrupt)?
                 talk.shorten_for_extensions(mut interrupt)
-                ChatEvent.TreeMoved { messages: shown_messages(talk.record.session.context().messages), draft: moved.text }
+                ChatEvent.TreeMoved { messages: talk.shown(), draft: moved.text }
             }
         } catch {
             NoSummary { message, stopped } => .TreeFailed(if stopped { "Branch summarization cancelled" } else { message }),
@@ -1663,6 +1686,9 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             let themes = talk.themes.paths.len()
             if came is .Some(change) {
                 if change.guest is .Some(guest) && change.failed.is_none() { talk.fill(guest.left, mut interrupt) }
+                let notice = if change.failed is .Some(why) { if change.reason == "reload" { "Reload failed: $why" } else { "" } } else if change.saved_trust { "${moved_notice(change.reason)}; saved project trust" } else { moved_notice(change.reason) }
+                // With what the command put there, and before the extensions say something of their own.
+                Show.show(TalkEvent.Moved { messages: talk.shown(), text: change.text.clone(), notice })
                 talk.begin(change.previous, mut interrupt, change.reason)
             } else { talk.begin(came_from, mut interrupt) }
             if talk.extensions.hears("resources_discover") {
@@ -1671,9 +1697,6 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             }
             if talk.themes.paths.len() > themes { send_chat_event(.Themes(talk.themes.library.clone()), output, waker) }
             if came is .Some(change) {
-                let notice = if change.failed.is_some() { "" } else if change.reason == "fork" { "Forked to new session" } else if change.reason == "resume" { "Resumed session" } else { "" }
-                // With what the command put there.
-                Show.show(TalkEvent.Moved { messages: shown_messages(talk.record.session.context().messages), text: change.text.clone(), notice })
                 let answer = talk.go_on(change, mut interrupt)
                 goes = talk.say_done(answer, mut interrupt)
             }
@@ -1712,6 +1735,9 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                 else { ChatEvent.ModelFailed("Only one model available to cycle") }
             } catch { serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message) }
             reopen_prompt(event, talk.extensions, open, output, waker)
+        } else if prompt is .ShowNotices {
+            talk.renew_notices()
+            reopen_prompt(.Redrawn(talk.shown()), talk.extensions, open, output, waker)
         } else if prompt is .AboutSession {
             reopen_prompt(.Told(talk.about_session()), talk.extensions, open, output, waker)
         } else if prompt is .Mcp(asked) {
@@ -1888,9 +1914,10 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
     let resuming = ResumeReporter { token: resume_token.clone(), flags: args.repeated.clone(), pid: std.os.current_pid().to_u64() }
     let told: Vec<str> = []
     let known: Vec<KnownFile> = []
+    let free: Option<str> = .None
     let came: Option<RpcMove> = .None
     loop {
-        let finished = chat_once(next, opened, came_from, came, mut trust_answers, mut resuming, mut told, mut known, given) catch {
+        let finished = chat_once(next, opened, came_from, came, mut trust_answers, mut resuming, mut told, mut known, mut free, given) catch {
             error => return say_failure(error, std.sys.Fs.resolve(".") ?? ""),
         }
         given = serum.tools.GivenFiles {}
@@ -1902,7 +1929,7 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
             came_from = .Some("")
             // The command hears of it where it was.
             if came is .Some(change) {
-                let back = RpcMove { failed: .Some(finished.why.clone()), session: before, reason: "resume", text: .None, ..change.clone() }
+                let back = RpcMove { failed: .Some(finished.why.clone()), session: before, reason: if change.reason == "reload" { "reload" } else { "resume" }, text: .None, ..change.clone() }
                 came = .Some(back)
             }
             continue
@@ -1936,13 +1963,13 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, came: Option<RpcMove>, mut trust_answers: Vec<(str, bool)>, mut resuming: ResumeReporter, mut told: Vec<str>, mut known: Vec<KnownFile>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, came: Option<RpcMove>, mut trust_answers: Vec<(str, bool)>, mut resuming: ResumeReporter, mut told: Vec<str>, mut known: Vec<KnownFile>, mut free: Option<str>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()
     options.known_settings = known.clone()
     if came_from.is_some() { options.extension_options = options.extension_options.for_another() }
-    let talk = open_talk(options, opened) catch {
+    let talk = open_talk(options.going_to(came), opened) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
             return ChatFinished { code, why: message }
@@ -1952,6 +1979,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     known = talk.shortening.settings.known.clone()
     if came is .Some(change) {
         if change.guest is .Some(guest) { talk.extensions = talk.extensions.hosting(guest.left) }
+        if change.kept is .Some(kept) { talk.keep(kept) }
+    }
+    if came_from.is_none() && options.trust.given.is_none() && !needs_trust(talk.place.cwd, talk.place.home) { free = .Some(talk.place.cwd.clone()) }
+    let came = came.clone()
+    if came is .Some(change) && change.kept.is_some() {
+        came = .Some(RpcMove { saved_trust: save_new_trust(mut free, talk.place, talk.trusted, mut talk.warnings), ..change.clone() })
     }
     let extended = talk.extensions.are_there()
     if talk.trust_answer is .Some(answer) { trust_answers.push((talk.place.cwd.clone(), answer)) }
@@ -2000,9 +2033,10 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     state.listing = .Some(StartListing.from_talk(talk, args.verbose))
     // Empty cells and plain text are the terminal's, whichever theme is on.
     runtime.set_theme(tui.Theme { depth: runtime.caps.color })
+    talk.learn_prices()
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
-    reset_transcript(mut state, shown_messages(saved))
+    reset_transcript(mut state, talk.shown())
     if came_from.is_none() && starts_new(talk.record.session) {
         let news = update_news(talk, options.no_extensions)
         if !news.is_empty() { state.transcript.rows.push(TranscriptRow.News(news)) }
@@ -2010,7 +2044,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let warnings = talk.warnings.clone()
     if !state.bindings.warning.is_empty() { warnings.push(state.bindings.warning.clone()) }
     warnings.append_cloned(state.look.problems())
-    for row in warning_rows(warnings, mut told) { state.transcript.rows.push(row.clone()) }
+    // Who reloads wants to know what is still wrong.
+    if came is .Some(change) && change.reason == "reload" { told.clear() }
+    let rows = warning_rows(warnings, mut told)
+    if came.is_some() { state.warned = rows.clone() }
+    state.transcript.rows.append_cloned(rows)
     if came_from.is_none() {
         find_ended_chats(talk.agent)
         if take_new_crash(talk.agent, serum.agent.now_ms()) is .Some(crash) { state.transcript.rows.push(TranscriptRow.Note(crash_notice(crash))) }
@@ -2173,6 +2211,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     if std.mem.replace(mut screen.preferences.load_levels, false) {
                         screen.start_levels(.ConfigureLevels, prompt_sink, active)
                     }
+                    screen.tell_notices(prompt_sink, active)
                     return tui.Action.Redraw
                 }
                 if screen.editing && screen.resume.is_some() {
@@ -2228,7 +2267,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     if screen.editing && picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
                     if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
                     if screen.page_key(event) { return tui.Action.Redraw }
-                    if !screen.menu.items.is_empty() && screen.bindings.matches("tui.select.confirm", event) {
+                    if screen.completion_key(event) { return tui.Action.Redraw }
+                    if !screen.menu.items.is_empty() && !screen.bindings.matches("app.clear", event) && screen.bindings.matches("tui.select.confirm", event) {
                         let submit = screen.menu.slash && screen.bindings.matches("tui.input.submit", event)
                         screen.accept_completion()
                         if !submit { return tui.Action.Redraw }
@@ -2248,9 +2288,6 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         },
                         .Key { code, mods } => event = terminal.Event.Key { code, mods, kind },
                     }
-                }
-                if screen.can_write() {
-                    if screen.completion_key(event) { return tui.Action.Redraw }
                 }
                 if screen.writes_beside() && (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) {
                     // What waits goes back into the prompt. It has to be asked for before the answer ends.

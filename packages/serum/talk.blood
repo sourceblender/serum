@@ -31,6 +31,8 @@ struct Talk {
     known_tools: Vec<serum.agent.AgentTool>,
     /// The names of the tools that this branch had, until extensions heard of them.
     restored: Option<Vec<str>> = .None,
+    /// The names of the tools that are on when nobody says otherwise.
+    usual_tools: Vec<str> = [],
     /// The tools for the model itself that were on when a run last began, if one did.
     listed: Option<Vec<str>> = .None,
     /// What extensions were last told about the tools.
@@ -77,6 +79,8 @@ struct Talk {
     skips_retry: bool = false,
     /// Somebody looks at a footer. This many providers have models to choose.
     watched: Option<u64> = .None,
+    /// What a token from the cache of each model costs, for the notices about it. Empty when they're off.
+    cache_prices: Map<str, f64> = Map.new(),
     /// Extensions may ask the network for their models while it runs.
     looks_online: bool = false,
 }
@@ -90,6 +94,24 @@ struct NoTalk {
 const WITHOUT_EXTENSIONS: str = "Hint: Start without extensions using --no-extensions."
 
 /// The full paths of `--extension`.
+/// The extensions that were named for this run. When the conversation may go on without some (a reload), each that is gone is
+/// a line in `lacking`. pi goes on as well.
+fn RunOptions.named_ones(options: RunOptions, typed: serum.tools.Place, mut lacking: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { NoTalk } {
+    if !options.may_lack_extensions { return named_extensions(options.extensions, typed)? }
+    let out: Vec<str> = []
+    for name in options.extensions {
+        let found = named_extensions([name.clone()], typed) catch {
+            NoTalk { message, .. } => {
+                let why = (message.lines().get_cloned(0) ?? "").replace("serum: ", "")
+                if !lacking.contains(why) { lacking.push(why) }
+                continue
+            },
+        }
+        out.append_cloned(found)
+    }
+    out
+}
+
 fn named_extensions(named: Vec<str>, typed: serum.tools.Place) -> Vec<str> needs { std.sys.Fs } fails { NoTalk } {
     let out: Vec<str> = []
     for name in unknown_built_ins(named) {
@@ -166,7 +188,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     let opening = if ready is .Some(before) { Opening { warnings: [], ..before.clone() } } else { opening_for(options, options.talk_mode(), here, place)? }
     let (trust, loaded) = (opening.trust.clone(), opening.loaded.clone())
     if options.settings.is_none() { settings = opening.settings.clone() }
-    let built_in = built_ins(options.extensions, options.no_extensions, serum.resources.search_here(place, agent_dir(), trust.trusted))
+    let built_in = built_ins(options.extensions, options.no_extensions, serum.resources.search_here(place, agent_dir(), trust.trusted, settings.texts()))
     if options.no_mcp { built_in.mcp = false }
     opening.warnings.append_cloned(built_in.make_room(loaded))
     let (selection, tools) = tools_to_start(options, settings, loaded)?
@@ -216,7 +238,9 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     warnings.append_cloned(opening.warnings)
     warnings.append_cloned(loaded.warnings)
     // A path someone typed is from where they are now.
-    let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, run_sources: named_extensions(options.extensions, here)?, ..options.resources.clone() }, place, here.cwd, agent_dir())
+    // The opening said it already.
+    let lacking: Vec<str> = []
+    let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, run_sources: options.named_ones(here, mut lacking)?, known: settings.texts(), ..options.resources.clone() }, place, here.cwd, agent_dir())
     for warning in resources.warnings {
         warnings.push(warning.clone())
     }
@@ -256,6 +280,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         }),
         ..serum.tools.ShellOptions.from_env()
     }
+    let usual_tools = if selection.follows_usual() { tools.map { tool => tool.name.clone() } } else { [] }
     let known_tools = built_in.with_tools(allowed_tools(selection, loaded.tools), loaded.tools)
     let restored: Option<Vec<str>> = .None
     if selection.follows_usual() && tools_of_branch(record, tools, known_tools, selection.changes()) is .Some(left) {
@@ -274,12 +299,13 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         servers,
         built_in,
         known_tools,
+        usual_tools,
         restored,
         extensions: loaded.extensions.clone(),
         providers_known: std.num.max<u64>(if loaded.extensions.providers(0) is .Some(brought) { brought.0 } else { 0 }, if loaded.extensions.virtuals(0) is .Some(brought) { brought.0 } else { 0 }),
         extension_tools: loaded.tools,
         extension_files: opening.extension_files.clone(),
-        run_sources: named_extensions(options.extensions, here)?,
+        run_sources: options.named_ones(here, mut lacking)?,
         place,
         trusted: trust.trusted,
         trust_answer: if trust.only_here { .Some(trust.trusted) } else { .None },
@@ -376,7 +402,7 @@ fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt, why
     }
     t.tell("session_start", event.text(), mut interrupt)
     t.take_model()
-    t.discover(mut interrupt)
+    t.discover(mut interrupt, if why == "reload" { why } else { "startup" })
     t.take_model()
     t.shorten_for_extensions(mut interrupt)
     // One prompt is soon done, so nobody would use what they find.
@@ -405,6 +431,7 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt, images: Vec<se
         if !later.ran || later.went_on { Show.show(TalkEvent.Settled { aborted: interrupt.stopped }) }
         return .None
     }
+    if text == "/reload" { return .Some(t.reload()) }
     if text == "/export" || text.starts_with("/export ") {
         Show.show(try {
             TalkEvent.Note { message: "Session exported to: ${export_session(t.record.session, t.extensions, t.place, export_path(text), t.page_colors)?}" }
@@ -416,6 +443,12 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt, images: Vec<se
     }
     let answer = t.say(text, mut interrupt, false, "interactive", images)
     t.say_done(answer, mut interrupt)
+}
+
+/// The same session again, with the extensions and everything else around it as they are now.
+fn Talk.reload(t: Talk) -> RpcMove {
+    let request = RpcRequest { id: .None, command: "reload", value: std.json.Value.Null }
+    RpcMove { request, session: t.record.session.clone(), reason: "reload" }
 }
 
 /// Tells how it went when a command was all there was, or something came after the last reply. Returns the session where a
@@ -473,7 +506,7 @@ fn Talk.move_for_extensions(mut t: Talk, mut interrupt: Interrupt) needs { serum
         let (cancelled, why) = if interrupt.stopped { (true, "") } else { try {
             t.take_model()
             let moved = t.go_to(to, leaving, mut interrupt)?
-            Show.show(TalkEvent.Moved { messages: shown_messages(t.record.session.context().messages), text: moved.text, notice: "Navigated to selected point" })
+            Show.show(TalkEvent.Moved { messages: t.shown(), text: moved.text, notice: "Navigated to selected point" })
             (false, "")
         } catch {
             NoSummary { message, stopped } => if stopped || message == NO_MOVE { (true, "") } else { (false, message) },
@@ -538,8 +571,10 @@ fn CommandStep.run(step: CommandStep, extensions: serum.extensions.Extensions, t
 /// Makes the session that a command wants. The error is empty when an extension didn't let it go.
 fn Talk.leave_for(mut t: Talk, left: serum.extensions.Departure, mut interrupt: Interrupt) -> RpcMove needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio }fails { serum.sessions.SessionError } {
     let request = move_wish(left)
-    let (name, event) = before_move(request)
     let extensions = t.extensions.clone()
+    // Nobody is asked about a reload.
+    if request.command == "reload" { return RpcMove { guest: .Some(RpcGuest { request: request.clone(), left: left.clone() }), ..t.reload() } }
+    let (name, event) = before_move(request)
     let heard = while_looking(mut t.record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
     for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
     if saved_flag(heard.value, "cancel") { fail serum.sessions.SessionError { message: "" } }
@@ -1067,6 +1102,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                         }
                         finished.push(event.clone())
                         t.count()
+                        if message is serum.ai.Message.Assistant(reply) { t.notice_reply(reply) }
                     }
                     if event is serum.agent.AgentEvent.TurnEnd { .. } {
                         for message in t.record.put_waiting() {

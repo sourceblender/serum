@@ -15,8 +15,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
   longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
+- `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
+  cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
+  what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
+  included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
@@ -33,6 +38,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
+- `/reload` reads settings, keys, extensions, skills, prompts, themes and context files again without leaving the
+  conversation. Extensions have it as `ctx.reload()`.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
@@ -107,6 +114,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
 - Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
+- Rebind Tab, Up, Down and Escape for autocomplete. Ctrl+C still clears the prompt when the menu is open.
 - Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.

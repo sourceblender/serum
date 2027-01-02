@@ -405,7 +405,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A YAML error is in Serum's words. `serum run` warns on stderr about paths that were named; pi says nothing
     outside its own screen, and nothing at all about a named prompt that isn't a `.md` file.
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
-  - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
+  - Not here yet: the project's own files, which wait for the trust question; settings, packages,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
 - 2026-12-31 — `serum.sessions` (`tree_view.blood`): **the session tree as a list, with filters, search and folding**
   (pi `TreeList` in `modes/interactive/components/tree-selector.ts`). Adapted from pi-blood's `tree_selector.blood`
@@ -670,6 +670,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
   - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
   - Not here yet: the reason `reload`.
+  - Not here yet: `themePaths`, which are left out without a word.
   - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
     command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
     1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
@@ -692,7 +693,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
   - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
     of `ctx.ui`.
-  - Not here yet in `serum chat`: the reason `reload`, and completion of commands.
+  - Not here yet in `serum chat`: completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
     `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
@@ -703,6 +704,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the message it was given, takes the message's place in the events, the session, the next request and the tool calls
     that run. `message_end_tests.blood` replays nineteen runs of `fixtures/enders.ts` recorded from pi 1.12.0.
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
+  - 2027-01-01 · `message_update` and `context_with_system` (pi `agent-session.ts`, `emitContext` in `extensions/runner.ts`),
+    and `parseStreamingJson` and `ToolCallArgumentsStream` (`pi-ai/src/utils/json-parse.ts`, bundled as they are with
+    `partial-json` in `packages/extensions/streaming_json.blood`): `request_events_tests.blood` has what
+    `fixtures/request_events.ts` did in pi 1.12.0, where 15 runs were compared side by side, and replays ten runs of
+    `fixtures/every_event.ts`, which writes down every event in the order it comes. 15 of those were compared, with retries, a
+    provider that refuses, queued messages, a stop and compaction.
+  - Different: in a `message_update` the message holds exactly what was told so far. In pi the provider's reader may be further
+    already. `responseId`, `rawStopReason` and `durationMs` are only on the finished message.
+  - Different: when a `context` handler gives back something that isn't a list of messages, Serum says so and sends what it had.
+    Pi ends the run with that error.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
   - 2027-01-01 · `turn_end` and `agent_before_settle` (pi `_dispatchTurnEndBoundary` and `_runBeforeSettleBoundary` in
@@ -727,6 +738,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the client changes the session over RPC while a command runs, the command is told to stop and has one second for
     that. Then the client hears that it's over, and that the session changed. In pi the session changes at once, and the command goes
     on beside the new one.
+  - 2027-01-01 · `ctx.reload()` and `/reload` (pi `agent-session.ts` `reload`, `interactive-mode.ts` `handleReloadCommand`): the
+    conversation is closed and opened again around the same session, with its model, thinking level, tools and waiting notes.
+    `session_commands_tests.blood` replays 19 runs of `fixtures/reload_commands.ts` recorded from pi 1.12.0: new `AGENTS.md`,
+    skills, prompt files and settings, tools that were turned off, an extension that changed or broke, and a command from
+    `agent_settled`.
+    22 were compared side by side, in one-shot runs, and 18 of them over RPC. Over RPC a command that an extension sends after an answer
+    can change the session too, and what the client asks meanwhile is answered there.
+  - Different: a prompt that a command sent right before it reloads is answered first, and the command hears that it has to wait.
+    Pi begins it, and then it fails on the old extension.
+  - Different: of two reloads at the same time the second is refused. Pi does both.
+  - Different: a reload at the very moment that a command wants the conversation summed up is refused, as it is in pi a moment
+    later. Pi reloads then, and the summary is lost.
+  - Different: when an extension no longer loads, one-shot runs say so on stderr. Pi says it only in its own screen.
   - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
@@ -883,7 +907,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
   - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
     lists them, but they can't be turned on there either.
-  Not here yet: `/reload`.
 - 2027-01-01 — **who can call a tool** (`serum.agent.Exposure` and `Namespace` in `packages/agent/types.blood`; pi
   `_getCallableTools`, `_isDeclarable` and `_applyToolLoadout` in `core/agent-session.ts`, `prepareCodemodeLoadout` in
   `extensions/codemode/tool.ts`, `searchAndLoad` in `extensions/tool-search/tool.ts`): `exposure`, `defaultActive`,
@@ -1126,7 +1149,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/sessions/totals.blood` and `appendUsage` in `packages/extensions/runtime.blood`: **what a session
   used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
   `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
-  came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
+  came out the same.
+- 2027-01-01 · `Session.each_cache_miss` in `packages/sessions/totals.blood` and `packages/serum/notices.blood`: **a line about
+  a reply that paid again for what was in the cache**, from `collectCacheMisses` and `addCacheMissNotice`, when `notices.cacheMisses`
+  is on. `test_data/pi_cache_notices.jsonl` has 45 made-up sessions with the 164 misses that pi 1.12.0 finds in them and its
+  line for each. Its neighbours are there too: what a summary cost (`addCompactionCostNotice`, `notices.compactionCosts`) and the
+  reasoning that Anthropic or OpenAI left out of a request (`maybeShowThinkingDropNotice`, `notices.reasoningDrops`). For the
+  last one a reply of OpenAI's now keeps the list, as pi's `appendReasoningRemovals` does. Pi's old `showCacheMissNotices` turns
+  all of them on. A switch in `/settings` redraws the open conversation once the panel is closed; in pi it does so behind the panel.
+  The notice about cache warming isn't there yet.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.
@@ -1337,7 +1368,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `systemPrompt` in the context, `openAICompletionsApi().streamSimple()` and the others send it. pi only does so in
     `streamSimple()` of `pi-ai/compat`, and here leaves it out without a word.
   - Different: an error from a built-in API has Serum's words ("HTTP 402 from the provider: …").
-  - Not there yet: `parseStreamingJson` and `ToolCallArgumentsStream`, `createProvider` and `createModels`, and settings for a
+  - Not there yet: `createProvider` and `createModels`, and settings for a
     built-in API, such as `anthropicMessagesApi({ … })`. A login that Serum signs with (AWS, Google) isn't passed on.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
@@ -1646,7 +1677,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · Chat editor and completion keys in `packages/serum/editor_bindings.blood` (T34–35, T37, T48–49, C410).
   Adapted defaults from pi-blood's `src/keybindings.blood` at `29ad5c4`. Compared with Pi's keybindings and
   editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
-  This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
+  This slice loads user bindings when chat opens and on `/reload`. Legacy migration, platform defaults and other
   application contexts remain open.
 - 2027-01-01 · `packages/serum/trust.blood`, **project trust**, from pi's `core/trust-manager.ts` and `core/project-trust.ts` at
   `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `src/trust.blood` at `29ad5c4`.
@@ -1771,7 +1802,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
   - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
     each time, where pi draws only its changed blocks.
-  - Not there yet: `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+  - Not there yet: changes to a theme file without `/reload`, themes of packages and of the `themes` setting,
     Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
   `components/settings-selector.ts` at `65caf26a5a`.
@@ -1826,6 +1857,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
   - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
   - Not there yet: Markdown transformers of extensions (T278) for this text.
+- 2027-01-01 · **No warning when the installation changes under an open chat**, where pi has `detectInstallChange` in `config.ts`
+  at `65caf26a5a`. pi loads code on demand, which fails once an update replaced it. Serum has everything in one file, and pi's
+  own single-file version doesn't warn either. What an update takes away is the changelog next to the program, for `/changelog`.
 - 2027-01-01 · `packages/serum/start_listing.blood`: **what was loaded, above the first message**, with `quietStartup` and
   `--verbose`, adapted from `listing.blood` of pi-blood at `29ad5c4`, and from pi's `showLoadedResources` and
   `getModelScopeNotice` in `modes/interactive/interactive-mode.ts` at `65caf26a5a`. The same files give the same list in pi 1.12.0.
