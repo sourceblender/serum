@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
+  The chat warns when that model switches from membership credits to pay-as-you-go.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
