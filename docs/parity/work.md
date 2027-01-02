@@ -83,7 +83,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W51 | matched | The grep tool takes `pattern` with optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` | - | ca/tools | runs ripgrep; not in the default set, `all_tools()` has it; `grep takes the pattern as text or as a regular expression, never as an option` |
+| W51 | matched | The grep tool takes `pattern` with optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` | - | ca/tools | not in the default set, `all_tools()` has it; `grep takes the pattern as text or as a regular expression, never as an option` |
 | W52 | matched | Grep searches hidden files, respects .gitignore and ignores the user's ripgrep config | - | ca/tools | `grep looks in hidden files, leaves out ignored ones, and matches globs from the searched folder` |
 | W53 | matched | Grep prints matches as `file:line: text` and context lines as `file-line- text` | - | ca/tools | `grep shows matches and the lines around them` |
 | W54 | matched | Grep stops at 100 matches by default and tells the model to raise `limit` or refine the pattern | - | ca/tools | minimum limit is 1; `grep shows matches and the lines around them` |
@@ -91,20 +91,20 @@ See [README.md](README.md) for how to read and update a row.
 | W56 | matched | Grep answers `No matches found` when nothing matches and fails with `Path not found` for a missing path | - | ca/tools | `grep says why it can't search` |
 | W57 | matched | Patterns that look like command flags are searched as text, not passed to ripgrep as options | - | ca/tools | `grep takes the pattern as text or as a regular expression, never as an option` |
 | W58 | matched | Grep aborted before it starts never launches ripgrep | - | ca/grep-abort-before-spawn | `a cancelled grep doesn't start, or stops` |
-| W59 | matched | Grep can use custom operations to read context lines from another file system | extensions.md:2420 | ca/grep-operations | `isDirectory` is the only hook that counts. Pi 1.12.0 accepts `readFile` but no longer calls it: context lines come from ripgrep (its `grep-operations` test), and Serum does the same |
+| W59 | matched | Grep can use custom operations to read context lines from another file system | extensions.md:2420 | ca/grep-operations | `isDirectory` is the only hook that counts. Pi 1.12.0 accepts `readFile` but no longer calls it (its `grep-operations` test), and neither does Serum |
 
 ## Tool find
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W60 | matched | The find tool takes a glob `pattern` with optional `path` and `limit` and returns paths relative to the search folder with `/` separators | - | ca/tools, ca/suite/regressions/6104-find-root-relativization | runs fd; not in the default set, `all_tools()` has it; `find matches names at any depth, and paths from the searched folder` |
+| W60 | matched | The find tool takes a glob `pattern` with optional `path` and `limit` and returns paths relative to the search folder with `/` separators | - | ca/tools, ca/suite/regressions/6104-find-root-relativization | not in the default set, `all_tools()` has it; `find matches names at any depth, and paths from the searched folder` |
 | W61 | matched | Find marks folders with a trailing `/` and includes hidden files | - | ca/tools | `find matches names at any depth, and paths from the searched folder` |
 | W62 | matched | Find respects .gitignore files only within their own folders and handles nested repositories | - | ca/suite/regressions/3303-find-nested-gitignore, ca/tools | `find leaves out what a .gitignore names, each in its own folder` |
 | W63 | matched | Glob patterns containing a folder part match relative to the search folder, even when a parent folder's name also matches | - | ca/suite/regressions/3302-find-path-glob, ca/suite/regressions/12066-find-ancestor-glob | `find matches names at any depth, and paths from the searched folder` |
 | W64 | matched | Find returns at most 1000 results by default and adds a notice only when more exist | - | ca/tools | minimum limit is 1; output also capped at 50KB; `find says when there is more` |
 | W65 | matched | Find answers `No files found matching pattern` when nothing matches | - | ca/tools | `find matches names at any depth, and paths from the searched folder` |
 | W66 | matched | Find aborted before it starts never launches fd | - | ca/find-abort-before-spawn | `a cancelled find or ls doesn't start` |
-| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets; `grep` and `find` use `rg` and `fd` from the PATH so far |
+| W67 | different | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | `grep` and `find` need neither, installed or not: they search with Blood's own `walk` and `regex`, with the same results, see CLONE-MAP 2027-01-02. Same as C129 |
 
 ## Tool ls
 

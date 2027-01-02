@@ -13,6 +13,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Changed
 
 - the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
+- `grep` and `find` don't need `ripgrep` and `fd` anymore. they search with Blood itself, find the same things, and list them in the same order every time. a pattern they can't search for is an error that says why.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added

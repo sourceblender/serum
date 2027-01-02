@@ -1,4 +1,4 @@
-/// serum.tools — `grep`: searching file contents with ripgrep (pi `core/tools/grep.ts`).
+/// serum.tools — `grep`: searching file contents (pi `core/tools/grep.ts`, without ripgrep).
 namespace serum.tools
 
 const GREP_DEFAULT_LIMIT: f64 = 100.0
@@ -13,53 +13,115 @@ pub fn grep_tool() -> serum.agent.AgentTool {
     }
 }
 
-/// `search_path` is where `rg` is looked for.
+/// How many files are searched side by side at first, and at most. The first matches are often enough.
+const FIRST_FILES: u64 = 64
+const MOST_FILES: u64 = 1024
+
+/// `config_home` is `XDG_CONFIG_HOME`: git's own settings there can name files to leave out.
 pub fn grep_files(
     args: std.json.Value,
     place: Place,
-    search_path: str,
+    config_home: str,
     signal: Option<std.tasks.CancelToken>,
-) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
-    let .Some(rg) = find_program("rg", search_path) else {
-        fail serum.agent.ToolError { message: "ripgrep (rg) is not installed" }
-    }
+) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.tasks.Tasks } fails { serum.agent.ToolError } {
     let (path, is_folder) = find_searchable(args, place)?
-    if signal is .Some(token) && token.is_cancelled() {
-        fail aborted()
-    }
+    check_running(signal)?
     let context = whole_part(number_argument(args, "context") ?? 0.0, 0.0)
     let limit = whole_part(number_argument(args, "limit") ?? GREP_DEFAULT_LIMIT, 1.0)
-    // A user's own ripgrep settings must not change what the tool does.
-    let options: Vec<str> = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"]
-    if flag_argument(args, "ignoreCase") {
-        options.push("--ignore-case")
+    let glob = without_dot_slash(text_argument(args, "glob"))
+    check_glob(glob)?
+    let pattern = pattern_of(text_argument(args, "pattern"), flag_argument(args, "literal"), flag_argument(args, "ignoreCase"))?
+    let found = Matches { context, limit }
+    if is_folder {
+        let ignored = walk.resolve_global_ignore(place.home, config_home)
+        found.search_folder(path, glob, move ignored, pattern, signal)?
+    } else {
+        let searched = search_file(std.path.OsPath.from_str(path), pattern, context, limit, true, signal) catch {
+            e => fail serum.agent.ToolError { message: "Could not read $path: ${io_reason(e)}" }
+        }
+        found.take_file(std.path.file_name(path) catch { NotFound => path.clone() }, searched)
     }
-    if flag_argument(args, "literal") {
-        options.push("--fixed-strings")
-    }
-    let glob = text_argument(args, "glob")
-    if !glob.is_empty() {
-        options.push("--glob")
-        options.push(without_dot_slash(glob))
-    }
-    if context > 0 {
-        options.push("--context")
-        options.push("$context")
-    }
-    options.push("--")
-    options.push(text_argument(args, "pattern"))
-    // Ripgrep matches globs from its own folder, so a folder is searched from inside it.
-    options.push(if is_folder { "." } else { path.clone() })
-
-    let found = Matches { is_folder, context, limit }
-    let folder = if is_folder { path.clone() } else { place.cwd.clone() }
-    let end = run_program("ripgrep", rg, options, folder, signal, { line => found.take(line) })?
-    // 1 means that nothing matched.
-    if end.code is .Some(code) && code > 1 {
-        let reason = end.errors.trim()
-        fail serum.agent.ToolError { message: if reason.is_empty() { "ripgrep exited with code $code" } else { reason.clone() } }
-    }
+    check_running(signal)?
     found.result()
+}
+
+/// One file of a folder, after it was searched.
+struct SearchedFile {
+    search: FileSearch,
+    /// Why it couldn't be read.
+    why: str = "",
+}
+
+/// Searches the files of a folder, many at a time, and takes what they have in the order of their names.
+fn Matches.search_folder(
+    mut m: Matches,
+    folder: str,
+    glob: str,
+    move global_ignore: Option<str>,
+    pattern: Pattern,
+    signal: Option<std.tasks.CancelToken>,
+) needs { std.sys.Fs, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let options = walk.Options { hidden: true, enter_git: true, global_ignore, ..walk.Options.from_strs([folder.clone()]) }
+    let globs: Vec<walk.Glob> = []
+    if !glob.is_empty() {
+        let wanted = walk.Glob.parse(glob)
+        // The walk takes what to leave out, so the other way around. A wanted file then comes back even if it is ignored.
+        options.excludes.push(walk.Glob { negated: !wanted.negated, ..wanted.clone() })
+        globs.push(wanted)
+    }
+    let walking = walk.Walk.new(options)
+    let (context, limit) = (m.context, m.limit)
+    let most = FIRST_FILES
+    let files = next_files(mut walking, globs, most)
+    while !files.is_empty() && !m.stopped {
+        check_running(signal)?
+        most = std.num.min(most * 2, MOST_FILES)
+        let (searched, next) = scope {
+            let searching = fork {
+                std.tasks.par_map_dynamic(files, 4) { file =>
+                    match (try search_file(file.path, pattern, context, limit, false, signal)) {
+                        .Ok(search) => SearchedFile { search },
+                        .Err(e) => SearchedFile { search: FileSearch { context, limit }, why: io_reason(e) },
+                    }
+                }
+            }
+            let next = next_files(mut walking, globs, most)
+            (searching.join_ok(), next)
+        }
+        for i in 0..files.len() {
+            let name = files[i].rel.to_str_lossy()
+            if searched[i].why.is_empty() {
+                m.take_file(name, searched[i].search)
+            } else {
+                m.unread.push("$name (${searched[i].why})")
+            }
+        }
+        files = next
+    }
+}
+
+/// The next files to search, at most `most`.
+fn next_files(mut walking: walk.Walk, globs: Vec<walk.Glob>, most: u64) -> Vec<walk.Entry> needs { std.sys.Fs } {
+    let files: Vec<walk.Entry> = []
+    let scratch = walk.EntryScratch.new()
+    while files.len() < most {
+        let .Some(entry) = walking.next() else { break }
+        if entry.kind == std.sys.FileKind.File && is_wanted(entry, globs, mut scratch) {
+            files.push(entry)
+        }
+    }
+    files
+}
+
+fn is_wanted(file: walk.Entry, globs: Vec<walk.Glob>, mut scratch: walk.EntryScratch) -> bool {
+    if globs.is_empty() {
+        return true
+    }
+    let rel = file.rel.view_of()
+    let name = file.name.view_of()
+    let above = if rel.len > name.len { rel[0..rel.len - name.len - 1] } else { rel[0..0] }
+    scratch.reset()
+    walk.allowed_entry(globs.view_of(), above, name, .File, mut scratch)
 }
 
 /// The file or folder the `path` argument names, and whether it is a folder.
@@ -77,14 +139,13 @@ fn flag_argument(args: std.json.Value, name: str) -> bool {
     if args.get_first_view(name) is .Some(value) { value.as_bool() ?? false } else { false }
 }
 
-/// Ripgrep matches nothing for a glob that starts with `./`. A `!` before it negates the glob.
+/// A glob that starts with `./` would match nothing. A `!` before it negates the glob.
 fn without_dot_slash(glob: str) -> str {
     if glob.starts_with("!") { "!${after_dot_slash(glob[1..])}" } else { after_dot_slash(glob) }
 }
 
 /// The matches so far, as the model will see them.
 struct Matches {
-    is_folder: bool,
     context: u64,
     limit: u64,
     count: u64 = 0,
@@ -96,58 +157,47 @@ struct Matches {
     context_end: u64 = 0,
     /// Whether there was a match beyond the limit.
     more: bool = false,
+    /// Whether nothing after this can be shown.
+    stopped: bool = false,
+    /// Files that couldn't be read, and why.
+    unread: Vec<str> = [],
 }
 
-/// One line of ripgrep's JSON. `false` when no more are needed.
-fn Matches.take(mut m: Matches, line: str) -> bool {
-    let event = std.json.Value.parse(line) catch { std.json.Bad { .. } => return true }
-    let kind = text_argument(event, "type")
-    if kind != "match" && kind != "context" {
-        return true
+fn Matches.take_file(mut m: Matches, file: str, searched: FileSearch) {
+    for line in searched.lines {
+        if m.stopped {
+            return
+        }
+        m.take(file, line)
     }
-    let is_match = kind == "match"
-    let .Some(data) = event.get_first_view("data") else { return true }
-    let file = ripgrep_text(data, "path")
-    let .Some(number_value) = data.get_first_view("line_number") else { return true }
-    let .Some(number) = number_value.as_u64() else { return true }
-    if file.is_empty() {
-        return true
-    }
-    let text = ripgrep_text(data, "lines")
+}
+
+fn Matches.take(mut m: Matches, file: str, line: FoundLine) {
     if !m.full {
-        m.add(file, number, text, is_match)
-        if is_match {
+        m.add(file, line, line.is_match)
+        if line.is_match {
             m.count += 1
             if m.count >= m.limit {
                 m.full = true
-                m.context_end = number + m.context
+                m.context_end = line.number + m.context
             }
         }
-        return true
+        return
     }
-    let wanted = file == m.last_file && number <= m.context_end
+    let wanted = file == m.last_file && line.number <= m.context_end
     if wanted {
         // Even a match is only context here.
-        m.add(file, number, text, false)
+        m.add(file, line, false)
     }
-    m.more = m.more || is_match
-    !m.more || (wanted && number < m.context_end)
+    m.more = m.more || line.is_match
+    m.stopped = m.more && !(wanted && line.number < m.context_end)
 }
 
-fn Matches.add(mut m: Matches, file: str, number: u64, text: str, is_match: bool) {
+fn Matches.add(mut m: Matches, file: str, line: FoundLine, is_match: bool) {
     m.last_file = file.clone()
-    // A carriage return inside a line is content, as in `read`.
-    let end = text.len()
-    if text[0..end].ends_with("\n") {
-        end -= 1
-    }
-    if text[0..end].ends_with("\r") {
-        end -= 1
-    }
-    let cut = truncate_line(text[0..end].clone(), GREP_MAX_LINE_LENGTH)
-    m.cut_a_line = m.cut_a_line || cut.was_truncated
+    m.cut_a_line = m.cut_a_line || line.was_cut
     let mark = if is_match { ":" } else { "-" }
-    m.listing.add("${shown_path(file, m.is_folder)}$mark$number$mark ${cut.text}")
+    m.listing.add("$file$mark${line.number}$mark ${line.text}")
 }
 
 /// pi `GrepToolDetails`.
@@ -163,11 +213,15 @@ struct GrepDetails {
 }
 
 fn Matches.result(m: Matches) -> serum.agent.AgentToolResult {
+    let notices: Vec<str> = []
+    if !m.unread.is_empty() {
+        let others = m.unread.len() - 1
+        notices.push("Could not read ${m.unread[0]}${if others > 0 { " and $others more" } else { "" }}")
+    }
     if m.count == 0 {
-        return listing_result("No matches found", [], "")
+        return listing_result("No matches found", notices, "{}")
     }
     let cut = m.listing.cut()
-    let notices: Vec<str> = []
     let details = GrepDetails {}
     if m.more {
         notices.push("${m.limit} matches limit reached. Use limit=${m.limit * 2} for more, or refine pattern")
@@ -182,26 +236,4 @@ fn Matches.result(m: Matches) -> serum.agent.AgentToolResult {
         details.lines_truncated = .Some(true)
     }
     listing_result(cut.content, notices, std.json.encode(details))
-}
-
-/// A path or line from ripgrep's JSON. What isn't UTF-8 comes as base64.
-fn ripgrep_text(data: std.json.Value, name: str) -> str {
-    let .Some(field) = data.get_first_view(name) else { return "" }
-    if field.get_first_view("text") is .Some(text) {
-        return text.as_str() ?? ""
-    }
-    let encoded = std.bytes.of_str(text_argument(field, "bytes"))
-    let bytes = std.enc.base64_decode_vec(encoded, std.enc.Base64.Standard) catch { std.Malformed { .. } => [] }
-    std.text.from_utf8_lossy(bytes)
-}
-
-/// A found file as the model sees it: from the searched folder, or only its name.
-fn shown_path(file: str, is_folder: bool) -> str {
-    if is_folder {
-        let path = std.path.normalize(file)
-        if !path.starts_with("..") {
-            return path
-        }
-    }
-    std.path.file_name(file) catch { NotFound => file.clone() }
 }

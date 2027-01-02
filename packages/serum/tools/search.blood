@@ -1,0 +1,159 @@
+/// serum.tools — what `grep` and `find` are made of: patterns, file globs, and a walk through a folder.
+///
+/// pi runs ripgrep and fd for this. Serum does it itself, with Blood's `walk` and `regex`, and keeps to
+/// what those two find.
+namespace serum.tools
+
+/// What a search looks for.
+struct Pattern {
+    matcher: regex.Matcher,
+    /// Whether many lines can be searched at once: a match never depends on where a line starts or ends.
+    whole: bool,
+    /// Text that every match has in it, as it is written. Empty when there is none.
+    needle: Vec<u8>,
+    /// Whether the needle is all there is to find.
+    plain: bool,
+}
+
+/// Ready to search for `text`. What can't be searched for is an error, never a search that finds nothing.
+fn pattern_of(text: str, literal: bool, ignore_case: bool) -> Pattern fails { serum.agent.ToolError } {
+    let written = if literal { escape_regex(text) } else { text.clone() }
+    let parsed = regex.parse_runtime(written) catch {
+        regex.Refused { from, to, why } => fail bad_pattern(text, if literal { why } else { "$why, at \"${part_of(written, from, to)}\"" })
+    }
+    if parsed.info().literal_newline_at.is_some() || (literal && text.contains("\n")) {
+        fail bad_pattern(text, "a pattern is searched for in one line at a time, so it can't have a line break")
+    }
+    if parsed.info().literal_nul_at.is_some() {
+        fail bad_pattern(text, "text files have no NUL in them")
+    }
+    if ignore_case {
+        parsed = regex.parse_runtime("(?i)$written") catch { regex.Refused { why, .. } => fail bad_pattern(text, why) }
+    }
+    let info = parsed.info()
+    let whole = parsed.allows_whole_buf() && !info.can_match_newline && !info.anchored_start
+    let matcher = regex.Matcher.from_parsed(parsed, budget: .Runtime) catch { regex.Refused { why, .. } => fail bad_pattern(text, why) }
+    if !ignore_case && !text.is_empty() && (literal || escape_regex(text) == text) {
+        return Pattern { matcher, whole: true, needle: std.bytes.of_str(text), plain: true }
+    }
+    // With more of them, a match has one of them and not each.
+    let needle: Vec<u8> = if info.required_literals.len() == 1 && !info.required_literals[0].fold { std.bytes.of_str(info.required_literals[0].text) } else { [] }
+    Pattern { whole: whole && !matcher.is_match_bytes_at(b"", 0), matcher, needle, plain: false }
+}
+
+fn bad_pattern(text: str, why: str) -> serum.agent.ToolError {
+    serum.agent.ToolError { message: "Can't search for the pattern \"$text\": $why" }
+}
+
+/// What a refusal points at.
+fn part_of(text: str, from: u64, to: u64) -> str {
+    let end = std.num.min(to, text.len())
+    if from >= end { text.clone() } else { std.text.from_utf8_lossy(std.bytes.of_str(text)[from..end]) }
+}
+
+fn escape_regex(text: str) -> str {
+    let escaped = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) is '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '#' | '&' | '-' | '~' {
+            escaped.push("${text[from..i]}\\")
+            from = i
+        }
+    }
+    "$escaped${text[from..]}"
+}
+
+/// The start of the first line from `from` on, where a line starts, that has a match. `lines` are whole lines.
+fn Pattern.next_line(p: Pattern, lines: [u8], from: u64, mut scratch: regex.Scratch) -> Option<u64> {
+    if p.plain {
+        let hit = std.bytes.find(lines, from, lines.len, p.needle)
+        return if hit == lines.len { .None } else { .Some(line_start(lines, from, hit)) }
+    }
+    if p.whole {
+        let hit = p.matcher.find_bytes_at_scratch(lines, from, mut scratch) ?? return .None
+        return .Some(line_start(lines, from, hit.lo))
+    }
+    let at = from
+    while at < lines.len {
+        if !p.needle.is_empty() {
+            let hit = std.bytes.find(lines, at, lines.len, p.needle)
+            if hit == lines.len {
+                return .None
+            }
+            at = line_start(lines, at, hit)
+        }
+        let end = std.bytes.find_byte(lines, at, lines.len, '\n')
+        if p.matcher.is_match_bytes_at_scratch(lines[at..end], 0, mut scratch) {
+            return .Some(at)
+        }
+        at = end + 1
+    }
+    .None
+}
+
+/// Where the line that `at` is in starts, not before `least`.
+fn line_start(lines: [u8], least: u64, at: u64) -> u64 {
+    match std.bytes.rfind_byte(lines[least..at], '\n') {
+        .Some(before) => least + before + 1,
+        .None => least,
+    }
+}
+
+/// What is wrong with a file glob. Without this a broken one would only match nothing.
+fn check_glob(glob: str) fails { serum.agent.ToolError } {
+    let open: u64 = 0
+    let at: u64 = 0
+    let why = ""
+    while at < glob.len() && why.is_empty() {
+        match glob.byte(at) {
+            '\\' => {
+                at += 1
+                if at == glob.len() {
+                    why = "dangling '\\'"
+                }
+            }
+            '{' => open += 1,
+            '}' => if open == 0 { why = "unopened alternate group; missing '{'" } else { open -= 1 },
+            '[' => match class_end(glob, at) {
+                .Ok(end) => at = end,
+                .Err(reason) => why = reason,
+            },
+            _ => {}
+        }
+        at += 1
+    }
+    if why.is_empty() && open > 0 {
+        why = "unclosed alternate group; missing '}'"
+    }
+    if !why.is_empty() {
+        fail serum.agent.ToolError { message: "error parsing glob '$glob': $why" }
+    }
+}
+
+/// Where the `]` is that closes the class opened at `open`, or what is wrong with it.
+fn class_end(glob: str, open: u64) -> std.Result<u64, str> {
+    let at = open + 1
+    if at < glob.len() && glob.byte(at) is '!' | '^' {
+        at += 1
+    }
+    let first = at
+    // The character before, when a range can start with it.
+    let low: Option<u8> = .None
+    while at < glob.len() {
+        let c = glob.byte(at)
+        if c == ']' && at > first {
+            return .Ok(at)
+        }
+        if c == '-' && low is .Some(from) && at + 1 < glob.len() && glob.byte(at + 1) != ']' {
+            at += 1
+            if glob.byte(at) < from {
+                return .Err("invalid range; '${std.text.from_utf8_lossy([from])}' > '${std.text.from_utf8_lossy([glob.byte(at)])}'")
+            }
+            low = .None
+        } else {
+            low = .Some(c)
+        }
+        at += 1
+    }
+    .Err("unclosed character class; missing ']'")
+}

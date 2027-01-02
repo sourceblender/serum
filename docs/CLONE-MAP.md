@@ -302,10 +302,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     cancelled.
   - Not here yet: the settings for the shell and the prefix (`ShellOptions` takes both), the `PI_*`
     variables, which need sessions, `!` commands and Windows.
-- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), which runs ripgrep as pi does. 2,000
-  random searches of random folders gave pi's result, details and error. Different on purpose:
-  - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
-    (W67).
+- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), without ripgrep since 2027-01-02
+  (see there). Different on purpose:
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
 - 2026-12-31 — `serum.ai` (`packages/ai/providers.blood`): **the model lists of pi's 21 chat-completions
   providers**, from Ant Ling to Z.AI (pi `packages/ai/catalog` and `src/providers`). Pi's generator reads
@@ -328,9 +326,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
   - `--list-models` shows control characters and marks that turn text around as `?`.
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
-  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
-  error. Different on purpose:
-  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  for. `find` works without fd since 2027-01-02 (see there). Different on purpose:
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
@@ -2484,3 +2480,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
   - Different: messages aren't compressed, which pi's runtime offers the server.
   - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
+- 2027-01-02 — `serum.tools` (`packages/serum/tools/{search,file_search,grep,find}.blood`): **searching with Blood itself**. pi runs
+  ripgrep and fd, and downloads them when they're missing (C129, W67). Serum needs neither and downloads nothing: `grep` and `find`
+  are made of Blood's own packages `walk` and `regex`. Next to ripgrep 15.2.0 and fd 10.5.2, called as pi calls them, 8,000 searches
+  gave the same files and lines: 250 patterns, 130 file globs, ignore files of every kind, hidden files, links, UTF-16, broken UTF-8,
+  long lines and files with NULs. Where they differ:
+  - Results come in the order of their names. ripgrep's and fd's order changes from run to run.
+  - A pattern that `regex` doesn't read is an error that says what is wrong with it. ripgrep refuses the same ones, such as
+    `(?<=a)`, `(a)\1` and `\Z`. Only an unknown class like `[[:foo:]]` is refused here and read as plain characters there.
+    `(?!a)`, for one character, and `\p{^L}` work here and not there.
+  - A file that can't be read is named below the matches. With ripgrep it makes the whole search fail in pi.
+  - In a file that is named and has NULs in it, lines count as in any other file. ripgrep takes each NUL for a line's end.
+    Whether a folder's file with a NUL far inside still shows its first matches can change from run to run there. Here it doesn't.
+  - A glob's `[[:upper:]]` works, and `grep`'s glob `#a` is a name and not a comment.
+  - Files whose name isn't UTF-8 are left out. `read` couldn't open them either.
