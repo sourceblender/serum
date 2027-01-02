@@ -72,6 +72,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Bedrock asked again.
 - Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- With `app.clear` on another key, Ctrl+C no longer closes the chat at the first press. The line on screen names the key that stops an answer.
+- `/hotkeys` shows your own key for `app.interrupt`. It always said Escape.
+- When a gateway is on plain `http://` or a private network, the message says to add `--allow-http` or `--allow-private`.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
