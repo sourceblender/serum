@@ -515,6 +515,12 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("signals")) return numbers_of(ctx, 0);
     if (IS("usage")) return usage(ctx);
     if (IS("person")) return person(ctx);
+    /* What AsyncLocalStorage knows now, and another one in its place. */
+    if (IS("context")) return JS_GetAsyncContext(ctx);
+    if (IS("keep")) {
+        JS_SetAsyncContext(ctx, JS_DupValue(ctx, bytes));
+        return JS_UNDEFINED;
+    }
     /* What has become of a promise: 0 nothing yet, 1 a value, 2 an error. */
     if (IS("promise")) {
         const int state = JS_PromiseState(ctx, bytes);

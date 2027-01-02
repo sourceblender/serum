@@ -327,6 +327,7 @@ int32_t serum_js_start(uint64_t h, const char *code, size_t len, const char *nam
     JS_FreeValue(vm->ctx, vm->recv);
     vm->recv = take(vm->ctx, g, "__recv");
     JSValue script = eval(vm, code, len, name, name_len);
+    JS_SetAsyncContext(vm->ctx, JS_UNDEFINED);
     JSValue v = JS_IsException(script) ? JS_EXCEPTION : JS_Call(vm->ctx, run, g, 1, &script);
     JS_FreeValue(vm->ctx, script);
     JS_FreeValue(vm->ctx, run);
@@ -341,6 +342,7 @@ int32_t serum_js_recv(uint64_t h, const char *text, size_t len) {
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JSValue f = JS_IsUndefined(vm->recv) ? JS_GetPropertyStr(vm->ctx, g, "__recv") : JS_DupValue(vm->ctx, vm->recv);
     JSValue a = JS_NewStringLen(vm->ctx, text, len);
+    JS_SetAsyncContext(vm->ctx, JS_UNDEFINED);
     JSValue v = JS_IsException(a) ? JS_EXCEPTION : JS_Call(vm->ctx, f, g, 1, &a);
     JS_FreeValue(vm->ctx, a);
     JS_FreeValue(vm->ctx, f);
