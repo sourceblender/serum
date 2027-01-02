@@ -2268,3 +2268,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   that off.
   - Different: Serum refuses a plan's tokens before anything is sent. So there is nothing to warn about, no such setting, and no
     "Warnings" in `/settings`.
+- 2027-01-02 · `packages/serum/easter_eggs.blood`: **`/arminsayshi` and `/dementedelves`**, from pi's `components/armin.ts` and
+  `components/earendil-announcement.ts` at `65caf26a5a`. Like pi, Serum doesn't list them anywhere.
+  - Different: in fullscreen, pi plays Armin in 3D (`easter-egg-3d.ts`, 1,768 lines). Serum always shows the flat picture that pi
+    has on its regular screen, with the same seven effects.
+  - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
+  - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
+  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
