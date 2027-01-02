@@ -386,7 +386,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A YAML error is in Serum's words. `serum run` warns on stderr about paths that were named; pi says nothing
     outside its own screen, and nothing at all about a named prompt that isn't a `.md` file.
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
-  - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
+  - Not here yet: the project's own files, which wait for the trust question; settings, packages,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
 - 2026-12-31 — `serum.sessions` (`tree_view.blood`): **the session tree as a list, with filters, search and folding**
   (pi `TreeList` in `modes/interactive/components/tree-selector.ts`). Adapted from pi-blood's `tree_selector.blood`
@@ -650,7 +650,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     in pi 1.12.0 and Serum. In the other, a number for a path, pi ends; Serum says so and goes on.
   - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
   - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
-  - Not here yet: the reason `reload`.
   - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
     command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
     1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
@@ -673,7 +672,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
   - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
     of `ctx.ui`.
-  - Not here yet in `serum chat`: the reason `reload`, and completion of commands.
+  - Not here yet in `serum chat`: completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
     `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
@@ -860,7 +859,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
   - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
     lists them, but they can't be turned on there either.
-  Not here yet: `/reload`.
 - 2027-01-01 — **who can call a tool** (`serum.agent.Exposure` and `Namespace` in `packages/agent/types.blood`; pi
   `_getCallableTools`, `_isDeclarable` and `_applyToolLoadout` in `core/agent-session.ts`, `prepareCodemodeLoadout` in
   `extensions/codemode/tool.ts`, `searchAndLoad` in `extensions/tool-search/tool.ts`): `exposure`, `defaultActive`,
@@ -1614,7 +1612,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · Chat editor and completion keys in `packages/serum/editor_bindings.blood` (T34–35, T37, T48–49, C410).
   Adapted defaults from pi-blood's `src/keybindings.blood` at `29ad5c4`. Compared with Pi's keybindings and
   editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
-  This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
+  This slice loads user bindings when chat opens. Legacy migration, platform defaults and other
   application contexts remain open.
 - 2027-01-01 · `packages/serum/trust.blood`, **project trust**, from pi's `core/trust-manager.ts` and `core/project-trust.ts` at
   `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `src/trust.blood` at `29ad5c4`.
@@ -1739,7 +1737,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
   - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
     each time, where pi draws only its changed blocks.
-  - Not there yet: `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+  - Not there yet: changes to a theme file, themes of packages and of the `themes` setting,
     Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
   `components/settings-selector.ts` at `65caf26a5a`.
@@ -1889,3 +1887,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   behind and found in sixty setups, with a pretend npm and git.
   - Different: an address with a password or token in it is refused, as `serum install` does.
   - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
+- 2027-01-01 · `packages/serum/reload.blood`: **`/reload` and `ctx.reload()`**, from pi's `AgentSession.reload` and
+  `handleReloadCommand` at `65caf26a5a`. The conversation ends and opens again in the same session. Like pi, it saves that the
+  project is trusted when that got something to guard only after Serum started.
+  - Different: when `models.json` no longer has the model, the chat goes on with another one and says so. pi keeps it.
+  - Different: an option of an extension that wasn't given gets the new default. pi keeps the old one.
+  - Different: tool output that was unfolded is folded again.

@@ -273,6 +273,11 @@ with the flags you typed for tools, extensions, skills and instructions. leaving
 starts never see the token.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
+
+changed something while you're in a chat? send `/reload`. serum reads your settings, key bindings, extensions, skills, prompt files,
+themes and `AGENTS.md` again and goes on where you were, with the same model and tools. tools you've just added to `defaultTools`
+come on. if an extension is broken, serum says what's wrong and goes on without it: fix it and send `/reload` again.
+
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
 
 ## pick its colors

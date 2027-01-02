@@ -10,7 +10,7 @@ const RPC_MOVES: [str; 4] = ["new_session", "switch_session", "fork", "clone"]
 struct RpcMove {
     request: RpcRequest,
     session: serum.sessions.Session,
-    /// For the extensions: `new`, `resume` or `fork`.
+    /// For the extensions: `new`, `resume`, `fork` or `reload`.
     reason: str,
     /// What the user said where the conversation splits.
     text: Option<str> = .None,
@@ -20,6 +20,10 @@ struct RpcMove {
     failed: Option<str> = .None,
     /// The command that wanted it, and goes on there.
     guest: Option<RpcGuest> = .None,
+    /// The same session, opened again.
+    kept: Option<Kept> = .None,
+    /// Its project is trusted from now on.
+    saved_trust: bool = false,
 }
 
 /// A command of an extension that wants another session.
@@ -149,6 +153,7 @@ fn Talk.plan_move(mut t: Talk, request: RpcRequest) -> RpcPlan needs { serum.ext
 
 fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
     let now = t.record.session
+    if request.command == "reload" { return RpcMove { request: request.clone(), session: now.clone(), reason: "reload" } }
     if request.command == "new_session" {
         return RpcMove { request: request.clone(), session: now.successor(filled(serum.ai.field_text(request.value, "parentSession")))?, reason: "new" }
     }
@@ -187,6 +192,13 @@ fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Cl
 
 /// Ends this conversation for the one that `change` is about.
 fn Talk.leave(mut t: Talk, mut change: RpcMove, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if change.reason == "reload" {
+        t.end(.None, mut interrupt, change.reason)
+        // With what extensions added in the end.
+        change.session = t.record.session.clone()
+        change.kept = .Some(t.kept())
+        return
+    }
     let previous = t.record.session.file.clone()
     t.end(change.session.file, mut interrupt, change.reason)
     // The same file has grown since.
@@ -242,6 +254,10 @@ enum RpcLeft {
 
 /// Has the session made that a command wants.
 fn rpc_leave(extensions: serum.extensions.Extensions, guest: RpcGuest, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, stop: std.tasks.CancelToken) -> RpcLeft needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let request = move_wish(guest.left)
+    let reloads = request.command == "reload"
+    if reloads && desk.with_mutex({ d => d.is_answering }) { return .Stays("Wait for the current response to finish before reloading.") }
+    if reloads && desk.with_mutex({ d => d.is_compacting }) { return .Stays("Wait for compaction to finish before reloading.") }
     // One after the other.
     while desk.with_mutex({ d => d.is_deciding && d.next.is_none() }) {
         std.tasks.sleep(std.time.Duration { ns: 2_000_000 }) catch { std.tasks.Cancelled => return .Beaten }
@@ -249,13 +265,14 @@ fn rpc_leave(extensions: serum.extensions.Extensions, guest: RpcGuest, desk: vie
     }
     if desk.with_mutex({ d => d.next.is_some() }) { return .Beaten }
     desk.with_mutex { d => d.is_deciding = true }
-    let request = move_wish(guest.left)
-    let (name, event) = before_move(request)
-    let heard = extensions.emit(name, event, .Some(stop))
-    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
-    if saved_flag(heard.value, "cancel") {
-        desk.with_mutex { d => d.is_deciding = false }
-        return .Stays("")
+    if !reloads {
+        let (name, event) = before_move(request)
+        let heard = extensions.emit(name, event, .Some(stop))
+        for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+        if saved_flag(heard.value, "cancel") {
+            desk.with_mutex { d => d.is_deciding = false }
+            return .Stays("")
+        }
     }
     desk.with_mutex { d =>
         d.guest = .Some(guest.clone())

@@ -1,0 +1,172 @@
+/// `/reload`: what is read again, and what stays (pi `default-tools-setting.test.ts`, `2753-reload-stale-resource-settings`,
+/// `9221-reload-during-tool` and `agent-session-runtime-events.test.ts`).
+namespace serum
+
+const RELOADS: str = "packages/extensions/fixtures/reloads.ts"
+
+fn fill_reload_home(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/.serum/agent/prompts")?
+    std.sys.write_text("$home/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m","reasoning":true},{"id":"n","reasoning":true}]}}}"#)?
+}
+
+fn tool_line(talk: Talk) -> str {
+    let names = talk.tools.map { tool => tool.name.clone() }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+/// Opens a conversation with `before` in the settings, leaves the tools `on`, and opens it again with `after`.
+fn reloaded(options: RunOptions, before: str, on: Option<Vec<str>>, after: str) -> Talk needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-reload")?
+    defer { let _ = try home.close() }
+    fill_reload_home(home.path())?
+    let settings = "${home.path()}/.serum/agent/settings.json"
+    let prompt = "${home.path()}/.serum/agent/prompts/test.md"
+    provide { std.sys.Env.Fixed(routers_env(home.path())?), Config.Env, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline } {
+        std.sys.write_text(settings, before)?
+        std.sys.write_text(prompt, "first")?
+        let options = RunOptions { overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { unsaved: true }, no_mcp: true, ..options.clone() }
+        let talk = open_talk(options)?
+        if on is .Some(names) { talk.tools = tools_named(names, talk.known_tools) }
+        talk.shortening.level = .High
+        std.sys.write_text(settings, after)?
+        std.sys.write_text(prompt, "second")?
+        std.sys.Fs.make_dir_all("${home.path()}/.serum/agent/skills/late")?
+        std.sys.write_text("${home.path()}/.serum/agent/skills/late/SKILL.md", "---\nname: late\ndescription: came later\n---\nhi")?
+        let wrong: Vec<str> = []
+        let again = open_talk(options.again(talk.kept(), talk.place, mut wrong), .Some(talk.record.session.clone()))?
+        again.warnings.append_cloned(wrong)
+        again
+    }
+}
+
+test "reload: only tools that defaultTools names since then come on, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let off: Option<Vec<str>> = .Some(["read", "edit", "write"])
+        let only = ToolSelection { tools: .Some("read") }
+        let changed = ToolSelection { tools: .Some("-bash,+grep") }
+        for (selection, before, on, after, want) in [
+            (ToolSelection {}, "{}", off.clone(), r#"{"defaultTools":["+ls","+grep"]}"#, "edit grep ls read write"),
+            (ToolSelection {}, r#"{"defaultTools":["+ls","+grep"]}"#, .None, r#"{"defaultTools":["-read"]}"#, "bash edit grep ls read write"),
+            (ToolSelection {}, "{}", off, "{}", "edit read write"),
+            (changed, r#"{"defaultTools":["read"]}"#, .None, r#"{"defaultTools":["read","bash","ls"]}"#, "grep ls read"),
+            (only, "{}", .None, r#"{"defaultTools":["+grep"]}"#, "read"),
+            (ToolSelection { no_builtin_tools: true }, "{}", .None, r#"{"defaultTools":["+grep"]}"#, ""),
+            (ToolSelection { exclude: "grep" }, "{}", .None, r#"{"defaultTools":["+grep","+ls"]}"#, "bash edit ls read write"),
+        ] {
+            let talk = reloaded(RunOptions { tool_selection: selection.clone() }, before, on, after)?
+            let got = tool_line(talk).split(" ").filter { name => name != "codemode" && name != "tool_search" }
+            std.test.assert_eq_str(after, std.text.join(got, " "), want)
+        }
+    }
+}
+
+test "reload: files are read again, and the model, its level and the scope stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let talk = reloaded(RunOptions { models: .Some("p/m:low,p/n") }, "{}", .None, r#"{"defaultThinkingLevel":"low","defaultProvider":"p","defaultModel":"n","enabledModels":["p/n"],"hideThinkingBlock":true}"#)?
+        assert talk.model.id == "m" && talk.level_name() == "high" && talk.scope.len() == 2
+        assert talk.shortening.settings.written.contains("hideThinkingBlock")
+        assert talk.resources.prompts.prompts.any { one => one.name == "test" }
+        assert talk.resources.skills.skills.any { one => one.name == "late" }
+        let without = reloaded(RunOptions {}, "{}", .None, r#"{"prompts":["-prompts/test.md"]}"#)?
+        assert !without.resources.prompts.prompts.any { one => one.name == "test" }
+    }
+}
+
+test "reload: an extension that broke or went away is a warning, and the conversation goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let folder = std.r#test.TempDir.with_prefix("serum-broken")?
+        defer { let _ = try folder.close() }
+        let (broken, gone) = (std.path.join(folder.path(), "broken.ts"), std.path.join(folder.path(), "gone.ts"))
+        std.sys.write_text(broken, "export default (pi) => {")?
+        let wrong: Vec<str> = []
+        let place = serum.tools.Place { cwd: folder.path().clone(), home: folder.path().clone() }
+        let options = RunOptions { extensions: [broken.clone(), gone.clone(), RELOADS] }.again(Kept { folder: place.cwd.clone(), trusted: true }, place, mut wrong)
+        assert options.extensions.len() == 1 && options.extensions[0] == broken
+        assert wrong.len() == 2 && wrong[0].contains("Extension path does not exist: $gone")
+        let opening = provide { std.sys.Env.Fixed(routers_env(folder.path())?), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs } { opening_for(options, "tui", place, place)? }
+        assert opening.warnings.any { one => one.contains("broken.ts") }
+    }
+}
+
+test "reload: a project that gets something to guard in the meantime is trusted from then on, as in pi" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-new-trust")?
+        defer { let _ = try home.close() }
+        let project = std.path.join(home.path(), "project")
+        std.sys.Fs.make_dir_all("$project/.serum")?
+        provide { std.sys.Env.Fixed(routers_env(home.path())?) } {
+            let wrong: Vec<str> = []
+            let place = serum.tools.Place { cwd: project.clone(), home: home.path().clone() }
+            let free: Option<str> = .Some(project.clone())
+            assert !save_new_trust(mut free, place, true, mut wrong)
+            std.sys.write_text("$project/.serum/settings.json", "{}")?
+            let other: Option<str> = .None
+            assert !save_new_trust(mut other, place, true, mut wrong)
+            assert save_new_trust(mut free, place, true, mut wrong) && free.is_none()
+            assert saved_trust(agent_dir() ?? "", project)?.is_some() && wrong.is_empty()
+        }
+    }
+}
+
+test "reload: extensions hear of it, keep their flags, and the command goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let starts = "@ {\"type\":\"session_start\",\"reason\":\"startup\"} none | @ {\"type\":\"resources_discover\",\"reason\":\"startup\"} none"
+        let hears = "$starts | @ {\"type\":\"session_start\",\"reason\":\"reload\"} none | @ {\"type\":\"resources_discover\",\"reason\":\"reload\"} none"
+        for (asked, wanted) in [
+            (ChatCommand.Reload, "begun | quits | begun | $hears"),
+            (ChatCommand.Prompt("/again"), "begun | quits | begun | $hears | @ gave nothing 1 | @ threw This extension ctx is stale after session replacement or reload."),
+        ] {
+            let (shown, _) = served([.Begin, asked.clone(), .Begin], .None, "reloads.ts")
+            std.test.assert_eq_str("heard", std.text.join(shown, " | "), wanted)
+        }
+        let (fresh, _) = served([.Begin, .Prompt("/again"), .Begin, .Prompt("/count")], .None, "reloads.ts")
+        assert fresh.contains("@ count 0")
+        let (summing, _) = served([.Begin, .Prompt("/shorten")], .None, "reloads.ts")
+        assert summing.contains("@ threw Wait for compaction to finish before reloading.") && !summing.contains("quits")
+        let (busy, _) = served([.Begin, .Prompt("/busy")], .None, "reloads.ts")
+        assert busy.contains("@ threw Wait for the current response to finish before reloading.")
+        assert busy.contains("reply: Hi there!") && !busy.contains("quits")
+    }
+}
+
+test "reload: over RPC a command reloads, settings are read again, and the client hears the command's end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-rpc-reload")?
+        defer { let _ = try home.close() }
+        fill_reload_home(home.path())?
+        let asked = ["{\"type\":\"get_commands\"}", "{\"type\":\"prompt\",\"message\":\"/again\"}", "{\"type\":\"get_commands\"}", "{\"type\":\"reload\"}", "{\"type\":\"get_state\"}"]
+        let steps: Vec<(str, str)> = []
+        for at in 0..asked.len() { steps.push(asks_beside(at + 1, asked[at], if at == 0 { "" } else { replied_to(at) })) }
+        provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.SameReply, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Env } {
+            assert run_rpc(TalkArgs { no_session: true, no_mcp: true, model: "p/m", extension: [RELOADS] })? == 0
+            let told = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).lines().filter { line => line.starts_with("@ ") }.map { line => line.clone() }
+            let wanted = ["session_start startup", "resources_discover startup", "session_shutdown reload", "session_start reload", "resources_discover reload"]
+            for at in 0..wanted.len() {
+                let words = wanted[at].split(" ")
+                std.test.assert_eq_str("event ${at + 1}", told.get_cloned(at) ?? "", "@ {\"type\":\"${words[0]}\",\"reason\":\"${words[1]}\"} none")
+            }
+            std.test.assert_eq_str("then", told.get_cloned(5) ?? "", "@ gave nothing 1")
+            let out = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+            assert out.contains(r#""id":"m""#) && out.contains("Unknown command: reload") && out.split(r#""success":false"#).len() == 2
+        }
+    }
+}
+
+test "reload: the model hears what changed in AGENTS.md, with the next prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-reload-rules")?
+        defer { let _ = try home.close() }
+        fill_reload_home(home.path())?
+        let rules = "${home.path()}/.serum/agent/AGENTS.md"
+        std.sys.write_text(rules, "Say oink.")?
+        let script = serum.ai.wire_script_turns([command_reply(1), command_reply(2)])
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Env } {
+            assert run(RunOptions { prompt: "a", later: ["/again $rules", "b"], no_mcp: true, overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { unsaved: true }, extensions: [RELOADS] })? == 0
+        }
+        let sent = script.with_mutex { state => state.requests.map { one => one.body.clone() } }
+        assert sent.len() == 2 && sent[0].contains("Say oink.") && !sent[0].contains("Say moo.")
+        assert sent[1].contains("Say moo.") && sent[1].contains("r1")
+    }
+}

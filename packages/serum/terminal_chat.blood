@@ -32,6 +32,7 @@ fn ChatArgs.for_session(args: ChatArgs, path: str) -> ChatArgs {
 enum ChatCommand {
     /// Starts the extensions. It comes first.
     Begin,
+    Reload,
     Prompt(str),
     /// What was typed, and the colors for the page.
     Export { text: str, colors: str },
@@ -784,6 +785,7 @@ fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>,
 fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, typed: bool = true) {
     if text == "/settings" { screen.open_preferences(); return }
     let tree = text == "/tree"
+    let reloads = text == "/reload"
     let about = text == "/session"
     let thinking = text == "/thinking" || text.starts_with("/thinking ")
     let trust = text == "/trust"
@@ -794,7 +796,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if reloads { ChatCommand.Reload } else if about { ChatCommand.AboutSession } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         screen.draft_number += 1
         if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
@@ -804,15 +806,15 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.markers.clear()
             screen.pastes.clear()
             let built_in = ["/compact", "/export"].to_vec().any { name => text == name || text.starts_with("$name ") }
-            if !model && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
+            if !model && !reloads && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
         screen.last_editor_interrupt = .None
         screen.anchor = .None
         screen.lines_back = 0
-        screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
+        screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else if reloads { RELOADING } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree && !scope && !model && !about && !account && !servers && !bug && !trust && !thinking
+        screen.transcript.running = !tree && !scope && !model && !reloads && !about && !account && !servers && !bug && !trust && !thinking
     }
 }
 
@@ -940,8 +942,13 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
     }
 }
 
-fn show_moved(mut screen: ChatScreen, messages: Vec<serum.ai.Message>, draft: Option<str>, notice: str) {
-    reset_transcript(mut screen, messages)
+fn show_moved(mut screen: ChatScreen, messages: Option<Vec<serum.ai.Message>>, draft: Option<str>, notice: str) {
+    if messages is .Some(said) {
+        // What was wrong when it opened.
+        let notes = screen.transcript.rows.filter { row => if row is .Note(text) { text.starts_with("Warning: ") } else { false } }
+        reset_transcript(mut screen, said)
+        screen.transcript.rows.append_cloned(notes)
+    }
     if draft is .Some(text) && screen.prompt.text().trim().is_empty() {
         screen.draft_number += 1
         screen.prompt.set_text(text.clone())
@@ -1106,7 +1113,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.TreeMoved { messages, draft } => {
             finish_tree_command(mut screen, active)
             screen.tree = .None
-            show_moved(mut screen, messages, draft, "Navigated to selected point")
+            show_moved(mut screen, .Some(messages), draft, "Navigated to selected point")
         },
         ChatEvent.TreeLabeled { id, label } => {
             finish_tree_command(mut screen, active)
@@ -1561,13 +1568,17 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             } else { talk.begin(came_from, mut interrupt) }
             if talk.themes.paths.len() > themes { send_chat_event(.Themes(talk.themes.library.clone()), output, waker) }
             if came is .Some(change) {
-                let notice = if change.failed.is_some() { "" } else if change.reason == "fork" { "Forked to new session" } else if change.reason == "resume" { "Resumed session" } else { "" }
-                // With what the command put there.
-                Show.show(TalkEvent.Moved { messages: shown_messages(talk.record.session.context().messages), text: change.text.clone(), notice })
+                let notice = if change.failed.is_some() { "" } else if change.reason == "reload" { if change.saved_trust { "$RELOADED; saved project trust" } else { RELOADED } } else if change.reason == "fork" { "Forked to new session" } else if change.reason == "resume" { "Resumed session" } else { "" }
+                // With what the command put there. A reload leaves the screen to what extensions said since.
+                let messages: Option<Vec<serum.ai.Message>> = if change.kept.is_some() { .None } else { .Some(shown_messages(talk.record.session.context().messages)) }
+                Show.show(TalkEvent.Moved { messages, text: change.text.clone(), notice })
                 let answer = talk.go_on(change, mut interrupt)
                 goes = talk.say_done(answer, mut interrupt)
             }
             if goes.is_none() { reopen_prompt(.Begun, talk.extensions, open, output, waker) }
+        } else if prompt is .Reload {
+            // It's the same session, so there is nothing that could go wrong.
+            goes = talk.plan_move(reload_wish()).next.ok()
         } else if prompt is .Switch(file) {
             let free = talk.may_switch(file, mut interrupt)
             let event = if interrupt.stopped { ChatEvent.Stays("Cancelled") } else if free { ChatEvent.MaySwitch(file.clone()) } else { ChatEvent.Stays("An extension keeps this conversation open") }
@@ -1764,9 +1775,11 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
     let resuming = ResumeReporter { token: resume_token.clone(), flags: args.repeated.clone(), pid: std.os.current_pid().to_u64() }
     let told: Vec<str> = []
     let known: Vec<KnownFile> = []
+    // The folder that had nothing to guard when Serum started.
+    let free: Option<str> = .None
     let came: Option<RpcMove> = .None
     loop {
-        let finished = chat_once(next, opened, came_from, came, mut trust_answers, mut resuming, mut told, mut known, given) catch {
+        let finished = chat_once(next, opened, came_from, came, mut trust_answers, mut resuming, mut told, mut known, mut free, given) catch {
             error => return say_failure(error, std.sys.Fs.resolve(".") ?? ""),
         }
         given = serum.tools.GivenFiles {}
@@ -1789,6 +1802,8 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
             came_from = .Some(change.previous.clone() ?? "")
             opened = .Some(change.session.clone())
             came = .Some(change.clone())
+            // Problems that are still there are worth saying again.
+            if change.reason == "reload" { told = [] }
             next = ChatArgs { later: finished.later.clone(), ..next.quiet() }
             continue
         }
@@ -1812,11 +1827,16 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, came: Option<RpcMove>, mut trust_answers: Vec<(str, bool)>, mut resuming: ResumeReporter, mut told: Vec<str>, mut known: Vec<KnownFile>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, came: Option<RpcMove>, mut trust_answers: Vec<(str, bool)>, mut resuming: ResumeReporter, mut told: Vec<str>, mut known: Vec<KnownFile>, mut free: Option<str>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()
     options.known_settings = known.clone()
+    let wrong: Vec<str> = []
+    if came is .Some(change) && change.kept is .Some(kept) {
+        let typed = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+        options = options.again(kept, typed, mut wrong)
+    }
     if came_from.is_some() { options.extension_options = options.extension_options.for_another() }
     let talk = open_talk(options, opened) catch {
         NoTalk { message, code } => {
@@ -1829,7 +1849,14 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     if came is .Some(change) {
         if change.guest is .Some(guest) { talk.extensions = talk.extensions.hosting(guest.left) }
     }
-    let extended = talk.extensions.are_there()
+    talk.warnings.append_cloned(wrong)
+    let came = came.clone()
+    if came_from.is_none() && options.trust.given.is_none() && !needs_trust(talk.place.cwd, talk.place.home) { free = .Some(talk.place.cwd.clone()) }
+    if came is .Some(change) && change.kept.is_some() {
+        came = .Some(RpcMove { saved_trust: save_new_trust(mut free, talk.place, talk.trusted, mut talk.warnings), ..change.clone() })
+    }
+    // A reload says when it's done, with extensions or without.
+    let extended = talk.extensions.are_there() || came.is_some()
     if talk.trust_answer is .Some(answer) { trust_answers.push((talk.place.cwd.clone(), answer)) }
     let folders = chat_folders(talk.record.session, talk.place.cwd)
     let signs = TerminalSigns.from_talk(talk)

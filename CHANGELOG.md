@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/reload` in the chat reads your settings, key bindings, extensions, skills, prompt files, themes and `AGENTS.md` again. The
+  conversation, its model and the tools you turned on or off stay. An extension that's broken gives a warning. Extensions can do
+  the same from a command with `ctx.reload()`.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
