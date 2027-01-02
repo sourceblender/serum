@@ -409,14 +409,14 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | macOS, SSH and no clipboard program side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; Serum asks `pbcopy` instead of a module in C. The Linux programs answer from a list in `clipboard_tests.blood`; not tried on Linux. |
-| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | The size limit side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. The failure on local Linux only in `clipboard_tests.blood`; not tried on Linux. |
+| T318 | matched | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | macOS, SSH and no clipboard program side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; Serum asks `pbcopy` instead of a module in C. X11 with `xclip`, with `xsel`, with neither, over SSH and without a display in `parity/reconcile_clipboard_linux.py`. `wl-copy` and `wl-paste` next to Pi's own functions under Sway, by hand on 2027-01-02 |
+| T319 | matched | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | The size limit, and the failure on Linux with a display, side by side with Pi 1.12.0 in `parity/reconcile_clipboard_linux.py`; also `clipboard_tests.blood` |
 | T320 | matched | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | Text, pictures, files, files in a `!` command and paths with control characters side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; also `clipboard_paste_tests.blood`. |
 | T321 | matched | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | Side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; `image/bmp` as Linux gives it in `clipboard_tests.blood`. |
 | T322 | matched | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | A damaged picture side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; `clipboard_paste_tests.blood`. |
-| T323 | todo | On X11, large and slow clipboard transfers are bounded and time out without freezing Pi. | - | tui/native-clipboard-linux, tui/native-platform | Linux native helper written in C |
+| T323 | matched | On X11, large and slow clipboard transfers are bounded and time out without freezing Pi. | - | tui/native-clipboard-linux, tui/native-platform | `x11_clipboard_tests.blood` with a real X server: text in pieces, more than 50 MiB refused, and two seconds for an owner that says nothing. Typing goes on meanwhile, side by side with Pi 1.12.0 in `parity/reconcile_clipboard_linux.py`. Serum speaks X11 itself instead of through a module in C |
 | T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried on WSL. |
-| T325 | todo | Native helpers are found both in an npm install and in a standalone binary. | - | tui/native-module-path | - |
+| T325 | different | Native helpers are found both in an npm install and in a standalone binary. | - | tui/native-module-path | There are no native helpers to find. Serum speaks X11 itself and asks macOS through its programs |
 
 ## Terminal setup
 
@@ -469,7 +469,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T355 | matched | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | run in tmux 3.8b with `csi-u` |
 | T356 | matched | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | run in tmux 3.8b with `extended-keys-format xterm`, which is what 3.2 to 3.4 send |
 | T357 | matched | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | serum/terminal_keys_tests "keys: tmux, Zellij and screen are told apart from a terminal", and run in a real terminal |
-| T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug |
+| T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug. Left: try Serum in tmux 3.6, and say in docs/USING.md what helps |
 
 ## Termux
 
