@@ -17,9 +17,13 @@ def version_in(path: str, pattern: str) -> str:
     return matches[0]
 
 
+def app_version() -> str:
+    return version_in("packages/serum/update.blood", r'^pub const VERSION: str = "([^"]+)"$')
+
+
 def main() -> int:
     try:
-        expected = version_in("packages/serum/update.blood", r'^pub const VERSION: str = "([^"]+)"$')
+        expected = app_version()
         surfaces = {
             "packages/serum/package.blood": r'^    version: "([^"]+)"$',
             "packages/extensions/exports.blood": r'\bVERSION: "([^"]+)"',
