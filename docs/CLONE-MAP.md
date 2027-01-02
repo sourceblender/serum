@@ -1729,7 +1729,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and what the chat was started with, which goes to the model even when it begins with `!`. The model got the same.
   - Different: no lines around a command and no colours. Below the prompt it says what Enter will do, where pi colours the lines.
   - Different: for a long output pi counts one line more than there are, the empty one after the last.
-  - Not there yet: a command while an answer is running. `serum chat` has no prompt then.
+  - 2027-01-02: `chat_beside.blood`, **a command while an answer is being given**. As in pi, it runs at once, stands below the answer
+    until that is done, and the model hears of it with the next prompt. Alt+Enter sends the text to the model instead.
+  - Different: that a command is already running is said below the prompt, where pi puts a warning into the conversation.
+  - Different: a command typed when nothing is being answered still holds back the next prompt until it ends. In pi it doesn't.
+  - Different: with `-c`, what extensions say at the start stands below the saved conversation, as after `/reload`. pi puts a
+    notification above it, out of sight.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -2168,7 +2173,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. It uses the queue that `--mode rpc` has. `parity/reconcile_queue.py` types the same into both.
   - Different: Ctrl+C with an empty prompt stops the answer, as it did before. In pi only Esc does.
   - Different: no more than six lines of what waits are shown, and none in a low window, so that the conversation stays in sight.
-  - Not there yet: most of the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them
+  - Not there yet: the chat's commands, those of extensions and the model keys during an answer. pi runs them beside
+    it. Here the command stays in the prompt, and the chat says that it has to wait.
+  - Not there yet: most of the chat's commands, those of extensions and the model keys during an answer. pi runs them
     beside it. Here the command stays in the prompt, and the chat says that it has to wait. `/tree` and `/compact` don't wait.
 - 2027-01-02 · `packages/serum/chat_crossing.blood`: **`/tree` and `/compact` while an answer is being given**, from
   `showTreeSelector`, `handleCompactCommand`, `queueCompactionMessage` and `flushCompactionQueue` in pi's

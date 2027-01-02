@@ -39,6 +39,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
+- `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
@@ -57,6 +58,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
   Bedrock asked again.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02
