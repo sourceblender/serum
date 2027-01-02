@@ -21,6 +21,15 @@ fn stage_app(mut screen: ChatScreen, columns: u16, rows: u16) -> tui.TestApp<Cha
     app
 }
 
+/// The chat hears what an extension shows.
+fn shows(mut screen: ChatScreen, what: serum.extensions.Shown) needs { std.tasks.Tasks } {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    let _ = show_tree_event(mut screen, .Extras(what.clone()), active)
+    std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+}
+
 test "stage: keys look the way pi's components know them" {
     let cases: Vec<(u32, u8, u8, str)> = [
         ('a', 0, terminal.KEY_PRESS, "a"), ('A', terminal.MOD_SHIFT, terminal.KEY_PRESS, "A"), (233, 0, terminal.KEY_PRESS, "é"), (128512, 0, terminal.KEY_REPEAT, "😀"),
@@ -126,8 +135,111 @@ test "stage: extensions hear what changed on the screen, once" {
     let screen = with_scene(serum.extensions.Scene {})
     screen.footing = .Some(Footing { branch: .Some("main"), providers: 3 })
     let _ = stage_app(mut screen, 40, 14)
-    std.test.assert_eq_str("first", stage_news(screen.take_news(.Some((40, 14)))), "{\"columns\":40,\"rows\":14,\"top\":2,\"text\":\"my draft\",\"expanded\":false,\"branch\":\"main\",\"providers\":3}")
+    std.test.assert_eq_str("first", stage_news(screen.take_news(.Some((40, 14)))), "{\"columns\":40,\"rows\":14,\"top\":2,\"text\":\"my draft\",\"heard\":0,\"padding\":0,\"choices\":5,\"expanded\":false,\"branch\":\"main\",\"providers\":3}")
     assert screen.take_news(.Some((40, 14))).is_empty()
     let _ = screen.toggle_tools()
     assert stage_news(screen.take_news(.Some((40, 14)))).contains("\"expanded\":true")
+}
+
+test "stage: keys that come back from an extension are the ones that were pressed" {
+    let keys: [(u32, u8); 20] = [
+        ('a', 0), ('A', terminal.MOD_SHIFT), ('é', 0), ('😀', 0), (' ', 0), ('c', terminal.MOD_CTRL), ('i', terminal.MOD_CTRL), ('m', terminal.MOD_CTRL), ('b', terminal.MOD_ALT), ('f', terminal.MOD_CTRL + terminal.MOD_SHIFT),
+        (terminal.KEY_ENTER, 0), (terminal.KEY_ENTER, terminal.MOD_SHIFT), (terminal.KEY_ENTER, terminal.MOD_ALT), (terminal.KEY_TAB, 0), (terminal.KEY_TAB, terminal.MOD_SHIFT), (terminal.KEY_ESCAPE, 0),
+        (terminal.KEY_BACKSPACE, 0), (terminal.KEY_UP, 0), (terminal.KEY_PAGE_DOWN, terminal.MOD_CTRL), (terminal.KEY_F1 + 4, 0),
+    ]
+    for (code, mods) in keys {
+        let codes = key_codes(.Key { code, mods, kind: terminal.KEY_PRESS }) ?? ""
+        let events = typed_events(codes)
+        std.test.assert_msg(events.len() == 1 && tui.matches_chord(tui.chord(code, mods), events[0]), "$code $mods: ${events.len()}")
+    }
+    assert typed_events("ab").len() == 2 && typed_events("").is_empty()
+    let paste = typed_events("\u{1b}[200~one\ntwo\u{1b}[201~")
+    assert paste.len() == 1 && paste[0] is .Paste { span } && span.off == 6 && span.len == 7
+}
+
+test "stage: a key goes to extensions that listen, and is typed when it comes back" {
+    let screen = ChatScreen { editing: true }
+    let key = terminal.Event.Key { code: 'a', mods: 0, kind: terminal.KEY_PRESS }
+    assert !screen.stage_event(key, [])
+    screen.extras.keep(.Scene(serum.extensions.Scene { hears: true }))
+    assert screen.stage_event(key, []) && screen.take_news(.None).len() == 1
+    assert !screen.stage_event(.Key { code: 'a', mods: 0, kind: terminal.KEY_RELEASE }, [])
+    screen.extras.stage.came_back = true
+    assert !screen.stage_event(key, []) && screen.take_news(.None).is_empty()
+    screen.extras.stage.came_back = false
+    // Serum's own questions, such as one for a key, are none of their business.
+    screen.questions.ask(serum.extensions.Question { id: "${OWN_QUESTION}1", extension: "", ask: .Line { title: "Key", placeholder: "" }, hidden: true })
+    assert !screen.stage_event(key, [])
+    screen.questions.withdraw("${OWN_QUESTION}1")
+    // One that never answers can't lock the user out.
+    let ctrl_c = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    for _ in 0..PATIENCE { assert screen.stage_event(ctrl_c, []) }
+    assert !screen.extras.stage.scene.hears && !screen.stage_event(ctrl_c, [])
+}
+
+test "stage: an extension's own prompt gives way to what Serum asks, and keeps its text" {
+    let ours = serum.extensions.Scene { dialog: .Some(["their prompt"]), edits: true, types: true, has_keys: true }
+    let screen = with_scene(ours)
+    assert stage_app(mut screen, 40, 14).contains("their prompt")
+    let key = terminal.Event.Key { code: 'a', mods: 0, kind: terminal.KEY_PRESS }
+    assert screen.stage_event(key, []) && screen.take_news(.None).len() == 1
+    assert screen.needs_user().is_none()
+    // What is typed there is in Serum's prompt too, so that Enter and everything else find it.
+    provide { std.tasks.PoolTasks } { shows(mut screen, .Edited { text: "typed there", version: 7 }) }
+    std.test.assert_eq_str("text", screen.prompt.text(), "typed there")
+    assert stage_news(screen.take_news(.Some((40, 14)))).contains("\"text\":\"typed there\",\"heard\":7")
+    screen.questions.ask(serum.extensions.Question { id: "1", extension: "", ask: .Confirm { title: "Sure?", message: "" }, kind: "permission" })
+    let app = stage_app(mut screen, 40, 14)
+    assert app.contains("Sure?") && !app.contains("their prompt")
+    assert !screen.stage_event(key, [])
+    assert screen.needs_user() is .Some(asked) && asked.kind == "permission"
+}
+
+test "stage: a component in front of a question says itself what it needs" {
+    let screen = with_scene(serum.extensions.Scene { dialog: .Some(["theirs"]), has_keys: true })
+    screen.questions.ask(serum.extensions.Question { id: "1", extension: "", ask: .Confirm { title: "Sure?", message: "" } })
+    assert screen.needs_user().is_none()
+    screen.extras.stage.scene.blocked = .Some(serum.extensions.Blocked { kind: "auth", message: "Sign in\nwith care" })
+    let .Some(asked) = screen.needs_user() else {
+        std.test.assert_msg(false, "nobody is needed")
+        return
+    }
+    std.test.assert_eq_str("message", blocked_report(asked).message, "Sign in with care")
+    assert blocked_report(asked).kind == .Some(.Auth)
+}
+
+test "stage: extensions are asked what can be completed, and fill it in" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let screen = with_scene(serum.extensions.Scene { suggests: true })
+        screen.prompt.set_text("see #12")
+        screen.suggest(false)
+        std.test.assert_eq_str("asked", stage_news(screen.take_news(.None)), "{\"asks\":{\"number\":1,\"before\":\"see #12\",\"after\":\"\",\"force\":false,\"open\":false}}")
+        let items: Vec<serum.extensions.Suggestion> = [serum.extensions.Suggestion { value: "#12", label: "#12", about: "A bug" }, serum.extensions.Suggestion { value: "#120", label: "#120" }]
+        shows(mut screen, .Suggested { number: 0, prefix: "#1", items: items.clone(), force: false })
+        assert screen.menu.items.is_empty()
+        shows(mut screen, .Suggested { number: 1, prefix: "#12", items, force: false })
+        assert screen.menu.items.len() == 2 && screen.menu.items[0].about == "A bug"
+        screen.menu.selected = 1
+        screen.accept_completion()
+        std.test.assert_eq_str("taken", stage_news(screen.take_news(.None)), "{\"takes\":{\"index\":1,\"before\":\"see #12\",\"after\":\"\"}}")
+        shows(mut screen, .Completed { before: "see #120", after: " now", goes_on: false })
+        assert screen.prompt.text() == "see #120 now" && screen.prompt.caret() == 8 && screen.menu.items.is_empty()
+        // A folder goes on with what is in it.
+        shows(mut screen, .Completed { before: "@src/", after: "", goes_on: true })
+        assert stage_news(screen.take_news(.None)).contains("\"force\":true")
+        // Commands are completed the way they are without extensions.
+        screen.prompt.set_text("/mo")
+        shows(mut screen, .Suggested { number: 2, prefix: "/mo", items: [serum.extensions.Suggestion { value: "model", label: "model" }], force: false })
+        assert screen.menu.slash && screen.menu.items[0].label == "/model"
+        screen.accept_completion()
+        std.test.assert_eq_str("command", screen.prompt.text(), "/model ")
+        // Extensions also get what completes the argument of a command.
+        screen.arguments.logins = [LoginWays { provider: LoginProvider { id: "groq", name: "Groq" }, account: "", key: true }]
+        let reply = screen.own_suggestions(4, "/login gr", false)
+        std.test.assert_eq_str("argument", stage_news([reply]), "{\"suggestions\":{\"id\":4,\"prefix\":\"gr\",\"items\":[{\"value\":\"groq\",\"label\":\"groq\",\"description\":\"Groq · API key\"}]}}")
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/alpha.ts", "")?
+        screen.provider = serum.completion.Provider { base: "/w", home: "/", commands: [] }
+        std.test.assert_eq_str("file", stage_news([screen.own_suggestions(5, "@al", false)]), "{\"suggestions\":{\"id\":5,\"prefix\":\"@al\",\"items\":[{\"value\":\"@alpha.ts\",\"label\":\"alpha.ts\",\"description\":\"alpha.ts\",\"trigger\":\"@\"}]}}")
+    }
 }

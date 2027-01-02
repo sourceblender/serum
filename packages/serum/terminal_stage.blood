@@ -14,8 +14,14 @@ struct Stage {
     /// The mouse was pressed on something of theirs, and what follows belongs to that.
     holds_mouse: bool = false,
     interrupts: u64 = 0,
+    /// What is typed now was there already, and came back.
+    came_back: bool = false,
+    /// The latest question about what can be completed.
+    asked: u64 = 0,
     /// For the extensions, and not sent yet.
     news: Vec<serum.extensions.Reply> = [],
+    /// The last change of an extension's own prompt.
+    heard: u64 = 0,
     told: Option<serum.extensions.ScreenFacts> = .None,
 }
 
@@ -121,7 +127,21 @@ fn ChatScreen.asks_itself(screen: ChatScreen) -> bool {
 
 /// The component in place of the prompt.
 fn ChatScreen.their_dialog(screen: ChatScreen) -> Option<Vec<str>> {
-    if screen.asks_itself() { .None } else { screen.extras.stage.scene.dialog.clone() }
+    if screen.asks_itself() || (screen.extras.stage.scene.edits && screen.prompt_is_covered()) { .None } else { screen.extras.stage.scene.dialog.clone() }
+}
+
+/// Serum shows something in place of any prompt, also an extension's: what it's working on, a question or a picker.
+fn ChatScreen.prompt_is_covered(screen: ChatScreen) -> bool {
+    !screen.editing || screen.finder.open || screen.questions.current().is_some() || screen.preferences.open || screen.resume.is_some() || screen.tree.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some()
+}
+
+/// What the terminal is told that the user is needed for: the question on the screen, or what a component says.
+fn ChatScreen.needs_user(screen: ChatScreen) -> Option<serum.extensions.Question> {
+    let is_covered = screen.extras.stage.scene.dialog.is_some() && !screen.extras.stage.scene.edits && !screen.asks_itself()
+    if !is_covered && screen.questions.current() is .Some(asked) { return .Some(asked.clone()) }
+    let .Some(blocked) = screen.extras.stage.scene.blocked else { return .None }
+    let message = blocked.message.replace("\r", "").replace("\n", " ")
+    .Some(serum.extensions.Question { id: "", extension: "", ask: .Line { title: message, placeholder: "" }, kind: blocked.kind.clone() })
 }
 
 /// Whether the event was for a component. `news` has what it gets.
@@ -134,10 +154,13 @@ fn ChatScreen.stage_event(mut screen: ChatScreen, event: terminal.Event, input: 
         if theirs && mouse_codes(event) is .Some(codes) { screen.extras.stage.news.push(serum.extensions.key_news(codes)) }
         return theirs
     }
-    if !screen.extras.stage.scene.has_keys { return false }
+    if screen.extras.stage.came_back { return false }
+    let has_keys = screen.extras.stage.scene.has_keys && !(screen.extras.stage.scene.types && screen.prompt_is_covered())
+    if !has_keys && !screen.extras.stage.scene.hears { return false }
     match event {
         terminal.Event.Key { kind, .. } => {
-            if screen.extras.stage.scene.scrolls && screen.page_key(event) { return true }
+            if has_keys && screen.extras.stage.scene.scrolls && screen.page_key(event) { return true }
+            if !has_keys && kind == terminal.KEY_RELEASE { return false }
             if kind != terminal.KEY_RELEASE {
                 screen.extras.stage.interrupts = if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) { screen.extras.stage.interrupts + 1 } else { 0 }
             }
@@ -148,15 +171,17 @@ fn ChatScreen.stage_event(mut screen: ChatScreen, event: terminal.Event, input: 
                 screen.extras.stage.scene.dialog = .None
                 screen.extras.stage.scene.overlays = []
                 screen.extras.stage.scene.has_keys = false
+                screen.extras.stage.scene.hears = false
             } else if key_codes(event) is .Some(codes) {
-                screen.extras.stage.news.push(serum.extensions.key_news(codes))
+                screen.extras.stage.news.push(if has_keys { serum.extensions.key_news(codes) } else { serum.extensions.covered_key_news(codes) })
             }
             true
         },
         terminal.Event.Paste { span } => {
             let (start, end) = (span.off.to_u64(), span.off.to_u64() + span.len.to_u64())
             if end <= input.len() {
-                screen.extras.stage.news.push(serum.extensions.key_news("\u{1b}[200~${std.text.from_utf8_lossy(input[start..end])}\u{1b}[201~"))
+                let codes = "\u{1b}[200~${std.text.from_utf8_lossy(input[start..end])}\u{1b}[201~"
+                screen.extras.stage.news.push(if has_keys { serum.extensions.key_news(codes) } else { serum.extensions.covered_key_news(codes) })
             }
             true
         },
@@ -164,11 +189,26 @@ fn ChatScreen.stage_event(mut screen: ChatScreen, event: terminal.Event, input: 
     }
 }
 
+/// The keys in `codes`, one after the other. The bytes of a paste are in `codes`.
+fn typed_events(codes: str) -> Vec<terminal.Event> {
+    let decoder = terminal.decoder()
+    let bytes = std.bytes.of_str(codes)
+    let all: Vec<terminal.Event> = []
+    // No key is shorter than a byte.
+    for _ in 0..bytes.len() {
+        match terminal.next_event(bytes.view_of(), mut decoder, true) {
+            .None => break,
+            event => all.push(event),
+        }
+    }
+    all
+}
+
 /// Everything they should hear, and also what changed on the screen since the last time.
 fn ChatScreen.take_news(mut screen: ChatScreen, size: Option<(u64, u64)>) -> Vec<serum.extensions.Reply> {
     if size is .Some((columns, rows)) {
         let facts = serum.extensions.ScreenFacts {
-            columns, rows, top: screen.extras.stage.top, text: screen.prompt.text().clone(), expanded: screen.expand_scripts,
+            columns, rows, top: screen.extras.stage.top, text: screen.expanded_prompt(), heard: screen.extras.stage.heard, padding: screen.preferences.padding, choices: screen.preferences.menu_limit, expanded: screen.expand_scripts,
             branch: if screen.footing is .Some(footing) { footing.branch.clone() } else { .None },
             providers: if screen.footing is .Some(footing) { footing.providers } else { 0 },
         }
