@@ -861,8 +861,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: an entry that can't be used still keeps its name. Pi only sees the good ones, and would write over it.
   - Different: when `models.json` sends the `radius` key to another address, nothing is added, because the server wouldn't get
     the key.
-  - Not there yet: pi's `/login` offers the same after signing in with the browser, which Serum doesn't have for Radius. After
-    a typed key pi's chat offers nothing, and neither does Serum's.
+  - Different: `/login` in the chat asks pi's question about the server after a typed key as well. pi asks only after a sign-in with the
+    browser, which Serum doesn't have for Radius yet. Serum leaves the `/reload` that connects to the server to the user.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts

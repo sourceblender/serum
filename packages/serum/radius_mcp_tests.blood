@@ -66,3 +66,66 @@ test "radius: the login counts when the file can't be changed, and a login for a
         std.test.assert_eq_str("elsewhere", "$elsewhere|$none", "0 models.json sends this key to https://gate.example.com.|same")
     }
 }
+
+/// Writes the file as another program would, in the moment before Serum has it for itself.
+layer std.sys.Fs.Racing(path: str, text: str): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        if !(how is .Unlock) { std.sys.write_text(path, text)? }
+        std.sys.Fs.lock(fd, how)?
+    }
+    ..
+}
+
+test "radius: what somebody else writes at the last moment isn't lost" {
+    provide { std.sys.Host } {
+        let entry = r#""web":{"url":"https://radius.pi.dev/mcp","#
+        for (before, meanwhile, said, after) in [
+            ("{\"mcpServers\":{$entry\"exposure\":\"direct\"}}}", "{\"mcpServers\":{$entry\"enabled\":false}},\"autoEnableCodemode\":true}", "Updated MCP server \"web\" in FILE using the Radius login.", "{\"mcpServers\":{$entry\"enabled\":false,\"auth\":{\"provider\":\"radius\"}}},\"autoEnableCodemode\":true}"),
+            ("{}", r#"{"mcpServers":{"radius":{"command":"one"}}}"#, "Added MCP server \"radius-mcp\" in FILE using the Radius login.", "{\"mcpServers\":{\"radius\":{\"command\":\"one\"},\"radius-mcp\":$WITH_RADIUS}}"),
+            // It has the login by now, so there is nothing to say.
+            ("{}", "{\"mcpServers\":{\"mine\":$WITH_RADIUS}}", "", "{\"mcpServers\":{\"mine\":$WITH_RADIUS}}"),
+            ("{}", r#"{"mcpServers":[]}"#, "Could not update FILE: \"mcpServers\" isn't an object", r#"{"mcpServers":[]}"#),
+        ] {
+            let home = std.r#test.TempDir.with_prefix("serum-radius")?
+            defer { let _ = try home.close() }
+            let path = std.path.join(home.path(), "mcp.json")
+            std.sys.write_text(path, before)?
+            let (good, note) = provide { std.sys.Fs.Racing(path, meanwhile) } { add_radius_server(home.path()) }
+            std.test.assert_eq_str("said", note.replace(path, "FILE"), said)
+            assert good == !said.starts_with("Could not")
+            std.test.assert_eq_str("file", json(std.sys.Fs.read_text(path)?).encode(), after)
+        }
+    }
+}
+
+test "radius: /login in the chat asks whether to set up the server, and the key is saved whatever the answer is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let asks = "asks: $RADIUS_MCP_QUESTION Yes/No"
+        let saved = "Saved API key for Radius. Credentials saved to ~/.serum/agent/auth.json"
+        let added = "\nAdded MCP server \"radius\" in ~/.serum/agent/mcp.json using the Radius login.$RADIUS_MCP_NEXT"
+        let key: Option<serum.extensions.Reply> = .Some(.Line("sk-radius"))
+        for (answer, mcp, models, want, after) in [
+            (Option.Some(serum.extensions.Reply.Chosen("Yes")), "", "", "$asks|$saved$added", "{\"mcpServers\":{\"radius\":$WITH_RADIUS}}"),
+            (.Some(.Chosen("No")), "", "", "$asks|$saved", ""),
+            (.Some(.Cancelled), "", "", "$asks|$saved", ""),
+            (.Some(.Chosen("Yes")), "{broken", "", "$asks|$saved\nCould not update ~/.serum/agent/mcp.json: ~/.serum/agent/mcp.json isn't valid JSON", "{broken"),
+            // Nothing to ask when it's there, or when the key goes somewhere else.
+            (.None, "{\"mcpServers\":{\"mine\":$WITH_RADIUS}}", "", saved.clone(), "{\"mcpServers\":{\"mine\":$WITH_RADIUS}}"),
+            (.None, "", r#"{"providers":{"radius":{"baseUrl":"https://gate.example.com/v1"}}}"#, saved.clone(), ""),
+        ] {
+            let home = std.r#test.TempDir.with_prefix("serum-radius")?
+            defer { let _ = try home.close() }
+            let folder = std.path.join(home.path(), ".serum/agent")
+            std.sys.Fs.make_dir_all(folder)?
+            if !mcp.is_empty() { std.sys.write_text(std.path.join(folder, "mcp.json"), mcp)? }
+            if !models.is_empty() { std.sys.write_text(std.path.join(folder, "models.json"), models)? }
+            let user = [key.clone()].to_vec()
+            if answer.is_some() { user.push(answer.clone()) }
+            let shown = login_talk(home.path(), [.LogIn("radius")], user)?.filter { line => !line.contains("Enter Radius API key") }
+            std.test.assert_eq_str("chat", std.text.join(shown, "|"), want)
+            let text = std.sys.Fs.read_text(std.path.join(folder, "mcp.json")) ?? ""
+            std.test.assert_eq_str("file", if text.contains("mcpServers") { json(text).encode() } else { text }, after)
+            assert std.sys.Fs.read_text(std.path.join(folder, "auth.json"))?.contains("sk-radius")
+        }
+    }
+}
