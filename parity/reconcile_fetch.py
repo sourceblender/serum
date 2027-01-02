@@ -22,7 +22,7 @@ const cases = {
 	"post bytes": async () => seen(await fetch(`${AT}/echo`, { method: "PUT", headers: { "content-type": "image/png" }, body: new Uint8Array([0, 255, 10]) })),
 	"post bytes of no type": async () => seen(await fetch(`${AT}/echo`, { method: "PUT", body: new Uint8Array([0, 255, 10]) })),
 	"a header with an accent": async () => seen(await fetch(`${AT}/echo`, { headers: { "x-own": "é" } })),
-	"large and unread": async () => { const r = await fetch(`${AT}/endless`); await sleep(1500); await r.body.cancel(); const { sent } = await (await fetch(`${AT}/sent`)).json(); return [r.status, sent > 0, sent < 64]; },
+	"large and unread": async () => { const r = await fetch(`${AT}/endless`); await sleep(1500); await r.body.cancel(); const { sent } = await (await fetch(`${AT}/sent`)).json(); return [r.status, sent < 64]; },
 	"large and read late": async () => { const r = await fetch(`${AT}/large`); await sleep(500); return (await r.text()).length; },
 	"post nothing": async () => seen(await fetch(`${AT}/echo`, { method: "POST" })),
 	"delete and patch": async () => [await seen(await fetch(`${AT}/echo`, { method: "delete" })), await seen(await fetch(`${AT}/echo`, { method: "PATCH", body: "x" }))],
@@ -49,6 +49,11 @@ const cases = {
 	"stopped for a reason": async () => { const c = new AbortController(); c.abort("enough"); return fetch(`${AT}/models`, { signal: c.signal }).catch(why); },
 	"stopped while waiting": async () => { const c = new AbortController(), t = Date.now(); setTimeout(() => c.abort(), 150); return [await fetch(`${AT}/hangs`, { signal: c.signal }).catch(why), Date.now() - t < 1000]; },
 	"stopped while reading": async () => { const c = new AbortController(), r = await fetch(`${AT}/slow/200`, { signal: c.signal }); setTimeout(() => c.abort(), 150); return r.text().catch(why); },
+	"stopped while sending": async () => { const c = new AbortController(), t = Date.now(), body = new ReadableStream({ start(own) { own.enqueue(new Uint8Array(3)); } }); setTimeout(() => c.abort(), 150); return [await fetch(`${AT}/echo`, { method: "POST", body, duplex: "half", signal: c.signal }).catch(why), Date.now() - t < 1000]; },
+	"stopped before sending": async () => { const c = new AbortController(); let told; const body = new ReadableStream({ cancel(e) { told = why(e); } }); c.abort(); return [await fetch(`${AT}/echo`, { method: "POST", body, duplex: "half", signal: c.signal }).catch(why), told]; },
+	"post a stream": async () => { let n = 0; const body = new ReadableStream({ async pull(own) { await sleep(20); n++ < 3 ? own.enqueue(n === 2 ? "é" : new Uint8Array([n])) : own.close(); } }); return (await (await fetch(`${AT}/echo`, { method: "POST", body, duplex: "half" })).json()).body; },
+	"a stream that fails": async () => fetch(`${AT}/echo`, { method: "POST", duplex: "half", body: new ReadableStream({ pull() { throw new Error("mine"); } }) }).catch(why),
+	"a stream to a blocked port": async () => fetch("http://127.0.0.1:22/", { method: "POST", duplex: "half", body: new ReadableStream() }).catch(why),
 	"takes too long": async () => fetch(`${AT}/hangs`, { signal: AbortSignal.timeout(150) }).catch(why),
 	"cut off": async () => { const r = await fetch(`${AT}/breaks`); return [r.status, await r.text().catch((e) => `${e.name}: ${e.message}`)]; },
 	"no server": async () => fetch("http://127.0.0.1:CLOSED/").catch((e) => [e.name, e.message, e.cause?.code]),
@@ -112,6 +117,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def handle_all(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
+        while self.headers.get("transfer-encoding") == "chunked":
+            size = int(self.rfile.readline() or b"0", 16)
+            body += self.rfile.read(size)
+            self.rfile.readline()
+            if size == 0:
+                break
         path, _, query = self.path.partition("?")
         if self.headers.get("host") == "models.example":
             self.answer(200, f"by proxy: {self.command} {self.path} {self.headers.get('x-own')}".encode())

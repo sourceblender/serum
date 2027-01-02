@@ -1549,8 +1549,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
+  - 2027-01-02: `parseFrontmatter` and `stripFrontmatter` from `utils/frontmatter.ts`, with [yaml](https://github.com/eemeli/yaml) 2.9.0,
+    which pi uses too. Bundled by `vendor/scripts/bundle_yaml.ts` and not edited.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
-  - Not there yet: `parseFrontmatter`.
+- 2027-01-02 · `packages/extensions/modules.blood` and `url.blood`, **extensions of several files and with npm packages**. pi has
+  [jiti](https://github.com/unjs/jiti) 2.7.0 for that (`core/extensions/loader.ts` at `65caf26a5a`). Ours is written after Node's
+  documentation of modules and packages and the WHATWG URL standard. `fixtures/pi_own_files.txt`, `own_names.txt` and `pi_file_lines.txt`
+  are what pi 1.12.0 says to the same files, `fixtures/node_urls.txt` is what Node 24 makes of the same addresses, and Serum's is the
+  same. pi's own example `subagent` starts Serum from within Serum, with the same results. 71 of pi's examples ran side by side over RPC,
+  each with a prompt, a tool call and all of its commands: 61 say the same, 7 the same in another order, and 3 differ because Serum has
+  no `/llama`, doesn't know a provider's models without a key, and has a shorter system prompt.
+  - `fs.watch` and `fs.watchFile` look at the files again and again, ten times a second for `watch`. Node is told by the system.
+  - Different: a package's native code (`.node`) is refused by name, and there's no WebAssembly.
+  - Different: one of Serum's tools, or a model, that an extension asks for while it loads is refused with a reason. pi answers.
+  - Different: whether a `.js` file is an older module is decided as in Node, by its code. jiti also goes by the words in its comments
+    and strings, and then runs it as strict code.
+  - Different: a module that failed is run again by the next import. In pi that one gets an empty module.
+  - Different: a host name outside ASCII is lower-cased and normalized, without the other replacements of UTS #46.
 - 2027-01-02 · `packages/extensions/toolshed.blood` and `packages/serum/extension_tools.blood`, **tools that extensions rebuild, and
   programs that they start**, from pi's `core/tools/` (`read.ts`, `write.ts`, `edit.ts`, `grep.ts`, `find.ts`, `ls.ts`, `bash.ts`,
   `output-accumulator.ts`, `file-mutation-queue.ts`) at `65caf26a5a`, and Node's documentation of `child_process`, `events` and
@@ -1559,6 +1574,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `ssh.ts` and `bash-spawn-hook.ts` run unchanged, with the same results.
   - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
     model. pi has one line for both.
+  - 2027-01-02: programs run in the extensions' own engine (`packages/extensions/spawned.blood`), so they also do while it loads.
   - Not there yet: a program connected to a file or to another stream, `fork`, and the functions that wait, such as `execSync`.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
@@ -2250,7 +2266,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
-- 2027-01-02 · `packages/serum/settings_lines.blood`: **fifteen more lines of `/settings`**, from pi's `settings-selector.ts` at
+- 2027-01-02 · `packages/serum/settings_lines.blood`: **seventeen more lines of `/settings`**, from pi's `settings-selector.ts` at
   `65caf26a5a`, by way of [pi-blood's `settings_screen.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/settings_screen.blood)
   at `29ad5c4`. They have pi's names and values, and the file has the same in it afterwards.
   - Different: they stand below the lines that were there before, and not in pi's order.
@@ -2274,7 +2290,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pictures in iTerm2 are a line of text here too. Kitty's are drawn.
   - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
     the cursor on. Blood doesn't tell that apart from a new size.
-  - Different: `terminal.clearOnShrink` is in `settings.json` and `PI_CLEAR_ON_SHRINK`, and not in `/settings`.
 - 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
   `install.sh`, with everything in it. So there's no npm package, Nix flake, Bun workaround, `piConfig`, package folder or module in C
   to find. The images for Docker Sandboxes and OpenShell have Pi in them, the Gondolin example needs Node.js, and the gallery is
@@ -2301,8 +2316,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Blood's HTTP client adds `content-type: application/octet-stream` to bytes that have no type, and refuses header
     values with characters past ASCII.
   - Different: `statusText` has the usual words for a status, not those the server said. Compressed answers aren't asked for.
+  - Different: a `ReadableStream` as a request's body is read to its end before anything is sent. Node sends each part as it comes.
   - Different: at most 4 MB of an answer wait for an extension that doesn't read them.
-  - Not here yet: `data:` and `blob:` addresses, names with letters past ASCII, `FormData`, `Blob`, `TransformStream`, `WebSocket`, and
+  - Not here yet: `data:` and `blob:` addresses, `FormData`, `Blob`, `TransformStream`, `WebSocket`, and
     `crypto`. pi's example providers that sign in with PKCE need `crypto`.
 - 2027-01-02 · `packages/serum/easter_eggs.blood`: **`/arminsayshi` and `/dementedelves`**, from pi's `components/armin.ts` and
   `components/earendil-announcement.ts` at `65caf26a5a`. Like pi, Serum doesn't list them anywhere.

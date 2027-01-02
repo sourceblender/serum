@@ -22,9 +22,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
-- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
-  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
-  second Escape and what `/tree` shows.
+- Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
+  in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
+  model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
@@ -50,11 +50,14 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
   folder or environment of `bash`.
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
-- Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` and
-  `ReadableStream`. So the examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
+- Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
+  `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
+- Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
+  examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
