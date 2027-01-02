@@ -7,6 +7,7 @@ import fcntl, http.server, json, os, pty, select, signal, struct, sys, tempfile,
 from pathlib import Path
 
 ALT_ENTER, ALT_ENTER_OLD, ALT_UP, ESC = b"\x1b[13;3u", b"\x1b\r", b"\x1b[1;3A", b"\x1b"
+EARLY = "sent before startup is over"
 # What is typed while the first answer is held, and what is typed once that is over or stopped.
 CASES = {
     "steer, then follow": ([b"steer", b"\r", b"follow", ALT_ENTER], []),
@@ -15,6 +16,8 @@ CASES = {
     "stopped with Esc": ([b"steer", b"\r", b"follow", ALT_ENTER, b"draft", ESC], [b"\r"]),
     "draft kept": ([b"half a "], [b"thought", b"\r"]),
     "Alt+Enter when idle": ([], [b"second", ALT_ENTER]),
+    # An extension takes its time to start.
+    EARLY: ([b"early", b"\r"], []),
 }
 
 
@@ -23,7 +26,7 @@ def words(message):
     return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
 
 
-def run(binary, during, after):
+def run(binary, during, after, early=False):
     asked, held, release = [], threading.Event(), threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -62,10 +65,15 @@ def run(binary, during, after):
             "models": [{"id": "m", "contextWindow": 128000, "maxTokens": 8192}]}}}))
         env = {"PATH": os.environ["PATH"], "HOME": path, "TERM": "xterm-256color",
                "PI_CODING_AGENT_DIR": str(agent), "SERUM_CODING_AGENT_DIR": str(agent)}
+        command = [binary, "--model", "fixture/m"]
+        if early:
+            slow = Path(path) / "slow.ts"
+            slow.write_text('export default (pi) => pi.on("session_start", () => new Promise((done) => setTimeout(done, 4000)));\n')
+            command += ["-e", str(slow)]
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(path)
-            os.execve(binary, [binary, "--model", "fixture/m"], env)
+            os.execve(binary, command, env)
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
         seen = bytearray()
 
@@ -79,10 +87,10 @@ def run(binary, during, after):
                         return
 
         read(3)
-        for key in [b"one", b"\r"]:
+        for key in [] if early else [b"one", b"\r"]:
             os.write(fd, key)
             read(0.3)
-        for _ in range(100):
+        for _ in range(0 if early else 100):
             if held.is_set():
                 break
             read(0.1)
@@ -91,7 +99,7 @@ def run(binary, during, after):
             read(0.4)
         if ESC not in during:
             release.set()
-        read(1.5)
+        read(4 if early else 1.5)
         for key in after:
             os.write(fd, key)
             read(0.4)
@@ -108,7 +116,7 @@ def main():
     binaries = sys.argv[1:]
     failed = False
     for name, (during, after) in CASES.items():
-        results = [run(os.path.abspath(binary), during, after)[0] for binary in binaries]
+        results = [run(os.path.abspath(binary), during, after, name == EARLY)[0] for binary in binaries]
         same = all(one == results[0] for one in results)
         failed |= not same
         print(f"{'same' if same else 'DIFFERENT'}: {name}")

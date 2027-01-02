@@ -33,7 +33,7 @@ See [README.md](README.md) for how to read and update a row.
 | C13 | todo | Shows every tool call and result as it runs, without asking for approval first. | quickstart.md:70, usage.md:21 | - | - |
 | C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | - |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
-| C16 | todo | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | - |
+| C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
 | C17 | todo | The editor border shows the current thinking level. | usage.md:21 | - | - |
 | C18 | matched | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "steer, then follow". `serum/chat_queue_tests.blood` |
 | C19 | matched | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "follow, then steer". `serum/chat_queue_tests.blood`. Windows Terminal reserves some Alt shortcuts |
@@ -52,7 +52,7 @@ See [README.md](README.md) for how to read and update a row.
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | different | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | serum/debug_log_tests "the debug log has every row of the chat with its width, also those scrolled away, and the messages". Named serum-debug.log, only its owner can read it, and its rows are without colors (CLONE-MAP) |
-| C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
+| C35 | matched | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "sent before startup is over". `serum/chat_queue_tests.blood` |
 
 ## Export and share
 
@@ -134,7 +134,7 @@ See [README.md](README.md) for how to read and update a row.
 | C104 | matched | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
-| C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
+| C107 | matched | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | As T298 |
 | C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
@@ -467,7 +467,7 @@ See [README.md](README.md) for how to read and update a row.
 | C357 | matched | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | serum/leaving_tests "branchSummary.reserveTokens says how much" |
 | C358 | matched | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | serum/terminal_tree "the tree asks about a summary" |
 | C359 | matched | `theme` picks a built-in or custom theme, default system, which follows the terminal colours. | settings.md:94 | ca/theme-controller, ca/settings-manager | As T158, T166 and T167: serum/chat_theme_tests, serum/theme_menu_tests |
-| C360 | todo | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
+| C360 | matched | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | As T298 |
 | C361 | todo | `tuiMode` is fullscreen (default) or regular. | settings.md:94, usage.md:84 | ca/settings-manager, ca/interactive-tui | - |
 | C362 | matched | `fullscreenExitOutput` prints the transcript (default) or a resume hint when fullscreen exits. | settings.md:94 | ca/interactive-tui, ca/settings-manager | serum/chat_goodbye "goodbye: the whole conversation is printed, in its colors, and nothing in it controls the terminal" |
 | C363 | matched | `fullscreenScrollbar` is auto (default), always or hidden. | settings.md:94 | ca/settings-manager, ca/settings-selector | `transcript_bar_tests` "hidden and always modes honor the configured jump shortcut" and "the first press reveals the auto scrollbar and the next press scrolls" |

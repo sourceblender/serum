@@ -91,7 +91,7 @@ xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Ente
 you can go on typing while an answer is being given. Enter then steers it: the model gets your message with its next request,
 after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
 Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Commands, such as `/model`, and `!commands` have to
-wait until the answer is done.
+wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
 With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
@@ -238,6 +238,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
+| `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |

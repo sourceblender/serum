@@ -6,6 +6,9 @@ namespace serum
 struct ChatQueue {
     /// What was sent goes on, and the prompt takes more.
     answering: bool = false,
+    /// The extensions are starting. What is sent meanwhile comes once they have.
+    starting: bool = false,
+    early: Vec<str> = [],
     /// What the conversation has taken, and not given to the model yet.
     steering: Vec<str> = [],
     follow_ups: Vec<str> = [],
@@ -39,7 +42,7 @@ fn ChatQueue.hand_over(mut q: ChatQueue, mail: view std.sync.Shared<std.sync.Mut
 }
 
 fn ChatQueue.is_empty(q: ChatQueue) -> bool {
-    q.steering.is_empty() && q.follow_ups.is_empty() && !q.sent.any({ one => !(one.how is .Clear) })
+    q.steering.is_empty() && q.follow_ups.is_empty() && q.early.is_empty() && !q.sent.any({ one => !(one.how is .Clear) })
 }
 
 /// As pi shows them: what reaches the model first is on top, and the last line says how to get them back.
@@ -52,6 +55,7 @@ fn ChatQueue.lines(q: ChatQueue, key: str, room: u64) -> Vec<str> {
         if one.how is .FollowUp { follow_ups.push(one.said.text.clone()) }
     }
     let all = steering.map { text => "Steering: ${text.replace("\n", " ")}" }
+    all.append_cloned(q.early.map { text => "Once started: ${text.replace("\n", " ")}" })
     all.append_cloned(follow_ups.map { text => "Follow-up: ${text.replace("\n", " ")}" })
     if all.len() >= room {
         let kept = room - 1
@@ -82,7 +86,10 @@ fn ChatQueue.left_over(mut q: ChatQueue, mail: view std.sync.Shared<std.sync.Mut
 /// An answer is being given, and what is typed goes along with it.
 fn ChatScreen.working(screen: ChatScreen) -> bool { screen.queue.answering && !screen.editing }
 
-fn ChatScreen.can_write(screen: ChatScreen) -> bool { screen.editing || screen.working() }
+/// Something goes on that Esc stops, and the prompt is there.
+fn ChatScreen.writes_beside(screen: ChatScreen) -> bool { !screen.editing && (screen.queue.answering || screen.queue.starting) }
+
+fn ChatScreen.can_write(screen: ChatScreen) -> bool { screen.editing || screen.writes_beside() }
 
 fn ChatScreen.say_of_queue(mut screen: ChatScreen, text: str) {
     screen.notice = text.clone()
@@ -90,7 +97,7 @@ fn ChatScreen.say_of_queue(mut screen: ChatScreen, text: str) {
 }
 
 fn ChatScreen.forget_queue_notice(mut screen: ChatScreen) {
-    if !screen.queue.notice.is_empty() && screen.notice == screen.queue.notice { screen.notice = "" }
+    if !screen.queue.notice.is_empty() && screen.notice == screen.queue.notice { screen.notice = if screen.queue.starting { STARTING } else { "" } }
     screen.queue.notice = ""
 }
 
@@ -107,10 +114,12 @@ fn ChatScreen.say_beside(mut screen: ChatScreen, follows: bool) {
     let text = screen.expanded_prompt().trim().clone()
     if text.is_empty() { return }
     if screen.has_to_wait(text) {
+        if screen.queue.starting { screen.say_of_queue("Startup is still in progress"); return }
         screen.say_of_queue("${text.split("\n")[0]} has to wait until the answer is done. Esc stops it")
         return
     }
-    screen.queue.put(if follows { TypedHow.FollowUp } else { TypedHow.Steer }, text)
+    if screen.queue.starting { screen.queue.early.push(text.clone()) }
+    else { screen.queue.put(if follows { TypedHow.FollowUp } else { TypedHow.Steer }, text) }
     screen.stop_edit()
     screen.history.record(text)
     screen.undo = PromptUndo {}
@@ -143,6 +152,12 @@ fn ChatScreen.take_back(mut screen: ChatScreen, tells: bool, prompts: std.sync.S
         if tells { screen.say_of_queue(NOTHING_QUEUED) }
         return
     }
+    if !screen.queue.early.is_empty() {
+        let back = std.mem.take(mut screen.queue.early)
+        screen.write_again(back)
+        if tells { screen.tell_restored(back.len()) }
+        return
+    }
     screen.queue.tells = tells
     if screen.working() { screen.queue.put(.Clear, "") }
     else { let _ = prompts.try_send(ChatCommand.TakeBack) }
@@ -152,9 +167,18 @@ fn ChatScreen.queue_taken(mut screen: ChatScreen, ticket: u64, how: Taken) {
     let back = screen.queue.taken(ticket, how)
     if !(how is .Cleared { .. }) { return }
     screen.write_again(back)
-    if std.mem.replace(mut screen.queue.tells, false) {
-        screen.say_of_queue(if back.is_empty() { NOTHING_QUEUED } else { "Restored ${back.len()} queued message${if back.len() == 1 { "" } else { "s" }} to editor" })
-    }
+    if std.mem.replace(mut screen.queue.tells, false) { screen.tell_restored(back.len()) }
+}
+
+fn ChatScreen.tell_restored(mut screen: ChatScreen, count: u64) {
+    screen.say_of_queue(if count == 0 { NOTHING_QUEUED } else { "Restored $count queued message${if count == 1 { "" } else { "s" }} to editor" })
+}
+
+/// The extensions have started, and what was sent before goes after what the chat was started with.
+fn ChatScreen.started(mut screen: ChatScreen) {
+    screen.forget_queue_notice()
+    screen.queue.starting = false
+    screen.later.append_cloned(std.mem.take(mut screen.queue.early))
 }
 
 /// Sends what came too late for the answer as prompts of its own, unless the user wanted it back.
@@ -181,7 +205,7 @@ fn ChatScreen.queue_key(mut screen: ChatScreen, mut event: terminal.Event, promp
         if !is_command { return true }
         screen.menu = serum.completion.Menu {}
     }
-    if screen.working() {
+    if screen.writes_beside() {
         screen.say_beside(true)
         return true
     }
