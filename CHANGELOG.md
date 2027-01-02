@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
+  search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its

@@ -1000,6 +1000,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     which Serum doesn't have yet.
   - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
   - A model that says no `cost` has an unknown one, not none.
+  - 2027-01-01 · `rank` and `label` of a model come from extensions alone, as in pi: in `models.json` they do nothing. A
+    `rank` that isn't a number counts as none, where pi reads text as one.
   - `litellm` isn't taken: what the gateway offers is set up there.
   - A model that can't be found brings along what is wrong with the file, and which variables its keys wait for.
   - Settings that Serum reads but doesn't use yet are named at the start.
