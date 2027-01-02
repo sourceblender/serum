@@ -333,7 +333,7 @@ function flip() {
   const flag = !on.length ? " --no-tools" : !changes.length ? ""
     : ` --tools ${changes.join().length <= on.join().length ? changes.join() : on.join()}`;
   $("verdict").textContent = changes.length ? judge(on) : "the defaults. it can read, run, edit and write, as you, with your permissions.";
-  $("cmd").textContent = `serum run${flag} "find the failing test and fix it"`;
+  $("cmd").textContent = `serum${flag} "find the failing test and fix it"`;
 }
 $("switches").addEventListener("change", flip);
 flip();

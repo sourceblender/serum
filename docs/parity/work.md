@@ -569,7 +569,7 @@ See [README.md](README.md) for how to read and update a row.
 | W419 | matched | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | `serum/extension_themes_tests "an extension lists the themes, and chooses one"` |
 | W420 | matched | `ctx.ui.setTheme()` switches the theme and saves the choice if it is valid | extensions.md:3252 | ca/interactive-mode-status | `serum/extension_themes_tests "an extension lists the themes, and chooses one"`, `serum/extension_themes_tests "the chat keeps a theme that an extension chose, but not one that it made"` |
 | W421 | matched | In RPC mode dialogs go to the client and component functions are ignored; in print and JSON mode all UI calls do nothing | extensions.md:3303 | ca/extensions-runner | Every method compared with pi 1.12.0 over RPC. |
-| W422 | todo | Extensions that replace terminal methods still work together with Pi's own renderer | - | ca/suite/regressions/7731-tui-method-wrapping | JavaScript method wrapping |
+| W422 | matched | Extensions that replace terminal methods still work together with Pi's own renderer | - | ca/suite/regressions/7731-tui-method-wrapping | serum/extensions stage_tests "an extension may take methods off the screen and put its own in their place". One object serves both screen modes, so a method taken earlier goes on working after a switch |
 
 ## Codemode
 
