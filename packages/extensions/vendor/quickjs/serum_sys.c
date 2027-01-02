@@ -444,6 +444,8 @@ static JSValue processors(JSContext *ctx) {
     const double tick = 1000.0 / (double)sysconf(_SC_CLK_TCK);
     while (fgets(line, sizeof line, file)) {
         unsigned long long user, nice, system, idle, wait, irq;
+        /* The first line, "cpu  1 2 3", is all of them together. */
+        if (strncmp(line, "cpu", 3) || line[3] < '0' || line[3] > '9') continue;
         if (sscanf(line, "cpu%*u %llu %llu %llu %llu %llu %llu", &user, &nice, &system, &idle, &wait, &irq) != 6) continue;
         const double values[] = { 0, user * tick, nice * tick, system * tick, idle * tick, irq * tick };
         JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, "unknown"));
