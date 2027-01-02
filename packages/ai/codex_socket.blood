@@ -1,0 +1,319 @@
+/// A ChatGPT plan's API over a WebSocket (pi `api/openai-codex-responses.ts`). One connection stays open for each session and
+/// account. The server remembers the last answer on it, so the next request only needs what is new. When the connection fails
+/// before an answer begins, the request goes out over plain HTTP, and so does the rest of the session.
+///
+/// Keeping one connection for each session and account, and when it's too old, is from pi-blood's `codex_ws.blood` (see
+/// docs/CLONE-MAP.md).
+namespace serum.ai
+
+const SOCKET_BETA: str = "responses_websockets=2026-02-06"
+
+/// A connection that nobody used for this long is closed.
+const SOCKET_IDLE_NS: u64 = 300_000_000_000
+
+/// The server closes a connection after an hour, even in the middle of an answer. So none this old gets another request.
+const SOCKET_AGE_NS: u64 = 2_700_000_000_000
+
+/// How long to listen before looking whether someone wants to stop.
+const SOCKET_LISTEN_MS: u64 = 50
+
+/// What a request needs to go over a WebSocket.
+pub struct SocketAsk {
+    /// pi's `transport`: `auto`, `sse`, `websocket` or `websocket-cached`.
+    pub transport: str = "auto",
+    /// How long opening a connection may take. 0 is without end.
+    pub connect_ms: u64 = 15_000,
+    /// Empty for a request on its own, whose connection isn't kept.
+    pub session: str = "",
+    pub account: str = "",
+    /// Who answers, and with which grammars. That is how an answer is written in the next request.
+    pub model: Model = Model {},
+    pub grammars: Vec<(str, str)> = [],
+}
+
+/// What the server remembers on a connection.
+struct Remembered {
+    /// The whole request, as if nothing had been left out.
+    body: std.json.Value,
+    /// The events of its answer.
+    answer: Vec<str> = [],
+    ask: SocketAsk,
+}
+
+struct KeptSocket {
+    session: str,
+    account: str,
+    number: u64 = 0,
+    busy: bool = true,
+    born: u64 = 0,
+    used: u64 = 0,
+    remembered: Option<Remembered> = Option.None,
+}
+
+struct SocketPool {
+    kept: Vec<KeptSocket> = [],
+    /// The sessions whose connection failed.
+    failed: Vec<str> = [],
+}
+
+fn SocketPool.at(pool: SocketPool, ask: SocketAsk) -> Option<u64> {
+    for at in 0..pool.kept.len() {
+        if pool.kept[at].session == ask.session && pool.kept[at].account == ask.account { return .Some(at) }
+    }
+    .None
+}
+
+/// Takes out the connections that are too old, for the caller to close.
+fn SocketPool.old(mut pool: SocketPool, now: u64) -> Vec<u64> {
+    let is_old = pool.kept.map { one => !one.busy && (now - one.born >= SOCKET_AGE_NS || now - one.used >= SOCKET_IDLE_NS) }
+    let (old, kept): (Vec<u64>, Vec<KeptSocket>) = ([], [])
+    for at in 0..pool.kept.len() {
+        if is_old[at] { old.push(pool.kept[at].number) } else { kept.push(pool.kept[at].clone()) }
+    }
+    pool.kept = kept
+    old
+}
+
+/// A connection for one request.
+struct Line {
+    number: u64,
+    /// It's kept afterwards if all goes well.
+    is_kept: bool = false,
+    remembered: Option<Remembered> = Option.None,
+}
+
+enum Spoken {
+    /// The answer came to its end, or nobody wanted more of it.
+    Over { outcome: WireOutcome },
+    /// The server said no, for a reason that another connection may not have.
+    Again { code: str, why: str },
+    Broken { why: str, had_begun: bool },
+}
+
+/// Sends requests to a ChatGPT plan over a WebSocket if it can. It sits right above the real wire, below all that change or repeat
+/// a request.
+pub layer Wire.Socketed: Wire needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let pool: std.sync.Shared<std.sync.Mutex<SocketPool>> = std.sync.Shared.new_mutex(SocketPool {})
+
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        send_by_socket(pool, request, stop, on_head, on_event)
+    }
+}
+
+fn send_by_socket(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let .Some(ask) = request.socket else { return Wire.send(request, stop, on_head, on_event) }
+    if ask.transport == "sse" || pool.with_mutex({ held => held.failed.contains(ask.session) }) { return Wire.send(request, stop, on_head, on_event) }
+    let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => return Wire.send(request, stop, on_head, on_event) }
+    let tried: Vec<str> = []
+    let (why, had_begun) = loop {
+        match speak(pool, request, ask, body, stop, on_event) {
+            .Over { outcome } => return outcome.clone(),
+            .Again { code, why } => {
+                if tried.contains(code) { break (why.clone(), false) }
+                tried.push(code.clone())
+            },
+            .Broken { why, had_begun } => break (why.clone(), had_begun),
+        }
+        if is_stopped(stop) { return WireOutcome {} }
+    }
+    if is_stopped(stop) { return WireOutcome {} }
+    if !ask.session.is_empty() {
+        pool.with_mutex { mut held => if !held.failed.contains(ask.session) { held.failed.push(ask.session.clone()) } }
+    }
+    let trouble = Option.Some(socket_trouble(ask, why, had_begun, request.body.len(), std.time.wall_ns() / 1_000_000))
+    if had_begun { return WireOutcome { failure: .Some(why), trouble } }
+    WireOutcome { trouble, ..Wire.send(request, stop, on_head, on_event) }
+}
+
+fn is_stopped(stop: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } { if stop is .Some(token) { token.is_cancelled() } else { false } }
+
+/// The note on a reply that its connection failed.
+fn socket_trouble(ask: SocketAsk, why: str, had_begun: bool, bytes: u64, when: i64) -> Diagnostic {
+    let details = [("configuredTransport", std.json.Value.Str { value: ask.transport.clone() })].to_vec()
+    if !had_begun { details.push(("fallbackTransport", .Str { value: "sse" })) }
+    details.push(("eventsEmitted", .Bool { value: had_begun }))
+    details.push(("phase", .Str { value: if had_begun { "after_message_stream_start" } else { "before_message_stream_start" } }))
+    details.push(("requestBytes", std.json.Value.parse("$bytes") ?? std.json.Value.Null))
+    Diagnostic { kind: "provider_transport_failure", when, error: .Some(why.clone()), details: object_of(details) }
+}
+
+/// The headers for opening a connection, from those of a request over HTTP.
+fn socket_headers(headers: Vec<(str, str)>, session: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } {
+    let changed = ["accept", "content-type", "openai-beta", "session-id", "x-client-request-id"].to_vec()
+    let out = headers.filter { header => !changed.contains(std.text.lower(header.0)) }
+    let id = if session.is_empty() { (std.Uuid.v7() ?? std.Uuid.nil()).text() } else { first_chars(session, 64) }
+    out.append_move([("openai-beta", SOCKET_BETA.clone()), ("x-client-request-id", id.clone()), ("session-id", id)])
+    out
+}
+
+/// The connection of `ask`'s session, or a new one.
+fn get_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, ask: SocketAsk, stop: Option<std.tasks.CancelToken>) -> Result<Line, str> needs { Sockets, std.sys.Clock, std.sys.Random } {
+    let now = std.sys.Clock.now()
+    for number in pool.with_mutex({ mut held => held.old(now) }) { Sockets.close(number) }
+    let is_kept = false
+    if !ask.session.is_empty() {
+        let (found, is_free) = pool.with_mutex { mut held =>
+            match held.at(ask) {
+                .Some(at) if held.kept[at].busy => (Option<KeptSocket>.None, false),
+                .Some(at) => {
+                    held.kept[at].busy = true
+                    (Option.Some(held.kept[at].clone()), true)
+                },
+                .None => {
+                    held.kept.push(KeptSocket { session: ask.session.clone(), account: ask.account.clone() })
+                    (Option<KeptSocket>.None, true)
+                },
+            }
+        }
+        is_kept = is_free
+        if found is .Some(one) {
+            // It may have been closed meanwhile.
+            if Sockets.hear(one.number, 1) is .Nothing { return .Ok(Line { number: one.number, is_kept, remembered: one.remembered.clone() }) }
+            Sockets.close(one.number)
+        }
+    }
+    let dial = Dial {
+        url: request.url.clone(), headers: socket_headers(request.headers, ask.session), allow_http: request.allow_http,
+        allow_private_ips: request.allow_private_ips, connect_ms: ask.connect_ms,
+    }
+    match Sockets.open(dial, stop) {
+        .Ok(number) => {
+            let born = std.sys.Clock.now()
+            if is_kept {
+                pool.with_mutex { mut held =>
+                    if held.at(ask) is .Some(at) { held.kept[at] = KeptSocket { number, born, used: born, remembered: .None, ..held.kept[at].clone() } }
+                }
+            }
+            .Ok(Line { number, is_kept })
+        },
+        .Err(why) => {
+            if is_kept { forget_line(pool, ask) }
+            .Err(why.clone())
+        },
+    }
+}
+
+fn forget_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, ask: SocketAsk) {
+    pool.with_mutex { mut held => if held.at(ask) is .Some(at) { let _ = held.kept.try_remove(at) } }
+}
+
+/// Keeps the connection for the next request, with what the server remembers on it.
+fn keep_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, ask: SocketAsk, remembered: Option<Remembered>) needs { std.sys.Clock } {
+    let used = std.sys.Clock.now()
+    pool.with_mutex { mut held =>
+        if held.at(ask) is .Some(at) { held.kept[at] = KeptSocket { busy: false, used, remembered: remembered.clone(), ..held.kept[at].clone() } }
+    }
+}
+
+/// One request on one connection.
+fn speak(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, ask: SocketAsk, body: std.json.Value, stop: Option<std.tasks.CancelToken>, on_event: |http.SseEvent| -> bool) -> Spoken needs { Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let line = match get_line(pool, request, ask, stop) {
+        .Ok(line) => line.clone(),
+        .Err(why) => return .Broken { why: why.clone(), had_begun: false },
+    }
+    let short = if line.remembered is .Some(known) { only_new(known, body) } else { Option<std.json.Value>.None }
+    let sent = (short ?? body.clone()).encode()
+    let answer: Vec<str> = []
+    let spoken = if Sockets.say(line.number, "{\"type\":\"response.create\",${sent[1..]}", stop) is .Some(why) {
+        Spoken.Broken { why, had_begun: false }
+    } else {
+        listen_to(line.number, request.idle_ms, stop, mut answer, on_event)
+    }
+    let went_well = spoken is .Over { outcome } && outcome.failure.is_none() && !answer.is_empty() && is_last(answer[answer.len() - 1])
+    if went_well && line.is_kept && !is_stopped(stop) {
+        keep_line(pool, ask, if ask.transport == "websocket" { .None } else { .Some(Remembered { body: body.clone(), answer, ask: ask.clone() }) })
+    } else {
+        if line.is_kept { forget_line(pool, ask) }
+        Sockets.close(line.number)
+    }
+    spoken
+}
+
+fn kind_of(event: std.json.Value) -> str { litellm_string_field(event, "type") }
+
+fn is_last(data: str) -> bool {
+    ["response.completed", "response.done", "response.incomplete"].to_vec().contains(kind_of(std.json.Value.parse(data) ?? std.json.Value.Null))
+}
+
+/// Hands on what the server says, until its answer ends. `answer` gets it too.
+fn listen_to(number: u64, idle_ms: u64, stop: Option<std.tasks.CancelToken>, mut answer: Vec<str>, on_event: |http.SseEvent| -> bool) -> Spoken needs { Sockets, std.sys.Clock, std.tasks.Tasks } {
+    let had_begun = false
+    let heard_at = std.sys.Clock.now()
+    loop {
+        if is_stopped(stop) { return .Over { outcome: WireOutcome { status: 200 } } }
+        let data = match Sockets.hear(number, SOCKET_LISTEN_MS) {
+            .Said { text } => text.clone(),
+            .Ended { why } => return .Broken { why: why.clone(), had_begun },
+            .Nothing => {
+                if idle_ms > 0 && std.sys.Clock.now() - heard_at >= idle_ms * 1_000_000 { return .Broken { why: "WebSocket idle timeout after ${idle_ms}ms", had_begun } }
+                continue
+            },
+        }
+        heard_at = std.sys.Clock.now()
+        if data.is_empty() { continue }
+        let event = std.json.Value.parse(data) catch {
+            std.json.Bad { .. } => return .Over { outcome: WireOutcome { failure: .Some("Invalid Codex WebSocket JSON") } }
+        }
+        let kind = kind_of(event)
+        if kind == "error" || kind == "response.failed" {
+            let error = inside(if kind == "error" { event } else { inside(event, "response") }, "error")
+            let code = (if kind == "error" { litellm_string_field_opt(event, "code") } else { Option<str>.None }) ?? litellm_string_field(error, "code")
+            if !had_begun && (code == "previous_response_not_found" || code == "websocket_connection_limit_reached") { return .Again { code, why: codex_trouble(data) } }
+        } else if !kind.is_empty() {
+            had_begun = true
+        }
+        answer.push(data.clone())
+        if !on_event(http.SseEvent { data }) { return .Over { outcome: WireOutcome { status: 200 } } }
+    }
+}
+
+/// What an event about trouble comes to.
+fn codex_trouble(data: str) -> str {
+    let state = StreamState {}
+    let _ = state.read_codex_event(data)
+    state.failure ?? ""
+}
+
+/// `body` without what the server remembers, if it goes on from there. If anything else is different, all of it has to go out.
+fn only_new(known: Remembered, body: std.json.Value) -> Option<std.json.Value> {
+    if without_input(body) != without_input(known.body) { return .None }
+    let (id, said) = said_items(known)
+    if id.is_empty() { return .None }
+    let held = elements(inside(known.body, "input"))
+    held.append_move(said)
+    let input = elements(inside(body, "input"))
+    if input.len() < held.len() { return .None }
+    for at in 0..held.len() {
+        if input[at].encode() != held[at].encode() { return .None }
+    }
+    let new = input.slice(held.len(), input.len()).map { one => one.encode() }
+    let members = members_of(body).filter({ member => member.0 != "previous_response_id" }).map { member =>
+        if member.0 == "input" { (member.0.clone(), std.json.Value.parse(litellm_json_array(new)) ?? std.json.Value.Null) } else { member.clone() }
+    }
+    members.push(("previous_response_id", .Str { value: id }))
+    .Some(object_of(members))
+}
+
+/// How long an answer may get follows from the length of the conversation, and it's only about the next one.
+fn without_input(body: std.json.Value) -> str {
+    object_of(members_of(body).filter { member => !["input", "previous_response_id", "max_output_tokens"].to_vec().contains(member.0) }).encode()
+}
+
+fn elements(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if value.is_array() {
+        for at in 0..value.len() { out.push(value.at(at) ?? std.json.Value.Null) }
+    }
+    out
+}
+
+/// The id of an answer, and how a request writes it.
+fn said_items(known: Remembered) -> (str, Vec<std.json.Value>) {
+    let model = known.ask.model
+    let state = StreamState { api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone(), request_model: model.clone(), grammars: known.ask.grammars.clone() }
+    for data in known.answer { let _ = state.push_codex_event(data) }
+    let message = state.finish_response(WireOutcome { status: 200 }, false).message
+    let items = convert_to_items(codex_model(model), [Message.Assistant(message.clone())], ItemOptions { grammars: known.ask.grammars.clone() })
+    let said = items.map({ item => std.json.Value.parse(item) ?? std.json.Value.Null }).filter { item => !kind_of(item).ends_with("_call_output") }
+    (message.response_id.clone() ?? "", said)
+}
