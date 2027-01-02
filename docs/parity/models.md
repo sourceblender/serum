@@ -177,7 +177,7 @@ See [README.md](README.md) for how to read and update a row.
 | M147 | matched | --model accepts provider/id, fuzzy patterns and a :thinking suffix, and reports ambiguous matches | - | ca/model-resolver | serum/model_choice_tests |
 | M148 | matched | --model and --provider accept a custom model ID the catalog does not list | - | ca/model-resolver | serum/run_model_tests |
 | M149 | matched | /model search shows name and label next to the ID and ranks better matches first | custom-provider.md:145 | ca/model-search, ca/model-selector, ca/suite/regressions/7209-model-selector-filter-resets-selection | As T245: serum/model_selector_tests "model browsing keeps current and default markers and finds labels and distinct names", "model selector ranks close matches and keeps the better word match" |
-| M150 | todo | A model's rank lowers it below similar matches from any provider in search, --list-models and fuzzy --model | custom-provider.md:145 | ca/model-selector, ca/scoped-models-selector, ca/llama-model-kind | - |
+| M150 | matched | A model's rank lowers it below similar matches from any provider in search, --list-models and fuzzy --model | custom-provider.md:145 | ca/model-selector, ca/scoped-models-selector, ca/llama-model-kind | `model_ranks_tests.blood`: an extension and `models.json` given to pi 1.12.0 and Serum alike; `model_choice_tests.blood`, `model_selector_tests.blood` and `picker_rank_tests.blood` for `--model` and the search |
 
 ## Model catalog
 
