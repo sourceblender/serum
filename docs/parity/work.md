@@ -366,14 +366,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W254 | matched | Project resources override user resources of the same name | - | ca/resource-loader | serum.resources/resources_tests "what a trusted project brings goes before the user's of the same name"; themes: serum/chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's" |
+| W254 | matched | Project resources override user resources of the same name | - | ca/resource-loader | Skills and prompt files: `resources_tests "what a trusted project brings goes before the user's of the same name"`. Themes: `resources/themes_tests` |
 | W255 | matched | Project skills, prompts, extensions and settings load only when the project is trusted | skills.md:57, prompt-templates.md:53, extensions.md:123 | ca/resource-loader, ca/project-trust-saved-decision | `trust_tests "a conversation has the project's files only with it"`; `talk_args_tests "extensions come from packages, settings and folders, and a project's only once it's trusted"` |
 | W256 | todo | `/reload` rereads settings, skills, prompts, themes, extensions and context files | extensions.md:1514 | ca/suite/regressions/2753-reload-stale-resource-settings, ca/resource-loader, ca/suite/regressions/3616-settings-inmemory-reload | in-memory SDK settings survive |
 | W257 | todo | Each resource records where it came from: user, project, package or temporary | extensions.md:1789 | ca/source-info, ca/resource-loader | - |
 | W258 | matched | Broken resource fields in a package manifest are ignored while valid ones still load | - | ca/suite/regressions/7187-malformed-package-manifest, ca/resource-loader | `resources/found_tests`: pi's answers for manifests with wrong fields |
 | W259 | matched | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | `resources_tests "a skill needs a description, and an odd name is only a warning"`, `settings_save_tests`, and mcp.json, trust.json and auth.json tried with the built program |
 | W260 | todo | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | - |
-| W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | themes are in another lane |
+| W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi (`resources/themes_tests`), but aren't watched yet |
 
 ## Extension loading
 
@@ -392,7 +392,7 @@ See [README.md](README.md) for how to read and update a row.
 | W272 | todo | Extension modules are cached for repeated loads in one folder until a reload, while the extension function runs again each time | - | ca/suite/regressions/extension-factory-cache | - |
 | W273 | matched | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | Serum: `one that can't load says why, and the others still do`. As in pi, the program then stops with code 1 |
 | W274 | todo | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | - |
-| W275 | todo | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | - |
+| W275 | matched | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | As T301 |
 | W276 | todo | The bundled example extensions load and work | extensions.md:3316 | ca/git-merge-and-resolve-extension, ca/input-transform-streaming-example, ca/plan-mode-extension, ca/plan-mode-utils, ca/subagent-extension, ca/suite/regressions/8261-subagent-project-trust, ca/jev-router-example, ca/tool-renderer-examples, ca/trigger-compact-extension, ca/compaction-extensions-example | examples are TypeScript |
 
 ## Extension events
@@ -403,7 +403,7 @@ See [README.md](README.md) for how to read and update a row.
 | W278 | matched | Handlers run in load order, then registration order, and changes made during an event apply from the next one | extensions.md:412 | ca/extensions-runner | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W279 | matched | Each handler sees earlier handlers' changes, and an ordinary handler error is reported without stopping Pi | extensions.md:412, extensions.md:3293 | ca/extensions-runner, ca/extensions-input-event, ca/compaction-extensions | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W280 | matched | `project_trust` lets user extensions decide whether to trust a project; the first yes or no wins | extensions.md:427 | ca/extensions-runner, ca/resource-loader | Serum: `opening_tests`, `trust: an extension decides about a project before its own extensions load` and those after it. 37 projects side by side with pi 1.12.0 |
-| W281 | todo | `resources_discover` lets an extension add skill, prompt and theme paths at startup and reload | extensions.md:446 | ca/resource-loader | themes and the reason `reload` are left; skills and prompts work at startup, side by side with pi 1.12.0 |
+| W281 | todo | `resources_discover` lets an extension add skill, prompt and theme paths at startup and reload | extensions.md:446 | ca/resource-loader | the reason `reload` is left; skills, prompts and themes work at startup, side by side with pi 1.12.0 |
 | W282 | todo | `mcp_servers_change` fires when registered MCP servers change | extensions.md:446 | - | - |
 | W283 | todo | `session_start` fires with reason startup, reload, new, resume or fork, and the previous session file | extensions.md:469 | ca/agent-session-runtime-events, ca/suite/agent-session-runtime, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/regressions/startup-session-rebind-duplicate-subscription | fires once per replacement |
 | W284 | matched | `session_info_changed` fires when the session name changes | extensions.md:469 | ca/suite/regressions/3686-session-name-event | Serum: `chat: an extension can keep a session open, and one that fails can't` and side by side with pi 1.12.0 |
@@ -465,12 +465,12 @@ See [README.md](README.md) for how to read and update a row.
 | W330 | todo | Command handlers get extra session controls that event handlers do not have | extensions.md:1320 | ca/extensions-runner | - |
 | W331 | matched | `ctx.getSystemPromptOptions()` returns the inputs used to build the system prompt | extensions.md:1324 | ca/suite/agent-session-model-extension | side by side with pi 1.12.0, at every event of a run and after a command changed them; `shown_prompt_tests` |
 | W332 | matched | `ctx.waitForIdle()` waits until the agent is fully settled | extensions.md:1337 | ca/suite/regressions/6363-agent-settled-event | Pi 1.12.0 and Serum in 14 cases, `what they send is answered beside the command, which can wait for it`; differences in CLONE-MAP |
-| W333 | todo | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | - |
-| W334 | todo | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W333 | matched | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
+| W334 | matched | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W335 | matched | `ctx.navigateTree()` moves in the tree with optional summary, instructions and label | extensions.md:1409 | ca/suite/regressions/9154-prompt-during-tree-navigation, ca/agent-session-tree-navigation | Pi 1.12.0 and Serum over RPC in 12 cases; "a command goes elsewhere in the tree, and hears where it is" in serum/move_ask_tests |
-| W336 | todo | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W336 | matched | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W337 | todo | `ctx.reload()` reloads extensions and resources | extensions.md:1514 | ca/agent-session-runtime-events, ca/suite/regressions/9221-reload-during-tool | refused during a running tool, compaction or summary |
-| W338 | todo | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | - |
+| W338 | matched | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | `stale` and `twice` in `session_commands_tests`, the same as in pi 1.12.0 |
 
 ## Extension api
 

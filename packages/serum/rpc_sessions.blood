@@ -18,6 +18,15 @@ struct RpcMove {
     previous: Option<str> = .None,
     /// Why it's the session before again.
     failed: Option<str> = .None,
+    /// The command that wanted it, and goes on there.
+    guest: Option<RpcGuest> = .None,
+}
+
+/// A command of an extension that wants another session.
+struct RpcGuest {
+    /// The prompt that began it.
+    request: RpcRequest,
+    left: serum.extensions.Departure,
 }
 
 /// How a conversation over RPC ended.
@@ -45,6 +54,11 @@ fn rpc_move_problem(request: RpcRequest) -> Option<str> {
     .Some("$name has to be text")
 }
 
+/// What a command wants, as if a client had asked for it.
+fn move_wish(left: serum.extensions.Departure) -> RpcRequest {
+    RpcRequest { id: .None, command: saved_text(left.wish, "command"), value: left.wish.clone(), entry: serum.ai.field_text(left.wish, "entryId") }
+}
+
 /// The event that lets extensions cancel it, and its text.
 fn before_move(request: RpcRequest) -> (str, str) {
     let forks = request.command == "fork" || request.command == "clone"
@@ -61,7 +75,10 @@ fn before_move(request: RpcRequest) -> (str, str) {
             event.set("entryId", json_string(serum.ai.field_text(request.value, "entryId") ?? ""))
             event.set("position", "\"before\"")
         }
-        _ => event.set("position", "\"at\""),
+        _ => {
+            if serum.ai.field_text(request.value, "entryId") is .Some(id) { event.set("entryId", json_string(id)) }
+            event.set("position", "\"at\"")
+        }
     }
     (name, event.text())
 }
@@ -114,7 +131,13 @@ fn RpcDesk.decide(mut d: RpcDesk, plan: RpcPlan) -> Option<str> {
             d.next = .Some(next.clone())
             .None
         }
-        .Err(error) => .Some(rpc_error(plan.request.id, plan.request.command, error.message)),
+        .Err(error) => {
+            if d.guest.is_some() {
+                d.refused = .Some(error.message.clone())
+                return .None
+            }
+            .Some(rpc_error(plan.request.id, plan.request.command, error.message))
+        }
     }
 }
 
@@ -160,4 +183,94 @@ fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Cl
         session.split_off(last)?
     }
     RpcMove { request: request.clone(), session, reason: "fork", text }
+}
+
+/// Ends this conversation for the one that `change` is about.
+fn Talk.leave(mut t: Talk, mut change: RpcMove, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let previous = t.record.session.file.clone()
+    t.end(change.session.file, mut interrupt, change.reason)
+    // The same file has grown since.
+    let file = change.session.file.clone() ?? ""
+    if change.reason == "resume" && !file.is_empty() && (previous ?? "") == file {
+        let _ = try change.session.load_file(file)
+    }
+    change.previous = previous
+}
+
+/// Runs a command of an extension, and says when it's over. One that wanted another session goes on here once it `came`.
+fn rpc_run_command(extensions: serum.extensions.Extensions, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Ok(request) = desk.with_mutex { d => try d.asked.remove(0) } else { return }
+    let went: Option<serum.extensions.Ran> = .None
+    let came = desk.with_mutex { d => std.mem.replace(mut d.came, .None) }
+    if came is .Some(change) {
+        if change.guest is .Some(guest) { went = .Some(guest.left.arrive(change.failed ?? "", .Some(stop), true)) }
+    } else { went = extensions.command(serum.ai.field_text(request.value, "message") ?? "", .Some(stop), true) }
+    while went is .Some(ran) {
+        for trouble in ran.troubles {
+            Show.show(TalkEvent.Failed { failure: trouble.clone() })
+        }
+        let .Some(left) = ran.leaves else { break }
+        match rpc_leave(extensions, RpcGuest { request: request.clone(), left: left.clone() }, desk, mail, bell, stop) {
+            .Goes => return,
+            .Beaten => break,
+            .Stays(why) => went = .Some(left.stay(why, .Some(stop), true)),
+        }
+    }
+    rpc_tell_wrongs(extensions, gate, lost)
+    let handled = rpc_disposed(request.id, "handled")
+    let now = desk.with_mutex { d =>
+        d.commands -= 1
+        d.has_news = true
+        // Nobody has time for it during an answer.
+        let is_busy = d.is_answering || d.is_compacting
+        if !is_busy { d.over.push(handled.clone()) }
+        is_busy
+    }
+    if now { rpc_tell(gate, handled, lost) }
+    let _ = bell.try_send(())
+}
+
+/// What came of a command that wanted another session.
+enum RpcLeft {
+    /// It goes on there, and the client hears then that it's over.
+    Goes,
+    /// The conversation ends for something else, and the command with it.
+    Beaten,
+    /// Why it stays, which is empty when an extension didn't let it go.
+    Stays(str),
+}
+
+/// Has the session made that a command wants.
+fn rpc_leave(extensions: serum.extensions.Extensions, guest: RpcGuest, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, stop: std.tasks.CancelToken) -> RpcLeft needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    // One after the other.
+    while desk.with_mutex({ d => d.is_deciding && d.next.is_none() }) {
+        std.tasks.sleep(std.time.Duration { ns: 2_000_000 }) catch { std.tasks.Cancelled => return .Beaten }
+        if stop.is_cancelled() { return .Beaten }
+    }
+    if desk.with_mutex({ d => d.next.is_some() }) { return .Beaten }
+    desk.with_mutex { d => d.is_deciding = true }
+    let request = move_wish(guest.left)
+    let (name, event) = before_move(request)
+    let heard = extensions.emit(name, event, .Some(stop))
+    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+    if saved_flag(heard.value, "cancel") {
+        desk.with_mutex { d => d.is_deciding = false }
+        return .Stays("")
+    }
+    desk.with_mutex { d =>
+        d.guest = .Some(guest.clone())
+        d.take_read(request, mail)
+        d.has_news = true
+    }
+    let _ = bell.try_send(())
+    while desk.with_mutex({ d => d.is_deciding }) {
+        std.tasks.sleep(std.time.Duration { ns: 2_000_000 }) catch { std.tasks.Cancelled => break }
+        if stop.is_cancelled() { break }
+    }
+    desk.with_mutex { d =>
+        if d.next.is_some() { return .Goes }
+        d.guest = .None
+        if d.is_deciding { return .Beaten }
+        .Stays(std.mem.replace(mut d.refused, .None) ?? "")
+    }
 }

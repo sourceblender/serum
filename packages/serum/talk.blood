@@ -53,6 +53,7 @@ struct Talk {
     loop_config: serum.agent.LoopConfig,
     shortening: Shortening,
     resources: serum.resources.Resources,
+    themes: serum.resources.ThemeFiles = serum.resources.ThemeFiles {},
     /// The user asked for this level now, so it holds from here on in an old session too.
     level_asked: bool,
     /// `"json"`, `"print"` or `"tui"`, for extensions.
@@ -278,6 +279,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         record,
         agent: agent_dir() ?? "",
         resources,
+        themes: opening.themes.clone(),
         mode: options.talk_mode(),
         dialogs: options.dialogs,
         level_asked: !chosen.thinking.is_empty() && !chosen.restored_level,
@@ -331,6 +333,18 @@ fn Talk.tell(mut t: Talk, name: str, event: str, mut interrupt: Interrupt) needs
     t.record.share(t.extensions, mut interrupt)
 }
 
+/// A command that wanted this session puts something into it before anybody hears of it.
+fn Talk.fill(mut t: Talk, left: serum.extensions.Departure, mut interrupt: Interrupt) needs { serum.extensions.Engine, Models, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let extensions = t.extensions.clone()
+    t.record.share(extensions, mut interrupt)
+    // As in pi, nobody hears of what comes in this way.
+    provide { Show.OnlyTrouble } {
+        while_looking(mut t.record, extensions, mut interrupt) { token => left.fill(.Some(token)) }
+        t.record.share(extensions, mut interrupt)
+    }
+    t.take_model()
+}
+
 /// Tells the extensions that the session starts, and takes in what they bring. Once, before the first prompt.
 /// `came_from` is the file of the session the user changed from, empty when it wasn't saved.
 fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt, why: str = "") needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
@@ -362,14 +376,14 @@ fn Talk.end(mut t: Talk, next: Option<str>, mut interrupt: Interrupt, why: str =
 }
 
 /// Does what the user typed in a chat: a command, or a prompt to answer, with its pictures. Returns when it's done.
-fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt, images: Vec<serum.ai.UserBlock> = []) needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt, images: Vec<serum.ai.UserBlock> = []) -> Option<RpcMove> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let text = typed.trim()
     if text == "/compact" || text.starts_with("/compact ") {
         let _ = t.shorten(filled(.Some(text[8..text.len()].trim())), mut interrupt)
         let later = Answer {}
         t.run_waiting(mut later, mut interrupt)
         if !later.ran || later.went_on { Show.show(TalkEvent.Settled { aborted: interrupt.stopped }) }
-        return
+        return .None
     }
     if text == "/export" || text.starts_with("/export ") {
         Show.show(try {
@@ -378,15 +392,23 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt, images: Vec<se
             NoExport { message } => TalkEvent.Trouble { message: "Failed to export session: $message" },
         })
         Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
-        return
+        return .None
     }
     let answer = t.say(text, mut interrupt, false, "interactive", images)
+    t.say_done(answer, mut interrupt)
+}
+
+/// Tells how it went when a command was all there was, or something came after the last reply. Returns the session where a
+/// command goes on.
+fn Talk.say_done(t: Talk, answer: Answer, mut interrupt: Interrupt) -> Option<RpcMove> needs { Show } {
+    if answer.moves.is_some() { return answer.moves.clone() }
     if answer.refused is .Some(why) {
-        Show.show(TalkEvent.Trouble { message: why })
+        Show.show(TalkEvent.Trouble { message: why.clone() })
     }
     if !answer.ran || answer.went_on {
         Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
     }
+    .None
 }
 
 /// Sums up the conversation because somebody said so, with an eye on `focus`.
@@ -431,7 +453,7 @@ fn Talk.move_for_extensions(mut t: Talk, mut interrupt: Interrupt) needs { serum
         let (cancelled, why) = if interrupt.stopped { (true, "") } else { try {
             t.take_model()
             let moved = t.go_to(to, leaving, mut interrupt)?
-            Show.show(TalkEvent.Moved { messages: shown_messages(t.record.session.context().messages), text: moved.text })
+            Show.show(TalkEvent.Moved { messages: shown_messages(t.record.session.context().messages), text: moved.text, notice: "Navigated to selected point" })
             (false, "")
         } catch {
             NoSummary { message, stopped } => if stopped || message == NO_MOVE { (true, "") } else { (false, message) },
@@ -453,7 +475,67 @@ struct CommandWent {
 
 /// Runs a command of an extension. `None` when there's none of that name. What it asks Serum to do meanwhile is done beside
 /// it, because it may wait for that.
-fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option<CommandWent> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+/// One that wants another session ends this conversation, and goes on once it `came`.
+fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt, came: Option<RpcMove> = .None) -> Option<CommandWent> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    let answer = Answer {}
+    let troubles: Vec<serum.extensions.Failure> = []
+    let step = CommandStep.Begins
+    if came is .Some(change) {
+        if change.guest is .Some(guest) { step = .Arrives { left: guest.left.clone(), why: change.failed.clone() ?? "" } }
+    }
+    loop {
+        let .Some(ran) = t.command_step(typed, step, mut answer, mut interrupt) else { return .None }
+        troubles.append_cloned(ran.troubles)
+        let .Some(left) = ran.leaves else { return .Some(CommandWent { troubles, answer }) }
+        let change = t.leave_for(left, mut interrupt) catch {
+            serum.sessions.SessionError { message } => {
+                step = .Stays { left, why: message }
+                continue
+            }
+        }
+        answer.moves = .Some(change)
+        return .Some(CommandWent { troubles, answer })
+    }
+}
+
+/// Where a command is that may want another session.
+enum CommandStep {
+    Begins,
+    /// It has the session it wanted, or `why` says what went wrong.
+    Arrives { left: serum.extensions.Departure, why: str },
+    /// It doesn't get it.
+    Stays { left: serum.extensions.Departure, why: str },
+}
+
+fn CommandStep.run(step: CommandStep, extensions: serum.extensions.Extensions, typed: str, signal: Option<std.tasks.CancelToken>) -> Option<serum.extensions.Ran> needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    match step {
+        .Begins => extensions.command(typed, signal),
+        .Arrives { left, why } => .Some(left.arrive(why, signal)),
+        .Stays { left, why } => .Some(left.stay(why, signal)),
+    }
+}
+
+/// Makes the session that a command wants. The error is empty when an extension didn't let it go.
+fn Talk.leave_for(mut t: Talk, left: serum.extensions.Departure, mut interrupt: Interrupt) -> RpcMove needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio }fails { serum.sessions.SessionError } {
+    let request = move_wish(left)
+    let (name, event) = before_move(request)
+    let extensions = t.extensions.clone()
+    let heard = while_looking(mut t.record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
+    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+    if saved_flag(heard.value, "cancel") { fail serum.sessions.SessionError { message: "" } }
+    t.record.save_notes(extensions)
+    let change = t.next_session(request)?
+    change.guest = .Some(RpcGuest { request, left: left.clone() })
+    change
+}
+
+/// Goes on with the command that wanted this session.
+fn Talk.go_on(mut t: Talk, change: RpcMove, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    let .Some(command) = t.run_command("", mut interrupt, .Some(change.clone())) else { return Answer {} }
+    t.finish_say(PreparedSay.Command { command }, mut interrupt)
+}
+
+fn Talk.command_step(mut t: Talk, typed: str, step: CommandStep, mut answer: Answer, mut interrupt: Interrupt) -> Option<serum.extensions.Ran> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let extensions = t.extensions.clone()
     t.record.share(extensions, mut interrupt)
     // Its own, because an extension may stop what the command waits for, and not the command.
@@ -465,10 +547,9 @@ fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option
     let more = t.record.waiting.more
     let beside = std.sync.Shared.new_mutex(Beside {})
     defer std.sync.Shared.release_mutex(move beside)
-    let answer = Answer {}
     let ran = scope {
         let working = fork {
-            let ran = extensions.command(typed, .Some(token))
+            let ran = step.run(extensions, typed, .Some(token))
             beside.with_mutex { b => b.is_over = true }
             let _ = done.try_send(true)
             ran
@@ -490,8 +571,7 @@ fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option
     }
     t.record.share(extensions, mut interrupt)
     t.take_model()
-    let .Some(ran) = ran else { return .None }
-    .Some(CommandWent { troubles: ran.troubles.clone(), answer })
+    ran
 }
 
 /// What goes on beside a command, and whether the command is over.
@@ -593,6 +673,7 @@ fn Talk.finish_say(mut t: Talk, prepared: PreparedSay, mut interrupt: Interrupt)
                 Show.show(TalkEvent.Failed { failure: trouble.clone() })
             }
             let all = command.answer.clone()
+            if all.moves.is_some() { return all }
             t.run_waiting(mut all, mut interrupt)
             return all
         },
@@ -622,6 +703,7 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
         if prompt is .Ok(wanted) {
             let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension", said_images(wanted.images))
             all.follow(one)
+            if all.moves.is_some() { return }
             continue
         }
         let message = try t.record.waiting.runs.remove(0)
@@ -709,6 +791,8 @@ struct Answer {
     went_on: bool = false,
     /// Why a prompt couldn't be sent.
     refused: Option<str> = .None,
+    /// A command wants this session, and everything else goes on there.
+    moves: Option<RpcMove> = .None,
 }
 
 /// `one` came after it. As in pi, the last reply says how it went.
@@ -719,6 +803,7 @@ fn Answer.follow(mut all: Answer, one: Answer) {
         all.went_on = one.went_on
         all.ran = true
     }
+    if one.moves.is_some() { all.moves = one.moves.clone() }
     if all.refused.is_none() {
         all.refused = one.refused.clone()
     }
