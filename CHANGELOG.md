@@ -26,6 +26,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
   a tool's call and result, for tools of others as well (`registerToolRenderer`).
+- Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.

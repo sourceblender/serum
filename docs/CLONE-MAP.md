@@ -1483,6 +1483,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     only when it looks different: folded, in other colors, or with another `outputPad`. Two extensions with 11 tools and 9 kinds of
     messages and entries ran in the terminal of pi 1.12.0 and of Serum: live, unfolded and in a conversation that was opened again.
     What the extensions drew was the same, and so were the tools in the exported page. Serum's own tools have words of their own.
+- 2027-01-01 · `packages/extensions/drawing.blood` and `packages/serum/chat_rows.blood`, **extensions rewrite Markdown before it's
+  shown**, from pi's `modes/interactive/components/markdown-transform.ts` and `registerMarkdownTransformer` in
+  `core/extensions/loader.ts` at `65caf26a5a`. Two extensions ran in the terminal of pi 1.12.0 and of Serum: with a reply that comes in
+  word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
+  again. The screen was the same, and so was all that they were told about each text.
+  - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
+  - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.

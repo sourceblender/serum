@@ -795,6 +795,10 @@ pi.appendEntry("build", { seconds: 12, log: "no warnings" });
 all. a tool can leave out either part, and serum draws that one. `pi.registerToolRenderer((name, next) => next() ?? mine)` is for tools
 of others that don't draw themselves. when a renderer fails, serum shows the message or the tool without it.
 
+`pi.registerMarkdownTransformer((text, about) => text.replaceAll("-->", "→"))` changes Markdown on its way to the screen. the model and
+the session keep what was really said. `about` says whose text it is (`messageType`), how wide it is, and whether more is coming
+(`isStreaming`). your prompts, replies and the model's thinking are included; for others add `{ messageTypes: ["custom", "changelog"] }`.
+
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
 `ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
