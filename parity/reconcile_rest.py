@@ -890,10 +890,10 @@ for l in sys.stdin:
     return r
 
 
-def rpc(L, steps, env=None, args=()):
+def rpc(L, steps, env=None, args=(), model=True):
     """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',)"""
     p = subprocess.Popen(
-        [L.bin, "--model", "fx/m", "--mode", "rpc", *args],
+        [L.bin, *(["--model", "fx/m"] if model else []), "--mode", "rpc", *args],
         cwd=L.cwd,
         env={**L.env, **(env or {})},
         stdin=subprocess.PIPE,
@@ -938,6 +938,84 @@ def rpc(L, steps, env=None, args=()):
 
 
 is_ = lambda **kw: (lambda e: all(e.get(a) == b for a, b in kw.items()))
+
+
+@sc
+def c058_rpc_run(k):
+    """From the first command to the end: the kinds of lines in their order, the replies, and how it ends."""
+    L = Lab(
+        k,
+        lambda b, i: [(tool("read", {"path": "a.txt"}), None), ({}, "tool_calls")] if i == 0 else text("done"),
+        files={"a.txt": "hello"},
+    )
+    steps = [("send", {"id": "1", "type": "get_state"}), ("until", is_(id="1"), 15)]
+    steps += [("send", {"id": "2", "type": "prompt", "message": "read it"}), ("until", is_(type="agent_settled"), 15)]
+    steps += [("send", {"id": "3", "type": "get_last_assistant_text"}), ("until", is_(id="3"), 15), ("eof",)]
+    code, _, got, err = rpc(L, steps)
+    kinds = [e["type"] + (" " + e["command"] if "command" in e else "") for e in got]
+    kinds = [one for i, one in enumerate(kinds) if i == 0 or one != kinds[i - 1]]
+    answers = [(e["id"], e["success"], e["data"] if e["id"] == "3" else None) for e in got if e["type"] == "response"]
+    saved = len(L.sessions())
+    L.close()
+    return code, kinds, answers, err, saved
+
+
+@sc
+def c237_rpc_streams(k):
+    """Warnings at the start, with a new session and with an old one; then a client that doesn't read for a while."""
+    r = []
+
+    def told(L, steps, about):
+        code, _, got, err = rpc(L, steps, args=("--no-session",), model=False)
+        L.close()
+        return code, err.count(about), any(about in json.dumps(e) for e in got), all(e["type"] != "NOTJSON" for e in got)
+
+    def spoil(m):
+        m["providers"]["bad"] = {**m["providers"]["fx"], "models": [{"id": "b", "contextWindow": "32000"}]}
+
+    r.append(("models.json", told(Lab(k, lambda b, i: text("a"), models=spoil), [("send", {"id": "1", "type": "get_state"}), ("until", is_(id="1"), 15), ("eof",)], "models.json error")))
+
+    settings = {"defaultProvider": "fx", "defaultModel": "m"}
+    L = Lab(k, lambda b, i: text("a"), settings={**settings, "enabledModels": ["fx/m"]})
+
+    def change(got):
+        (L.agent / "settings.json").write_text(json.dumps({**settings, "enabledModels": ["fx/m", "fx/missing"]}))
+        return {"id": "2", "type": "new_session"}
+
+    steps = [("send", {"id": "1", "type": "new_session"}), ("until", is_(id="1"), 15), ("send", change), ("until", is_(id="2"), 15)]
+    steps += [("send", {"id": "3", "type": "new_session"}), ("until", is_(id="3"), 15), ("eof",)]
+    r.append(("new session", told(L, steps, "No models match pattern")))
+
+    L = Lab(k, lambda b, i: text("a"), settings=settings)
+    when = "2026-01-01T00:00:00.000Z"
+    usage = {"input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2, "cost": dict.fromkeys(("input", "output", "cacheRead", "cacheWrite", "total"), 0)}
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "hi"}], "api": "openai-completions", "provider": "gone", "model": "missing", "usage": usage, "stopReason": "stop", "timestamp": 2}
+    lines = [{"type": "session", "version": 3, "id": "01987f2a-0000-7000-8000-000000000002", "timestamp": when, "cwd": str(L.cwd)}]
+    lines += [{"type": "message", "id": "aaaaaaaa", "parentId": None, "timestamp": when, "message": {"role": "user", "content": "hello", "timestamp": 1}}]
+    lines += [{"type": "message", "id": "bbbbbbbb", "parentId": "aaaaaaaa", "timestamp": when, "message": answer}]
+    (L.root / "old.jsonl").write_text("".join(json.dumps(one) + "\n" for one in lines))
+    steps = [("send", {"id": "1", "type": "switch_session", "sessionPath": str(L.root / "old.jsonl")}), ("until", is_(id="1"), 15), ("eof",)]
+    r.append(("old session", told(L, steps, "Could not restore model gone/missing")))
+
+    L = Lab(k, lambda b, i: text("a"))
+    p = subprocess.Popen([L.bin, "--mode", "rpc", "--no-session"], cwd=L.cwd, env=L.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    ask = lambda id, **more: (json.dumps({"id": id, **more}) + "\n").encode()
+    p.stdin.write(ask("first", type="get_state") + ask("run", type="bash", command="seq 1 200000; touch ran"))
+    p.stdin.flush()
+    time.sleep(4)
+    held = not (L.cwd / "ran").exists()
+    p.stdin.write(b"".join(ask(str(i), type="get_state") for i in range(200)))
+    p.stdin.flush()
+    rows = []
+    # The end of stdin would stop a command that still runs.
+    while sum(e["type"] == "response" for e in rows) < 202:
+        rows.append(json.loads(p.stdout.readline()))
+    p.stdin.close()
+    said = "".join(e["delta"] for e in rows if e["type"] == "bash_execution_update")
+    ids = [e["id"] for e in rows if e.get("command") == "get_state"]
+    r.append(("slow reader", p.wait(15), "command held back" if held else "command ran on", said == "".join(f"{i}\n" for i in range(1, 200001)), ids == ["first", *map(str, range(200))], p.stderr.read().decode()))
+    L.close()
+    return r
 
 
 @sc
@@ -2326,4 +2404,5 @@ if __name__ == "__main__":
             (out / f"{f.__name__}.{k}.json").write_text(s)
             said.append(plain(s))
         subprocess.run(["tmux", "-L", "audit%d" % os.getpid(), "kill-server"], capture_output=True)
-        print(f.__name__, "same" if said[0] == said[1] else "look at both files", flush=True)
+        verdict = "failed" if any("EXC " in one for one in said) else "same" if said[0] == said[1] else "look at both files"
+        print(f.__name__, verdict, flush=True)
