@@ -569,6 +569,25 @@ pi.on("user_bash", ({ command }) => {
 `exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
 doesn't run.
 
+serum's own tools can work somewhere else too: on another machine, in a container, in a zip file if you must. rebuild one with your own
+way to reach files or run commands, and keep the rest of it, the cutting, the numbers, the diffs:
+
+```ts
+import { createBashToolDefinition, createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  const there = { readFile: (path) => fetchFromServer(path), access: (path) => checkOnServer(path) };
+  pi.registerTool(createReadToolDefinition(process.cwd(), { operations: there }));
+  pi.registerTool(createBashToolDefinition(process.cwd(), {
+    spawnHook: ({ command, cwd, env }) => ({ command: `source ~/.nvm/nvm.sh\n${command}`, cwd, env: { ...env, CI: "1" } }),
+  }));
+}
+```
+
+a tool with the name of one of serum's takes its place. there's one for each: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`.
+pi's own [`ssh.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/ssh.ts) runs as it is:
+`serum -e ssh.ts --ssh you@server`. `spawn`, `exec` and `execFile` from `node:child_process` are there as well, if you'd rather do it all yourself.
+
 you can also switch tools at any other time, even from inside a tool:
 
 ```ts

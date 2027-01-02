@@ -19,6 +19,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
   at once. `get_state` says `isCompacting` then.
 
+- Extensions can rebuild `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls` with their own ways to reach files and run
+  commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
+  folder or environment of `bash`.
+- Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
+
 ### Fixed
 
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
