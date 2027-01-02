@@ -865,6 +865,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `RADIUS_API_KEY` and a saved login aren't used when `models.json` has `radius` at another address. It's a gist then.
   - Different: a link has to be a web address in plain characters, or the upload counts as failed.
   - Different: the viewer's address is in `SERUM_SHARE_VIEWER_URL`. pi has `PI_SHARE_VIEWER_URL`. Without it both use pi's own.
+  - Different: a conversation that isn't being saved (`--no-session`) can be shared too. pi refuses.
   - Different: an artifact is called "Serum session". Its last entry keeps pi's type, `pi.share`, which pi's viewer reads.
 - 2027-01-01 · `packages/serum/radius_mcp.blood`: **Radius's MCP server comes with the login**, from pi's `core/radius-mcp.ts` and
   `cli/auth-login.ts`. `serum auth login radius` adds it to the global `mcp.json`, or makes an entry with that address use the
