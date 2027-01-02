@@ -79,7 +79,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Fixed
 
 - An extension's own request to Cloudflare's AI Gateway sends its key where the API wants it, no longer as the gateway's token.
-- An extension that changes `PATH` gets its programs from there. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
+- An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
   what an extension set in `process.env`.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
