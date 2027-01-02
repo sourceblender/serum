@@ -139,7 +139,7 @@ See [README.md](README.md) for how to read and update a row.
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
 | C111 | matched | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | serum/opening_tests "options of extensions: the help has them, and says what's wrong first", serum/command_line_tests |
-| C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
+| C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | `serum/command_line_tests` and `scripts/try_install.py` check the CLI and installed release version. |
 | C113 | matched | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | serum/opening_tests "options of extensions: they get what the command line says, and Serum knows which there are" |
 | C114 | matched | Rejects unknown short options with an error. | cli.md:225 | - | As C59 |
 
@@ -160,7 +160,7 @@ See [README.md](README.md) for how to read and update a row.
 | C125 | matched | Shutdown waits for a token refresh in progress so the rotated credential is saved. | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | As M15: `account_tokens_tests` "a stop ends the wait for another Serum, and not a renewal" |
 | C126 | matched | Shutdown during a tool call saves the aborted tool turn. | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. As W106. A command stopped by SIGTERM, in print mode and in the chat |
 | C127 | different | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform. `update_tests`. Asks GitHub's releases page, and only when the installer put serum there |
-| C128 | todo | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | Serum asks pi.dev for nothing yet. That comes with the catalog, M151 |
+| C128 | different | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | Serum asks pi.dev for nothing: its lists come from elsewhere (M151), and its new versions from its own repository, asked as `serum/<version>` |
 | C129 | todo | Downloads missing managed helper tools at startup, showing status, and reports the cause when a download fails. | - | ca/tools-manager | Refuses x86-64 binaries on other architectures |
 | C130 | different | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | No warning. pi's is for code that it loads on demand, and its own single-file version has none either (`detectInstallChange`). Serum is one file and goes on working without it: seen with the program deleted under an open chat |
 | C131 | todo | With PI_EXPERIMENTAL=1, the default agent directory and no settings.json, shows a first-time setup asking for analytics opt-in. | settings.md:170 | ca/first-time-setup, ca/first-time-setup-fork, ca/experimental | Skipped in forks; the settings doc only mentions it in passing |
@@ -220,11 +220,11 @@ See [README.md](README.md) for how to read and update a row.
 | C165 | matched | `pi auth logout <provider>` removes stored credentials, leaves environment and models.json untouched, and exits 0 when nothing is stored. | cli.md:307 | ca/auth-logout | `auth_login_tests` |
 | C166 | matched | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | `auth_check_tests`; Does not create an auth file |
 | C167 | matched | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | `auth_check_tests`; Prints a secret |
-| C168 | todo | `pi auth print-bearer-token` prints an OAuth bearer token, refreshing an expired one first. | cli.md:307 | ca/credential-print | Prints a secret |
+| C168 | matched | `pi auth print-bearer-token` prints an OAuth bearer token, refreshing an expired one first. | cli.md:307 | ca/credential-print | `chatgpt_login_tests "checking and printing a ChatGPT login renews it when it has to"`; Prints a secret |
 | C169 | matched | `--provider <provider>` and `--model <model>` choose whose credentials check and print commands resolve, at least one being required. | cli.md:307 | ca/auth-check, ca/credential-print | `auth_check_tests` |
 | C170 | matched | `pi auth check --json` writes the result as JSON. | cli.md:307 | ca/auth-check | `auth_check_tests` |
 | C171 | matched | `pi auth check --credentials` includes the resolved credential when ready. | cli.md:307 | ca/auth-check | `auth_check_tests`; Prints a secret |
-| C172 | todo | `pi auth check --no-refresh` does not refresh expired OAuth credentials. | cli.md:307 | ca/auth-check | - |
+| C172 | matched | `pi auth check --no-refresh` does not refresh expired OAuth credentials. | cli.md:307 | ca/auth-check | `chatgpt_login_tests "checking and printing a ChatGPT login renews it when it has to"` |
 | C173 | matched | `pi auth print-bearer-token --min-expiry <duration>` requires remaining lifetime in ms, s, m or h. | cli.md:307 | ca/credential-print | `auth_check_tests` |
 
 ## Mcp commands

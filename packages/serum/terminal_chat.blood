@@ -144,7 +144,11 @@ enum ChatEvent {
     LevelProblem(str),
     ThinkingReady { levels: Vec<str>, current: str, usual: str },
     TrustReady { options: Vec<TrustOption>, saved: Option<SavedTrust>, trusted: bool },
-    ScopeReady { entries: Vec<ModelEntry>, enabled: Option<Vec<str>> },
+    /// The models there were the last time. Newer ones come with `ScopeUpdated`.
+    ScopeReady { entries: Vec<ModelEntry>, enabled: Option<Vec<str>>, status: str },
+    ScopeUpdated { entries: Vec<ModelEntry>, enabled: Option<Vec<str>>, status: str },
+    /// Newer lists came in the background.
+    Refreshed { models: Vec<ModelEntry>, providers: u64 },
     /// `models` are those to choose between now.
     ScopeChanged { message: str, models: Vec<str> },
     /// Goes into the conversation, for the user only.
@@ -268,6 +272,8 @@ struct ChatScreen {
     jump: Option<JumpDirection> = .None,
     backspaces: Vec<bool> = [],
     arguments: CommandArguments = CommandArguments {},
+    /// Ctrl+P goes through chosen models only.
+    has_scope: bool = false,
     provider: serum.completion.Provider = serum.completion.Provider {},
     menu: serum.completion.Menu = serum.completion.Menu {},
     undo: PromptUndo = PromptUndo {},
@@ -523,7 +529,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let reserved = reserved + foot_rows
     let answer_rows = if question is .Some(asked) {
         match asked.ask {
-            .Line { .. } => 1u64,
+            .Line { .. } | .Code { .. } => 1u64,
             .Lines { .. } => std.num.clamp<u64>(rows / 3, 1, 8),
             _ => 0u64,
         }
@@ -620,7 +626,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 append_chat_lines(mut question_lines, message, width)
                 question_lines.push(if screen.questions.cursor == 0 { "› No    Yes" } else { "No    › Yes" })
             },
-            .Line { title, .. } | .Lines { title, .. } => append_chat_lines(mut question_lines, timed_title(asked, title), width),
+            .Line { title, .. } | .Lines { title, .. } | .Code { title, .. } => append_chat_lines(mut question_lines, timed_title(asked, title), width),
         }
     }
     screen.questions.total_lines = question_lines.len()
@@ -725,6 +731,9 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 .Line { placeholder, .. } => {
                     screen.questions.mouse.input.draw(mut body, screen.questions.line, answer_top, 1, placeholder)
                     body.text_untrusted(screen.line_hint())
+                },
+                .Code { .. } => {
+                    for line in screen.code_hints(asked) { body.text_untrusted(line, .{ dim: true }) }
                 },
                 .Lines { .. } => {
                     screen.questions.mouse.input.draw(mut body, screen.questions.line, answer_top, answer_rows, "")
@@ -1061,7 +1070,7 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         for news in screen.take_news(.None) { let _ = reply_sink.try_send((serum.extensions.TO_SCENE, news.clone())) }
         return tui.Action.Redraw
     }
-    if screen.copies_address(event) { return tui.Action.Redraw }
+    if screen.copies_address(event) || screen.uses_code(event) { return tui.Action.Redraw }
     if screen.questions.current().is_some() && screen.asks_for_editor(event) { return screen.pictures.leave(.Quit) }
     if screen.questions.current().is_some() {
         if question_key(mut screen.questions, event, input, screen.bindings) is .Some(answer) {
@@ -1334,6 +1343,12 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(shown) => screen.extras.keep(shown),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.Arguments(options) => screen.arguments = move options,
+        ChatEvent.Refreshed { models, providers } => {
+            // With a scope, only its models count.
+            if screen.has_scope { return .None }
+            screen.arguments.models = move models
+            if screen.footing is .Some(footing) { screen.footing = .Some(Footing { providers, ..footing.clone() }) }
+        },
         ChatEvent.ModelList { entries, scope, current, saved, query, refreshing, status } => {
             if refreshing {
                 screen.editing = true
@@ -1387,9 +1402,19 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             finish_tree_command(mut screen, active)
             screen.checked = .Some(trust_menu(options, saved, trusted))
         },
-        ChatEvent.ScopeReady { entries, enabled } => {
-            finish_tree_command(mut screen, active)
-            screen.scope_panel = .Some(scope_entries(entries, enabled, screen.bindings))
+        ChatEvent.ScopeReady { entries, enabled, status } => {
+            screen.editing = true
+            screen.notice = ""
+            screen.scope_panel = .Some(ScopeScreen { status, ..scope_entries(entries, enabled, screen.bindings) })
+        },
+        ChatEvent.ScopeUpdated { entries, enabled, status } => {
+            // It may have been closed, and the next command may be on its way.
+            let panel = std.mem.replace(mut screen.scope_panel, .None)
+            if move panel is .Some(scope_panel) {
+                finish_tree_command(mut screen, active)
+                scope_panel.refresh(entries, enabled, status)
+                screen.scope_panel = .Some(move scope_panel)
+            }
         },
         ChatEvent.Redrawn(messages) => {
             finish_tree_command(mut screen, active)
@@ -1397,6 +1422,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.ScopeChanged { message, models } => {
             if screen.listing is .Some(listing) { screen.listing = .Some(StartListing { models: models.clone(), ..listing.clone() }) }
+            screen.has_scope = !models.is_empty()
             finish_tree_command(mut screen, active)
             screen.scope_panel = .None
             if screen.prompt.text().trim() == "/scoped-models" { screen.prompt.clear() }
@@ -2097,15 +2123,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             } catch { serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message) }
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .OpenScope {
-            let available = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(talk.base_config) }.map { one => one.model.clone() }
-            interrupt.look()
-            let event = if interrupt.stopped { ChatEvent.ModelFailed("Model scope cancelled") } else {
-                scope_choices = .Some(available.clone())
-                let user = read_settings(talk.shortening.settings.known)
-                let settings = if talk.trusted { user.with_project(talk.place.cwd) } else { user.clone() }
-                let enabled = scope_ids(talk.scope, settings.model_patterns, available)
-                ChatEvent.ScopeReady { entries: available.map { one => model_entry(one) }, enabled }
-            }
+            let event = talk.open_scope(mut scope_choices, mut interrupt, cancel, output, waker)
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .SetScope { ids, save } {
             interrupt.look()
@@ -2370,6 +2388,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     state.files.cwd = talk.place.cwd.clone()
     state.pictures.look = PictureLook.from_settings(talk.shortening.settings.terminal, abilities)
     state.listing = .Some(StartListing.from_talk(talk, args.verbose))
+    state.has_scope = !talk.scope.is_empty()
     state.editor = talk.shortening.settings.external_editor.clone()
     state.double_escape = talk.shortening.settings.double_escape
     talk.learn_prices()
@@ -2450,7 +2469,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 let output = inbox_sink.share()
                 let snapshot = environment.with_mutex { vars => vars.clone() }
                 let copy = snapshot.clone()
-                let previous = provide { std.sys.Env.Fixed(move snapshot), Show.Screen(output, waker), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(talk.base_config, talk.extensions, copy) } {
+                let previous = provide { std.sys.Env.Fixed(move snapshot), serum.ai.Fetch.Together } { provide { Show.Screen(output, waker), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(talk.base_config, talk.extensions, copy) } {
                     let conversation = talk.clone()
                     let leaving = std.tasks.CancelSource.new()
                     defer leaving.close()
@@ -2465,14 +2484,17 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                                 let _ = waker.wake()
                             }
                         }
+                        let config = with_providers(talk.base_config, talk.extensions)
+                        let looking = fork { refresh_lists(config, stop, output, waker) }
                         let change = serve_chat(mut conversation, prompts, output, waker, active, came_from, came, hurry, replies, drawings, mail)
                         leaving.cancel()
                         connecting.join_ok()
                         checking.join_ok()
+                        looking.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
                         (conversation.record.session.clone(), change, conversation.shortening.settings.known.clone())
                     }
-                }
+                } }
                 std.sync.Sink.release(move output)
                 Option.Some(previous)
             } else {

@@ -314,8 +314,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   out as pi's do. Different on purpose:
   - A price or limit models.dev doesn't give stays unknown. Pi writes 0 and 4096.
   - Audio, video and PDF input and spoken output are kept. Pi only keeps images.
-  - Not here yet: the copy for working offline before the first fetch, image size
-    limits, session-affinity headers, long cache retention, and system messages or tools added
+  - Nothing is built in for working offline before the first fetch (M151, M158).
+  - Not here yet: image size limits, session-affinity headers, long cache retention, and system messages or tools added
     mid-conversation.
 - 2026-12-31 — `serum` (`packages/serum/provider_catalog.blood`): **fetching those lists** (pi
   `core/remote-catalog-provider.ts`), for each provider whose key is in the environment. The key itself is
@@ -323,8 +323,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   ETag, and outlives a host in trouble. Different on purpose:
   - Serum saves what models.dev sent, in `lists/`, and applies its corrections on each read. So a
     corrected rule also reaches a list that hasn't changed.
-  - A host that can't be reached is tried for one provider, not for each. Serum still waits for the lists,
-    where pi fetches in the background.
+  - A host that can't be reached is tried for one provider, not for each. Serum waits for a list that was
+    never fetched, and the chat fetches newer ones in the background since 2027-01-02.
   - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
   - `--list-models` shows control characters and marks that turn text around as `?`.
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
@@ -2162,6 +2162,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · Login and logout in a single chat (M37).
+  - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
+    (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
+    The lock on `auth.json` protects concurrent writes. It gives no ordering guarantee for entire login flows across callers.
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
@@ -2171,3 +2175,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: they stand below the lines that were there before, and not in pi's order.
   - Different: the conversation hears of them once the panel is closed, and nothing is said about it. pi has a line about the
     HTTP idle timeout.
+- 2027-01-02 · `packages/serum/background_lists.blood` and `packages/ai/shared_work.blood`: **newer model lists in the background**, from
+  pi's `model-catalog-refresh.ts` and `interactive-mode.ts` at `65caf26a5a`. The chat starts with the saved lists and has 15 seconds to
+  fetch those older than four hours. `/model` and `/scoped-models` open with what is saved and share requests that are on their way.
+  - Different: when the model that was asked for isn't in a saved list, the chat fetches the lists before it starts. pi has a catalog built in.
+  - Different: what is shared is each request, not the whole refresh. When whoever sent one is stopped, the next who waits sends it again.
+    A search that an extension starts by itself is never shared. It ends an earlier one, as before.
+  - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
+  - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
+    Serum doesn't pass for pi. models.dev and the providers say the same things first hand.
