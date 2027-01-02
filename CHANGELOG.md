@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
+  included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
