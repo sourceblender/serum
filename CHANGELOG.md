@@ -20,6 +20,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
+- The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
