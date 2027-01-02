@@ -8,11 +8,14 @@ namespace serum.ai
 
 const SOCKET_BETA: str = "responses_websockets=2026-02-06"
 
-/// A connection that nobody used for this long is closed.
-const SOCKET_IDLE_NS: u64 = 300_000_000_000
-
-/// The server closes a connection after an hour, even in the middle of an answer. So none this old gets another request.
-const SOCKET_AGE_NS: u64 = 2_700_000_000_000
+/// How long connections are kept.
+@derive(Copy)
+pub struct SocketLife {
+    /// Without a request in between.
+    pub idle_ns: u64 = 300_000_000_000,
+    /// In all. The server closes a connection after an hour, even in the middle of an answer, so none this old gets another request.
+    pub age_ns: u64 = 2_700_000_000_000,
+}
 
 /// How long to listen before looking whether someone wants to stop.
 const SOCKET_LISTEN_MS: u64 = 50
@@ -64,8 +67,8 @@ fn SocketPool.at(pool: SocketPool, ask: SocketAsk) -> Option<u64> {
 }
 
 /// Takes out the connections that are too old, for the caller to close.
-fn SocketPool.old(mut pool: SocketPool, now: u64) -> Vec<u64> {
-    let is_old = pool.kept.map { one => !one.busy && (now - one.born >= SOCKET_AGE_NS || now - one.used >= SOCKET_IDLE_NS) }
+fn SocketPool.old(mut pool: SocketPool, life: SocketLife, now: u64) -> Vec<u64> {
+    let is_old = pool.kept.map { one => !one.busy && (now - one.born >= life.age_ns || now - one.used >= life.idle_ns) }
     let (old, kept): (Vec<u64>, Vec<KeptSocket>) = ([], [])
     for at in 0..pool.kept.len() {
         if is_old[at] { old.push(pool.kept[at].number) } else { kept.push(pool.kept[at].clone()) }
@@ -92,21 +95,21 @@ enum Spoken {
 
 /// Sends requests to a ChatGPT plan over a WebSocket if it can. It sits right above the real wire, below all that change or repeat
 /// a request.
-pub layer Wire.Socketed: Wire needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub layer Wire.Socketed(life: SocketLife): Wire needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let pool: std.sync.Shared<std.sync.Mutex<SocketPool>> = std.sync.Shared.new_mutex(SocketPool {})
 
     fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
-        send_by_socket(pool, request, stop, on_head, on_event)
+        send_by_socket(pool, life, request, stop, on_head, on_event)
     }
 }
 
-fn send_by_socket(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+fn send_by_socket(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife, request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let .Some(ask) = request.socket else { return Wire.send(request, stop, on_head, on_event) }
     if ask.transport == "sse" || pool.with_mutex({ held => held.failed.contains(ask.session) }) { return Wire.send(request, stop, on_head, on_event) }
     let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => return Wire.send(request, stop, on_head, on_event) }
     let tried: Vec<str> = []
     let (why, had_begun) = loop {
-        match speak(pool, request, ask, body, stop, on_event) {
+        match speak(pool, life, request, ask, body, stop, on_event) {
             .Over { outcome } => return outcome.clone(),
             .Again { code, why } => {
                 if tried.contains(code) { break (why.clone(), false) }
@@ -147,9 +150,9 @@ fn socket_headers(headers: Vec<(str, str)>, session: str) -> Vec<(str, str)> nee
 }
 
 /// The connection of `ask`'s session, or a new one.
-fn get_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, ask: SocketAsk, stop: Option<std.tasks.CancelToken>) -> Result<Line, str> needs { Sockets, std.sys.Clock, std.sys.Random } {
+fn get_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife, request: WireRequest, ask: SocketAsk, stop: Option<std.tasks.CancelToken>) -> Result<Line, str> needs { Sockets, std.sys.Clock, std.sys.Random } {
     let now = std.sys.Clock.now()
-    for number in pool.with_mutex({ mut held => held.old(now) }) { Sockets.close(number) }
+    for number in pool.with_mutex({ mut held => held.old(life, now) }) { Sockets.close(number) }
     let is_kept = false
     if !ask.session.is_empty() {
         let (found, is_free) = pool.with_mutex { mut held =>
@@ -206,8 +209,8 @@ fn keep_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, ask: SocketAsk, 
 }
 
 /// One request on one connection.
-fn speak(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, request: WireRequest, ask: SocketAsk, body: std.json.Value, stop: Option<std.tasks.CancelToken>, on_event: |http.SseEvent| -> bool) -> Spoken needs { Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    let line = match get_line(pool, request, ask, stop) {
+fn speak(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife, request: WireRequest, ask: SocketAsk, body: std.json.Value, stop: Option<std.tasks.CancelToken>, on_event: |http.SseEvent| -> bool) -> Spoken needs { Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let line = match get_line(pool, life, request, ask, stop) {
         .Ok(line) => line.clone(),
         .Err(why) => return .Broken { why: why.clone(), had_begun: false },
     }

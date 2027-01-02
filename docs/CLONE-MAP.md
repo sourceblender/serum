@@ -2330,7 +2330,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
     this API: a second at first, not half a second, and never for a quota that is used up.
   - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
-  - Not there yet: WebSockets, which pi tries first. Serum always does what pi does with `"transport": "sse"`.
   - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
     speak this API, with a token as its key. It was only tried against a local server with a made-up one.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
@@ -2345,3 +2344,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
+- 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
+  pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
+  server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed
+  one is called come from [pi-blood's `codex_ws.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex_ws.blood) at
+  `29ad5c4`. Next to pi 1.12.0 on a local server, 14 situations gave the same messages on the same connections, and the same
+  replies.
+  - Different: a connection that is cut without a word is "WebSocket closed 1006", and one that can't be opened says why. pi says
+    "WebSocket error" for both. The note on the reply has no `name`, `stack` or `code` of a JavaScript error.
+  - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
+  - Different: messages aren't compressed, which pi's runtime offers the server.
+  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
