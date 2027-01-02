@@ -1671,6 +1671,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
+- 2027-01-02 · `packages/extensions/node_more.blood` (`hooks`), **`AsyncLocalStorage`** and the rest of `node:async_hooks` for extensions.
+  The code is ours, and QuickJS got one addition for it. A context now has one value, `async_context`, which goes along with promises:
+  each reaction keeps the value from when it was made, and it's there again while the reaction runs (`promise_reaction_job`,
+  `js_promise_resolve_thenable_job` and `js_microtask_job` in `vendor/quickjs/quickjs-amalgam.c`; `JS_GetAsyncContext` and
+  `JS_SetAsyncContext`, also in `quickjs.h`). Timers, files and programs take it along in JavaScript (`bound`). Every call from Serum
+  starts without one (`serum_js.c`).
+  - `fixtures/node_along.txt` is what Node 24 says, and Serum's is the same.
+  - Different: `createHook` tells nobody about single steps, and `executionAsyncId()` is always 1.
 - 2027-01-02 · `packages/extensions/intl.blood` and `intl_data.blood`, **`Intl`** for extensions, because QuickJS has none: `Collator`,
   `DateTimeFormat`, `NumberFormat`, `PluralRules`, `ListFormat`, `RelativeTimeFormat`, `DurationFormat`, `DisplayNames`, `Locale` and
   `Segmenter`, and `localeCompare` and the `toLocale…String`s on top of them. The code is ours. The names and the order of
@@ -1693,7 +1701,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `fixtures/node_streams.txt`, `node_events.txt`, `node_rest.txt` and `node_edges.txt` are what Node 24 answers to about 330 small uses,
     and Serum's is the same.
   - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 90 give the same. It was 41 before. The
-    others need `zlib`, an `http` client or `AsyncLocalStorage`.
+    others need `zlib` or an `http` client.
   - `NODE_NAMES` lists what Node 24 has in each module. A name that isn't here yet can be imported and says so when it's used. What Node
     doesn't have either is `undefined`, since packages look around for that.
   - Different: `process.stdin` gives nothing, because the keys are the chat's. `process.exit` and `chdir` aren't there. An open file's

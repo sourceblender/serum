@@ -578,8 +578,8 @@ export default function (pi) {
 `SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
 a program around pi, such as `createAgentSession`, isn't.
 
-many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os` and `timers/promises` are there. packages that
-need `node:http`, `node:zlib` or `AsyncLocalStorage` don't work yet, and the error says which one it is. `Intl` knows English only. for
+many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os`, `async_hooks` and `timers/promises` are there. packages that
+need `node:http` or `node:zlib` don't work yet, and the error says which one it is. `Intl` knows English only. for
 the web there's `fetch()`.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
