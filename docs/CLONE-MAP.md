@@ -840,7 +840,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `serum.ai` (`packages/ai/workload.blood`): **Claude for a program with an identity**, from
   `getAnthropicFederation` in pi's `api/anthropic-messages.ts` and the variables in `providers/anthropic.ts`. pi leaves
   the exchange to Anthropic's library, so this follows that one's `lib/credentials` (`oidc-federation`, `token-cache`).
-  Real pi ran against a stand-in for Anthropic in 62 cases, and Serum sent and did the same in 52.
+  Real pi ran against a stand-in for Anthropic in 64 cases, and Serum sent and did the same in 54. A new token whose
+  `expires_in` is zero or less is still sent once, in both, and the next prompt gets another.
   Different on purpose:
   - A token with 30 to 120 seconds left is renewed before the request, and still used if that fails. pi sends the
     request with the old one and renews behind it.
