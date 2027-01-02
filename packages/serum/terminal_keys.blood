@@ -1,0 +1,84 @@
+/// serum — what the chat asks of a terminal's keys and mouse beyond what the screen library asks (pi `tui/src/terminal.ts` and
+/// the mouse modes of `tui/src/tui-alt-screen.ts`). Each mode is taken back on every way out, also after a crash.
+namespace serum
+
+const ESCAPE_MS: u64 = 10
+const SSH_ESCAPE_MS: u64 = 100
+
+/// How long a lone Escape waits for the rest of a key, in nanoseconds. Over SSH the rest can come later.
+fn escape_wait_ns() -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var("PI_TUI_ESC_TIMEOUT") is .Some(text) {
+        let wished = std.num.parse_f64(text.trim()) ?? 0.0
+        // Neither infinity nor "not a number". A minute is the most.
+        if wished > 0.0 && wished < std.f64.INFINITY { return std.num.max((std.num.min(wished, 60_000.0) * 1_000_000.0).to_u64(), 1) }
+    }
+    for name in ["SSH_CONNECTION", "SSH_TTY"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return SSH_ESCAPE_MS * 1_000_000 }
+    }
+    ESCAPE_MS * 1_000_000
+}
+
+/// Whether the chat runs inside tmux, Zellij or screen, where a report for each move of the mouse is too much.
+fn in_multiplexer() -> bool needs { std.sys.Env } {
+    for name in ["TMUX", "ZELLIJ", "STY"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    let term = std.sys.Env.var("TERM") ?? ""
+    term.starts_with("tmux") || term.starts_with("screen")
+}
+
+// The keypad's own codes in the Kitty protocol, from 0 to the comma.
+const KEYPAD: u32 = 57399
+const KEYPAD_TYPES: str = "0123456789./*-+\r=,"
+
+/// The key that `event` stands for: the one at the same place on a US keyboard when a shortcut is pressed on a layout without
+/// Latin letters, and what a key of the keypad types (pi `tui/src/keys.ts`). Any other event stays as it is.
+fn usual_key(event: terminal.Event) -> terminal.Event {
+    let .Key { code, mods, kind, key, us_key } = event else { return event }
+    if code >= KEYPAD && code.to_u64() < KEYPAD.to_u64() + KEYPAD_TYPES.len() {
+        let typed = KEYPAD_TYPES.byte((code - KEYPAD).to_u64()).to_u32()
+        return .Key { code: if typed == '\r' { terminal.KEY_ENTER } else { typed }, mods, kind, key, us_key }
+    }
+    let is_shortcut = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0
+    if is_shortcut && code > 127 && code == key && us_key is .Some(latin) && latin < 128 {
+        return .Key { code: latin, mods, kind, key, us_key }
+    }
+    event
+}
+
+/// A mode to turn on, and how to turn it off again.
+@derive(std.Eq, std.Show)
+struct TerminalMode { on: str, off: str }
+
+const BUTTON_MOTION: TerminalMode = TerminalMode { on: "\x1b[?1003l\x1b[?1002h", off: "\x1b[?1002l" }
+const OTHER_KEYS: TerminalMode = TerminalMode { on: "\x1b[>4;2m", off: "\x1b[>4;0m" }
+
+/// Which keyboard protocol the terminal has: `settled` once that is known, `answered` once it knows the Kitty protocol.
+@derive(Copy)
+struct KeyProtocol { settled: bool = false, answered: bool = false }
+
+/// What to turn on after `event`: a terminal without the Kitty protocol gets xterm's `modifyOtherKeys`, so that Shift+Enter is
+/// still told from Enter. The screen library asks for the flags, turns the protocol on after an answer, and asks again. So only
+/// a second 0 is a no. Every terminal answers the last question, which is the sign that no flags will come.
+fn KeyProtocol.hear(mut protocol: KeyProtocol, event: terminal.Event) -> Option<TerminalMode> {
+    if protocol.settled { return .None }
+    match event {
+        .KittyFlags { flags } => {
+            let again = protocol.answered
+            protocol.answered = true
+            protocol.settled = flags != 0 || again
+            if flags == 0 && again { .Some(OTHER_KEYS) } else { .None }
+        },
+        .DeviceAttrs => {
+            if protocol.answered { return .None }
+            protocol.settled = true
+            .Some(OTHER_KEYS)
+        },
+        _ => .None,
+    }
+}
+
+fn TerminalMode.turn_on(mode: TerminalMode) needs { std.os.Libc } {
+    // Without it, keys and mouse work as the terminal sends them by itself.
+    let _ = std.os.term_exit_step_for(1, 1, std.bytes.of_str(mode.on).view_of(), std.bytes.of_str(mode.off).view_of())
+}

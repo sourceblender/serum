@@ -1895,6 +1895,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`.
   - Different: flags are also repeated when they're typed as `--tools=read`, `-tread` or `-ct read`, which pi doesn't take.
   - Not there yet: telling it again after Ctrl+Z.
+- 2027-01-01 · `packages/serum/terminal_keys.blood`, `terminal_cursor.blood`: **keys and the terminal's own cursor**, from pi's
+  `terminal.ts`, `keys.ts` and `tui-alt-screen.ts` of its `tui`, at `65caf26a5a`. Blood's `tui` already has the Kitty protocol, puts
+  split sequences together and restores the terminal on every way out.
+  - Different: a sequence that arrives in pieces is waited for longer than pi's 50 ms, so less of it is ever typed.
+  - Different: in tmux, Zellij and screen all mouse moves are asked for first, and only those with a button right after.
+  - Not there yet: the terminal's own cursor in lists and questions, which keep the drawn one. In the prompt it's there.
+  - Not there yet: Shift+Enter in Apple's Terminal and on Windows, where pi asks the system whether Shift is held.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.

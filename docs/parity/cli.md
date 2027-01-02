@@ -476,7 +476,7 @@ See [README.md](README.md) for how to read and update a row.
 | C366 | matched | `editorPaddingX` sets editor padding from 0 to 3, default 0. | settings.md:94 | - | Paired PTYs set padding to 1. Bounds in editor_settings_tests.blood and prompt insets in terminal_chat.blood. |
 | C367 | todo | `outputPad` sets transcript padding to 0 or 1, default 1. | settings.md:94 | ca/output-pad, ca/settings-manager | - |
 | C368 | matched | `autocompleteMaxVisible` shows 3 to 20 autocomplete entries, default 5. | settings.md:94 | - | Paired PTYs cycle 5 to 7. Bounds in editor_settings_tests.blood and menu height in terminal_chat.blood. |
-| C369 | todo | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | - |
+| C369 | matched | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | serum/terminal_keys_tests "cursor: …", and run in a real terminal |
 | C370 | matched | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | `false` sends no pictures: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C371 | matched | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | 20 cells, and 60 without the setting: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
@@ -554,14 +554,14 @@ See [README.md](README.md) for how to read and update a row.
 | C434 | todo | PI_SHARE_VIEWER_URL overrides the /share viewer address. | environment-variables.md:75 | - | Default https://pi.dev/session/ |
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |
-| C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
+| C437 | matched | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | serum/terminal_keys_tests "cursor: the setting goes before PI_HARDWARE_CURSOR, and without both there is none", and run in a real terminal |
 | C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
 | C440 | matched | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | serum/program_status_tests "status: a variable forces it or turns it off", and run in a real terminal |
 | C441 | matched | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | serum/program_resume_tests, and run in a real terminal |
 | C442 | matched | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | All four values: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |
-| C444 | todo | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | - |
+| C444 | matched | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
 | C445 | todo | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | - |
 | C446 | todo | HTTP_PROXY and HTTPS_PROXY route outbound requests through a proxy. | environment-variables.md:75 | ca/http-dispatcher | - |
 | C447 | todo | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | Undocumented |
