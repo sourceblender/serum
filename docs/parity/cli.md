@@ -552,7 +552,7 @@ See [README.md](README.md) for how to read and update a row.
 | C432 | matched | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS`, W448 |
 | C433 | matched | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | `SERUM_CACHE_RETENTION`, M516 |
 | C434 | todo | PI_SHARE_VIEWER_URL overrides the /share viewer address. | environment-variables.md:75 | - | Default https://pi.dev/session/ |
-| C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
+| C435 | different | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | `/bug` saves a zip file and sends it nowhere (C136, T21), so there's no address to change. See CLONE-MAP |
 | C436 | matched | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | serum/regular_mode_tests "the setting for lines that go away goes before PI_CLEAR_ON_SHRINK" |
 | C437 | matched | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | serum/terminal_keys_tests "cursor: the setting goes before PI_HARDWARE_CURSOR, and without both there is none", and run in a real terminal |
 | C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |

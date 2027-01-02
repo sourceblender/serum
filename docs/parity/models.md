@@ -157,7 +157,7 @@ See [README.md](README.md) for how to read and update a row.
 | M132 | matched | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | ai/providers_tests "lists, prices, levels and host settings" |
 | M133 | matched | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | `client_identity_tests.blood`: the headers that pi 1.12.0 sent with 72 `models.json` files, with Serum's name. Bedrock gets the same user agent as the others |
 | M134 | matched | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | `proxy_tests.blood`: 69 addresses and environments that pi 1.12.0 was run with, and a tunnel through a proxy |
-| M135 | todo | Radius: an easter-egg animation morphs the pi logo into the Radius logo and offers sign-up only when asked | - | ca/easter-egg-radius | cosmetic |
+| M135 | different | Radius: an easter-egg animation morphs the pi logo into the Radius logo and offers sign-up only when asked | - | ca/easter-egg-radius | Nobody sees it in Pi 1.12.0: `RADIUS_INTRO_ENABLED` is `false`, so it plays neither at the start nor for `/radius`. Typed into both programs, `/radius` goes to the model as a message. Serum doesn't have the animation. See CLONE-MAP |
 
 ## Model selection
 
