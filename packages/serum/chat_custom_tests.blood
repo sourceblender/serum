@@ -1,0 +1,110 @@
+/// Messages and entries of extensions in the chat.
+namespace serum
+
+fn of_extension(kind: str, text: str, is_shown: bool = true) -> serum.ai.Message {
+    let saved = std.json.Value.parse("{\"role\":\"custom\",\"customType\":\"$kind\",\"content\":\"$text\",\"display\":$is_shown,\"timestamp\":1}") catch { std.json.Bad { .. } => std.json.Value.Null }
+    model_message(saved) ?? notice_message("no message")
+}
+
+fn entry_of_extension(kind: str) -> std.json.Value {
+    std.json.Value.parse("{\"type\":\"custom\",\"id\":\"e1\",\"customType\":\"$kind\",\"data\":{\"n\":1}}") catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// Draws the chat, and gives what extensions are asked to draw.
+fn asked_rows(mut screen: ChatScreen, mut app: tui.TestApp<ChatEvent>) -> (u64, Vec<str>, Vec<str>) {
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    let .Some(job) = screen.render_job else { return (0, [], []) }
+    let kinds: Vec<str> = []
+    for row in job.rows {
+        kinds.push(match row {
+            .Tool(tool) => "tool ${tool.name}",
+            .Message(row) => "message ${saved_text(row.what, "customType")}",
+            .Entry(row) => "entry ${saved_text(row.what, "customType")}",
+        })
+    }
+    (job.version, job.ids.clone(), kinds)
+}
+
+test "chat: an extension draws its messages and entries, and Serum the messages it leaves" {
+    let screen = ChatScreen {}
+    let app = tui.TestApp.new<ChatEvent>(60, 30)
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    reset_transcript(mut screen, [
+        of_extension("card", "first **card**"), entry_message(entry_of_extension("note")), of_extension("card", "secret", false),
+        of_extension("plain", "second **text**"), entry_message(entry_of_extension("unknown")),
+    ])
+    let (version, ids, kinds) = asked_rows(mut screen, mut app)
+    std.test.assert_eq_str("asked", std.text.join(kinds, ", "), "message card, entry note, message plain, entry unknown")
+    // Until an answer is there, messages look as if nobody drew them, and entries aren't there.
+    assert app.contains("[card]") && app.contains("first card") && app.contains("[plain]") && app.contains("second text")
+    assert !app.contains("secret") && !app.contains("**")
+    let _ = show_tree_event(mut screen, .Rendered { version, ids, rows: [.Lines(["drawn \u{1b}[36mcard\u{1b}[0m"]), .Lines(["drawn note"]), .Nothing, .Nothing] }, active)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("drawn card") && app.contains("drawn note") && app.contains("[plain]") && app.contains("second text")
+    assert !app.contains("[card]") && !app.contains("first card") && !app.contains("unknown")
+}
+
+test "chat: what an extension adds is asked for right away, and nothing drawn for another conversation stays" {
+    let screen = ChatScreen {}
+    let app = tui.TestApp.new<ChatEvent>(60, 30)
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    let (_, _, none) = asked_rows(mut screen, mut app)
+    assert none.is_empty()
+    let _ = show_tree_event(mut screen, .Talk { event: .EntryAdded { entry: entry_of_extension("note") }, at_ns: 1 }, active)
+    let (_, _, one) = asked_rows(mut screen, mut app)
+    let _ = show_tree_event(mut screen, .Talk { event: .Agent { event: .MessageEnd { message: of_extension("card", "hi") } }, at_ns: 2 }, active)
+    let (_, _, two) = asked_rows(mut screen, mut app)
+    let written = std.json.Value.parse(r#"{"type":"custom_message","id":"e2","customType":"late","content":[{"type":"text","text":"written"}],"display":true}"#)?
+    let _ = show_tree_event(mut screen, .Talk { event: .EntryAdded { entry: written }, at_ns: 3 }, active)
+    let (version, ids, three) = asked_rows(mut screen, mut app)
+    std.test.assert_eq_str("one", std.text.join(one, ", "), "entry note")
+    std.test.assert_eq_str("two", std.text.join(two, ", "), "entry note, message card")
+    std.test.assert_eq_str("three", std.text.join(three, ", "), "entry note, message card, message late")
+    assert app.contains("[late]") && app.contains("written")
+    reset_transcript(mut screen, [of_extension("plain", "another conversation")])
+    let _ = show_tree_event(mut screen, .Rendered { version, ids: ids.clone(), rows: [.Lines(["old note"]), .Lines(["old card"]), .Nothing] }, active)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("another conversation") && !app.contains("old note")
+    // Its rows are others for an extension, also when they say the same and stand in the same place.
+    let (_, now, _) = asked_rows(mut screen, mut app)
+    assert now.len() == 1 && now[0] != ids[0]
+}
+
+test "chat: a saved conversation brings the entries of extensions to the screen, and not to the model" {
+    provide { std.sys.Host } {
+        let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+        let _ = session.add_written(entry_of_extension("note"))?
+        let kinds: Vec<str> = []
+        for part in session.context().entries { kinds.push(part.entry.kind.clone()) }
+        std.test.assert_eq_str("kinds", std.text.join(kinds, ", "), "custom")
+        assert session.context().messages.is_empty()
+    }
+}
+
+test "chat: a tool that an extension draws has the box of a tool, and its own colors stay" {
+    let screen = ChatScreen {}
+    let app = tui.TestApp.new<ChatEvent>(40, 20)
+    let call = serum.ai.AssistantContent.ToolCall { id: "t1", name: "own", arguments: std.json.Value.parse("{}")?, arguments_error: .None }
+    reset_transcript(mut screen, [.Assistant(serum.ai.AssistantMessage { content: [call] }), .ToolResult(serum.ai.ToolResultMessage {
+        tool_call_id: "t1", tool_name: "own", content: [.Text { text: "plain words" }], duration_ms: .Some(1200),
+    })])
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    let .Some(job) = screen.render_job else { fail std.NotFound {} }
+    // How long it took is saved, so an extension hears it in a conversation that is opened again.
+    assert job.rows[0] is .Tool(row) && row.duration_ms == .Some(1200)
+    let tool = TranscriptTool { id: "t1", name: "own", running: false }
+    let drawn = parse_render_line(" \u{1b}[41mred\u{1b}[49m back")
+    let painted: Vec<(u64, RenderLine)> = [(0, parse_render_line("before")), (1, drawn.clone())]
+    screen.look = ChatTheme { choice: .One("dark") }
+    screen.look.settle()
+    let box = screen.look.cell_color(.ToolSuccessBg)
+    screen.look.box_tool(["before", drawn.text.clone(), "plain words"], mut painted, 1, 1, tool, 14)
+    let seen = painted.map { one => "${one.0}:${std.text.join(one.1.spans.map { span => "${span.text}${if span.style.background == box { "+" } else { "-" }}" }, "|")}" }
+    std.test.assert_eq_str("box", std.text.join(seen, "\n"), "0:before-\n1: +|red-| back+|     +\n2:plain words+|   +")
+}
