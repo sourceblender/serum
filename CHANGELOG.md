@@ -10,14 +10,29 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Changed
+
+- CI checks the merged changelog against the base branch so new entries stay out of released versions.
+
 ### Added
 
 - Claude works without a key on a server that has an identity, by workload identity federation.
+- `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
+  extensions suggest arguments for their commands with `getArgumentCompletions`.
+- An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
+  `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
+  send during a summary goes out after it. It used to stay in the queue until you sent something else.
+- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
+  at once. `get_state` says `isCompacting` then.
 
 ### Fixed
 
+- `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
+  as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 
 ## [0.2.0] - 2027-01-02

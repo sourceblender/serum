@@ -19,6 +19,12 @@ A version with a suffix, such as `0.3.0-beta.1`, is marked as a pre-release. Nob
 To take a bad release back, publish a fixed one with a higher version. Deleting it, or marking it as a pre-release, stops new
 installs, but an installed serum only ever moves up.
 
+## After a release
+
+Put new entries under `## [Unreleased]`. An older branch can merge cleanly and still put a bullet in a dated
+section. CI compares the merged changelog with the base branch from its first dated heading to the end.
+A release PR can add a dated section for the new app version above that heading.
+
 ## the pieces
 
 - [`install.sh`](../install.sh) downloads a release, compares its checksum, runs it once, and only then switches to it. The
