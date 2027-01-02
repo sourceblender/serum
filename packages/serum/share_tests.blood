@@ -7,9 +7,21 @@ const FAKE_GH: str = r#"#!/bin/sh
 echo "$@" | sed 's|/.*/serum-share-[0-9a-f]*/|TMP/|' >> HOME/asked
 case "$1" in
 auth) exit LOGGED_IN ;;
-gist) for last; do :; done; cp "$last" HOME/page.html; ls -l "$last" | cut -c1-10 >> HOME/asked; GIST ;;
+gist) for last; do :; done; cp "$last" HOME/page.html; for one in "$last" "$(dirname "$last")"; do ls -ld "$one" | cut -c1-10 >> HOME/asked; done; GIST ;;
 esac
 "#
+
+/// With `taken`, somebody has a folder of that name a moment before.
+layer std.sys.Fs.Crowded(taken: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        if taken {
+            std.sys.Fs.create_dir_mode(path, mode)?
+            std.sys.write_text(std.path.join(path, "theirs"), "")?
+        }
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    ..
+}
 
 /// What comes of `/share` in a chat with one message.
 struct ShareSaid {
@@ -20,7 +32,7 @@ struct ShareSaid {
     requests: Vec<serum.ai.FetchRequest> = [],
 }
 
-fn shared_talk(home: str, settings: str, gh: Option<(str, str)>, env: Vec<(str, str)>, answers: Vec<serum.ai.Fetched>, has_messages: bool = true, stopped: bool = false) -> ShareSaid needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, serum.extensions.JsSys, std.test.Asserts } fails { std.Malformed, std.json.Bad, std.sys.IoError, std.sys.Nonzero, serum.sessions.SessionError, NoTalk } {
+fn shared_talk(home: str, settings: str, gh: Option<(str, str)>, env: Vec<(str, str)>, answers: Vec<serum.ai.Fetched>, has_messages: bool = true, stopped: bool = false, taken: bool = false) -> ShareSaid needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, serum.extensions.JsSys, std.test.Asserts } fails { std.Malformed, std.json.Bad, std.sys.IoError, std.sys.Nonzero, serum.sessions.SessionError, NoTalk } {
     let (agent, bin) = (std.path.join(home, ".serum/agent"), std.path.join(home, "bin"))
     let temp = std.path.join(home, "temp")
     for folder in [agent.clone(), bin.clone(), temp.clone(), std.path.join(home, "work")] { std.sys.Fs.make_dir_all(folder)? }
@@ -42,16 +54,18 @@ fn shared_talk(home: str, settings: str, gh: Option<(str, str)>, env: Vec<(str, 
         let talk = open_talk(RunOptions { no_mcp: true, session: SessionAsk { unsaved: true }, mode: "tui" }, .Some(session))?
         let interrupt = Interrupt.watch()?
         if stopped { interrupt.stop() }
-        let (good, text) = talk.share("", mut interrupt)
+        let (good, text) = provide { std.sys.Fs.Crowded(taken) } { talk.share("", mut interrupt) }
         let _ = interrupt.close()?
         // The page isn't left behind, whatever happened.
-        std.test.assert_msg(std.sys.Fs.list(temp)?.is_empty(), "left behind after: $text")
+        let left = std.sys.Fs.list(temp)?
+        std.test.assert_msg(left.len() == (if taken { 1 } else { 0 }), "left behind after: $text")
+        for folder in left { assert std.sys.Fs.exists(std.path.join(temp, "${folder.name}/theirs"))? }
         ShareSaid { good, text, gh: (std.sys.Fs.read_text(std.path.join(home, "asked")) ?? "").trim().replace("\n", "|"), requests: asked.with_mutex { all => all.filter { one => one.url.contains("artifacts") } } }
     }
 }
 
 const GOOD_GIST: str = "echo '- Creating gist...' >&2; echo https://gist.github.com/ann/abc123"
-const SECRET_GIST: str = "auth status|gist create --public=false TMP/session.html|-rw-------"
+const SECRET_GIST: str = "auth status|gist create --public=false TMP/session.html|-rw-------|drwx------"
 const ARTIFACT: str = r#"{"artifact":{"canonical_url":"https://radius.pi.dev/a/1"}}"#
 
 test "share: a secret gist, with the page that the viewer looks for" {
@@ -90,6 +104,8 @@ test "share: what can go wrong with a gist is said" {
             let said = shared_talk(home.path(), "{}", gh, [], [])?
             std.test.assert_eq_str(want, "${said.good} ${said.text} ${said.gh}", "false $want $asked")
         }
+        let taken = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), [], [], true, false, true)?
+        std.test.assert_msg(!taken.good && taken.text.starts_with("Failed to export session: ") && taken.gh == "auth status", "${taken.text} ${taken.gh}")
         let empty = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), [], [], false)?
         std.test.assert_eq_str("empty", "${empty.text}${empty.gh}", "Nothing to share yet - start a conversation first")
         let stopped = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), [], [], true, true)?
