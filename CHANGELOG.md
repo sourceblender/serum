@@ -17,9 +17,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
+- Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
@@ -51,6 +53,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
