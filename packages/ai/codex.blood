@@ -1,0 +1,75 @@
+/// serum.ai — OpenAI's Responses API as a ChatGPT plan serves it to Codex (pi `api/openai-codex-responses.ts`).
+///
+/// The address, the account in the token and what a used-up plan says are borrowed from pi-blood's
+/// [codex.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex.blood) (MIT, see `LICENSE-Pi`), and checked
+/// against pi. The conversation and the events are those of [`build_responses_body`] and its neighbors.
+namespace serum.ai
+
+const CODEX_API: str = "openai-codex-responses"
+
+const CODEX_HOME: str = "https://chatgpt.com/backend-api"
+
+/// Where the account is in a token.
+const ACCOUNT_CLAIM: str = "https://api.openai.com/auth"
+
+/// Where `model` is asked. An address may already have the end of the path, or all of it.
+fn codex_url(model: Model) -> str {
+    let base = without_end_slashes(if model.base_url.trim().is_empty() { CODEX_HOME } else { model.base_url })
+    if base.ends_with("/codex/responses") { base } else if base.ends_with("/codex") { "$base/responses" } else { "$base/codex/responses" }
+}
+
+/// The ChatGPT account that `token` is for. The signature is the server's to check.
+fn codex_account(token: str) -> Option<str> {
+    let parts = token.split(".")
+    if parts.len() != 3 { return .None }
+    let claims = parts[1].replace("+", "-").replace("/", "_").replace("=", "")
+    let bytes = std.enc.base64_decode_vec(claims, std.enc.Base64.UrlNoPad) ?? return .None
+    let read = std.json.Value.parse(std.text.from_utf8_lossy(bytes)) ?? return .None
+    let account = litellm_string_field(inside(read, ACCOUNT_CLAIM), "chatgpt_account_id")
+    if account.is_empty() { .None } else { .Some(account) }
+}
+
+/// Every header of a request for server-sent events. The user's own replace the first ones, and not the rest.
+fn codex_headers(model: Model, options: RequestOptions, account: str) -> Vec<(str, str)> {
+    let given = [("originator", "serum")].to_vec()
+    for header in model.headers { given.push((std.text.lower(header.0), header.1.clone())) }
+    given.append_move([
+        ("authorization", "Bearer ${options.api_key}"),
+        ("chatgpt-account-id", account.clone()),
+        ("openai-beta", "responses=experimental"),
+        ("accept", "text/event-stream"),
+    ])
+    if options.session() is .Some(session) {
+        let key = first_chars(session, 64)
+        given.append_move([("session-id", key.clone()), ("x-client-request-id", key)])
+    }
+    let out: Vec<(str, str)> = []
+    for header in given {
+        out = out.filter { other => other.0 != header.0 }
+        out.push(header.clone())
+    }
+    out
+}
+
+/// What a refusal with `status` and `body` comes to: that the plan is used up, or what the server says.
+fn codex_refusal(status: u16, body: str, now_ms: i64) -> str {
+    let error = inside(std.json.Value.parse(body) ?? std.json.Value.Null, "error")
+    let whole = if body.is_empty() { "HTTP $status from the provider" } else { body.clone() }
+    if !error.is_object() { return whole }
+    let (code, kind) = (litellm_string_field(error, "code"), litellm_string_field(error, "type"))
+    let word = std.text.lower(if code.is_empty() { kind } else { code })
+    if status == 429 || ["usage_limit_reached", "usage_not_included", "rate_limit_exceeded"].to_vec().any({ one => word.contains(one) }) {
+        let plan = std.text.lower(litellm_string_field(error, "plan_type"))
+        let named = if plan.is_empty() { "" } else { " ($plan plan)" }
+        let resets = inside(error, "resets_at").as_f64() ?? 0.0
+        let later = if resets == 0.0 {
+            ""
+        } else {
+            let minutes = std.num.clamp<f64>((resets * 1000.0 - now_ms.to_f64()) / 60_000.0 + 0.5, 0.0, 9_007_199_254_740_991.0)
+            " Try again in ~${minutes.to_u64()} min."
+        }
+        return "You have hit your ChatGPT usage limit$named.$later"
+    }
+    let said = litellm_string_field(error, "message")
+    if said.is_empty() { whole } else { said }
+}
