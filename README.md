@@ -51,7 +51,7 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 - **one prompt, one answer.** `serum -p "prompt"`, through any LiteLLM or OpenAI-compatible gateway. the chat and
   `--mode json` stream it as it comes.
-- **or skip the gateway.** 39 providers, Claude, GPT and Gemini among them, each with its own key. nobody has
+- **or skip the gateway.** 40 providers, Claude, GPT and Gemini among them, each with its own key. nobody has
   tried those with a real account yet. you could be first.
 - **second chances.** a dropped connection or a busy provider gets asked again, up to three times. an
   empty wallet doesn't.
