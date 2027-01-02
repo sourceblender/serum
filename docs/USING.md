@@ -337,8 +337,9 @@ address: `http://name:password@proxy.corp.example:3128`. to have it without the 
 `NO_PROXY` lists what serum reaches directly: a name with everything under it, `*.name` for only what's under it, `name:port`, or
 `*` for everything. if your models run on this machine, put `localhost` and `127.0.0.1` there.
 
-a proxy looks names up itself, so serum can't see whether one leads into a private network. for servers that you didn't allow on
-one, it takes only `https://` through a proxy, and no names like `localhost` or `box`.
+without a proxy, serum keeps requests away from private networks unless you allow them there. behind one it can't: the proxy picks
+the address and doesn't say which. `https://` only proves the server's name. so without that permission serum still refuses plain
+`http://` names and names like `localhost` or `box`, but the proxy decides where the others lead.
 
 models, sign-ins, model lists, updates and MCP servers all go that way, and the programs serum starts get the variables as well.
 SOCKS proxies and proxies with an `https://` address don't work, and serum tells you.

@@ -569,11 +569,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
     `https://` address.
   - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
-  - Different: a request that may not reach private addresses. pi has no such rule. The proxy looks names up, so Serum can't see
-    which address one leads to. Such a request only goes over `https://`, where the certificate has to prove the name before
-    anything is sent, and never to a name such as `localhost`, `box` or `x.internal`. A private server with a certificate that this
-    machine trusts for its name can still be reached. None of these addresses come from a server: they're providers' own or the
-    user's.
+  - **An exception to our own rule on private addresses.** Without a proxy, a request that isn't allowed on private networks is
+    held to the address it goes to. Behind a proxy that rule isn't met: the proxy chooses the address and doesn't tell us. `https://`
+    proves the server's name and nothing about where it is, so a private server with a certificate that this machine trusts for the
+    name can be reached. Only what can be told beforehand is refused, before the proxy is called: plain `http://` by name, names
+    such as `localhost`, `box` or `x.internal`, and private addresses written as numbers. The provider's or the user's own settings
+    choose these servers, never an answer from one. Looking names up here and asking the proxy for the address instead would break
+    proxies that go by names, and networks that don't look up outside names. pi has no such rule at all.
   - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
