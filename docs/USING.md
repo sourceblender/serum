@@ -756,6 +756,11 @@ pi.registerCommand("review", {
 `ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
 saves that, and `ctx.ui.getAllThemes()` lists them.
 
+an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
+theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
+`ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
+`{ consume: true }` keeps it, and `{ data: "x" }` changes it.
+
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
 

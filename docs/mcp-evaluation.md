@@ -63,7 +63,7 @@ Pi's client itself has **no auto-reconnect** (the runtime owns that) — same sp
 | Output limit / save-overflow for tool results | not shipped | ~77 |
 | MCP content → serum agent content conversion | wire types exist; bridge is serum's | ~200 |
 | Input-schema normalization for tool declarations | `mcp` has schema machinery; adapter glue | ~40 |
-| `roots/list` (handshake-era) | dropped deliberately (deprecated) | ~30, optional |
+| `roots/list` | Blood's client leaves it out; done in `packages/mcp/connection.blood` | ~60 |
 | Agent bridge (registration, lazy reconnect, exposure, `/mcp` UI, sign-in flow) | none — **belongs to the coding-agent slice**, not the mcp pkg | ~5.0k, deferred |
 | Prompts, tasks/skills/events extensions | Blood ships them, pi doesn't | negative gap |
 
