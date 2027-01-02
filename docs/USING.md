@@ -284,6 +284,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `notices.cacheMisses` | tells you under a reply when much of the conversation was paid for again instead of read from the provider's cache, with what likely caused it: another model, or a long break | `false` |
+| `cacheWarming` | asks the provider for one more word before it forgets your conversation, when that costs less than sending it all again. `streaming` does it while a tool takes long, `idle` also for up to half an hour after the answer, and `off` never. a project can't change it | `idle` |
+| `notices.cacheWarming` | says what that cost | `false` |
 | `notices.compactionCosts` | tells you under a summary of the conversation or of a branch what it cost | `false` |
 | `notices.reasoningDrops` | tells you when Anthropic or OpenAI left earlier reasoning out of a request, and why | `false` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |

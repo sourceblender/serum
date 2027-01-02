@@ -1,0 +1,429 @@
+/// serum — keeps what the provider remembers of the conversation from being forgotten, when that costs less than having it read
+/// all of it again (pi `core/cache-warmer.ts`). The sums are in `ai/cache_warming.blood`.
+///
+/// [[Warmth]] only decides: it never waits, sends or looks at a clock. [[keep_cache_warm]] does that, on a thread of its own, and the
+/// one who works on the conversation tells it how things stand.
+namespace serum
+
+const WARM_USAGE: str = "cache_warm"
+const WARM_EVENT: str = "cache_warming_decision"
+
+/// How often to look whether it is time.
+const WARM_LOOK_NS: u64 = 100_000_000
+
+@derive(std.Eq, std.Copy)
+pub enum WarmMode {
+    Off,
+    /// Only while a run goes on.
+    Streaming,
+    /// And for a while after it.
+    Idle,
+}
+
+pub fn WarmMode.name(mode: WarmMode) -> str {
+    match mode { .Off => "off", .Streaming => "streaming", .Idle => "idle" }
+}
+
+/// A request just as it was sent.
+struct WarmRequest {
+    model: serum.ai.Model,
+    context: serum.ai.TranscriptContext,
+    // What of its options says something. They can't be kept whole, because a signal only holds while its request goes.
+    session_id: Option<str> = .None,
+    one_off: bool = false,
+    long_cache: bool = false,
+    reasoning_effort: Option<str> = .None,
+    config: LiteLLMConfig,
+    /// As for [[Wire.Told]].
+    no_images: bool = false,
+}
+
+fn WarmRequest.options(sent: WarmRequest) -> serum.ai.RequestOptions {
+    serum.ai.RequestOptions { session_id: sent.session_id.clone(), one_off: sent.one_off, long_cache: sent.long_cache, reasoning_effort: sent.reasoning_effort.clone() }
+}
+
+/// How the conversation stands.
+struct WarmFacts {
+    provider: str = "",
+    model: str = "",
+    /// How long the prompt of the last reply was.
+    tokens: u64 = 0,
+    /// The entries that the next request starts with.
+    entries: Vec<str> = [],
+    /// How many of them were there when the last reply was asked for.
+    asked: u64 = 0,
+    /// Something before that reply isn't said as it was any more.
+    is_rewritten: bool = false,
+}
+
+struct WarmRun {
+    id: u64,
+    sent: WarmRequest,
+    life_ms: i64,
+    delay_ms: i64,
+    began: i64,
+    next_at: i64 = 0,
+    /// A computer that slept is late. After this the provider has likely forgotten, and the whole prompt would be paid for.
+    latest: i64 = 0,
+    is_idle: bool = false,
+    /// It's being sent, or extensions are asked about it.
+    is_going: bool = false,
+    /// An extension wanted it other than Serum.
+    is_forced: bool = false,
+    /// What the conversation started with when the run was over.
+    entries: Option<Vec<str>> = .None,
+}
+
+/// Why nothing is kept warm.
+struct WarmStop {
+    why: str,
+    weighed: Option<serum.ai.Warming> = .None,
+    is_forced: bool = false,
+}
+
+/// A request that went through, for the session.
+struct Warmed {
+    model: serum.sessions.ModelName,
+    usage: serum.ai.Usage,
+    note: Option<str>,
+}
+
+/// One that is due.
+struct WarmDue {
+    id: u64,
+    weighed: serum.ai.Warming,
+}
+
+struct Warmth {
+    /// Until someone says what the user wants.
+    mode: WarmMode = .Off,
+    standing: WarmFacts = WarmFacts {},
+    run: Option<WarmRun> = .None,
+    stopped: WarmStop = WarmStop { why: "waiting for first request" },
+    count: u64 = 0,
+    /// Not yet in the session.
+    spent: Vec<Warmed> = [],
+    /// Extensions were asked, so they may have something to save.
+    asked: bool = false,
+    /// What went wrong in them, and nobody was told yet.
+    wrong: Vec<serum.extensions.Failure> = [],
+}
+
+fn Warmth.stop(mut w: Warmth, why: str, weighed: Option<serum.ai.Warming> = .None, is_forced: bool = false) {
+    w.run = .None
+    w.stopped = WarmStop { why: why.clone(), weighed, is_forced }
+}
+
+/// A new request: the one before it isn't worth keeping any more.
+fn Warmth.start(mut w: Warmth, move sent: WarmRequest, now: i64) {
+    w.run = .None
+    if w.mode == WarmMode.Off { w.stop("cache warming disabled"); return }
+    let options = sent.options()
+    if !serum.ai.can_be_warmed(sent.model, options) { w.stop("request cannot be replayed safely"); return }
+    if sent.one_off { w.stop("request disabled prompt caching"); return }
+    let .Some(life_ms) = serum.ai.prompt_life_ms(sent.model, options) else { w.stop("cache lifetime unavailable"); return }
+    let .Some(delay_ms) = serum.ai.warming_delay_ms(life_ms) else { w.stop("cache lifetime unavailable"); return }
+    w.count += 1
+    let id = w.count
+    w.plan(WarmRun { id, sent, life_ms, delay_ms, began: now }, now)
+}
+
+/// Waits for the next time, unless that's too long after the real request.
+fn Warmth.plan(mut w: Warmth, move run: WarmRun, now: i64) {
+    let next_at = now + run.delay_ms
+    let (most, why) = if run.is_idle { (serum.ai.WARM_IDLE_AGE_MS, "30-minute idle safety limit reached") } else { (serum.ai.WARM_AGE_MS, "one-hour safety limit reached") }
+    if next_at > run.began + most { w.stop(why); return }
+    w.run = .Some(WarmRun { next_at, latest: next_at + (run.life_ms - run.delay_ms) / 2, is_going: false, is_forced: false, ..run })
+}
+
+/// The run is over.
+fn Warmth.settle(mut w: Warmth, now: i64) {
+    let .Some(run) = w.run.clone() else { return }
+    // A command that asked no model.
+    if run.is_idle { return }
+    if w.mode == WarmMode.Streaming { w.stop("agent run settled"); return }
+    let limit = run.began + serum.ai.WARM_IDLE_AGE_MS
+    if run.next_at > limit || now >= limit { w.stop("30-minute idle safety limit reached"); return }
+    w.run = .Some(WarmRun { is_idle: true, entries: .Some(w.standing.entries[..w.standing.asked].to_vec()), ..run })
+}
+
+/// What the user wants now, and how the conversation stands.
+fn Warmth.learn(mut w: Warmth, mode: WarmMode, standing: WarmFacts) {
+    w.mode = mode
+    w.standing = standing.clone()
+    if w.run is .Some(run) && w.mode_ends(run) is .Some(why) { w.stop(why) }
+}
+
+/// The run whose request is being sent, or that extensions are asked about.
+fn Warmth.going(w: Warmth) -> Option<u64> {
+    let .Some(run) = w.run else { return .None }
+    if run.is_going { .Some(run.id) } else { .None }
+}
+
+fn Warmth.mode_ends(w: Warmth, run: WarmRun) -> Option<str> {
+    match w.mode {
+        .Off => .Some("cache warming disabled"),
+        .Streaming => if run.is_idle { Option.Some("agent run settled") } else { .None },
+        .Idle => .None,
+    }
+}
+
+/// Whether the next request would start with what was sent, and go to the same model. One that a virtual model picked may not be
+/// picked again.
+fn Warmth.is_current(w: Warmth, run: WarmRun) -> bool {
+    let now = w.standing
+    if now.provider != run.sent.model.provider || now.model != run.sent.model.id { return false }
+    let .Some(entries) = run.entries else { return true }
+    !now.is_rewritten && now.entries.len() >= entries.len() && now.entries[..entries.len()].to_vec() == entries
+}
+
+fn Warmth.weigh(w: Warmth, run: WarmRun) -> serum.ai.Warming { serum.ai.weigh_warming(run.sent.model, w.standing.tokens, run.is_idle) }
+
+/// The run `id`, when it's still worth something at `now`. Otherwise it's over.
+fn Warmth.valid(mut w: Warmth, id: u64) -> Option<WarmRun> {
+    let .Some(run) = w.run.clone() else { return .None }
+    if run.id != id { return .None }
+    let why = w.mode_ends(run) ?? (if w.is_current(run) { return .Some(run) } else { "conversation context changed" })
+    w.stop(why)
+    .None
+}
+
+fn Warmth.in_time(mut w: Warmth, run: WarmRun, now: i64) -> bool {
+    if now <= run.latest { return true }
+    w.stop("cache refresh deadline missed")
+    false
+}
+
+/// The request that is due at `now`. Extensions may have a say in it before [[Warmth.send]].
+fn Warmth.due(mut w: Warmth, now: i64) -> Option<WarmDue> {
+    let .Some(run) = w.run.clone() else { return .None }
+    if run.is_going || now < run.next_at { return .None }
+    let .Some(run) = w.valid(run.id) else { return .None }
+    if !w.in_time(run, now) { return .None }
+    w.run = .Some(WarmRun { is_going: true, ..run.clone() })
+    w.asked = true
+    .Some(WarmDue { id: run.id, weighed: w.weigh(run) })
+}
+
+/// What to send, if anything. `wanted` is what an extension said.
+fn Warmth.send(mut w: Warmth, due: WarmDue, wanted: Option<bool>, now: i64) -> Option<WarmRequest> {
+    let .Some(run) = w.valid(due.id) else { return .None }
+    if !w.in_time(run, now) { return .None }
+    let goes = wanted ?? due.weighed.pays
+    let is_forced = goes != due.weighed.pays
+    if !goes {
+        let why = if is_forced { "stopped by extension" } else if due.weighed.has_prices { "expected savings below threshold" } else { "cache economics unavailable" }
+        w.stop(why, .Some(due.weighed), is_forced)
+        return .None
+    }
+    w.run = .Some(WarmRun { is_forced, ..run.clone() })
+    .Some(run.sent.clone())
+}
+
+/// The reply to it. Nobody hears of one that failed.
+fn Warmth.sent(mut w: Warmth, id: u64, reply: serum.ai.AssistantMessage, now: i64) {
+    let .Some(run) = w.valid(id) else { return }
+    if !has_broken_off(reply) {
+        w.spent.push(Warmed {
+            model: serum.sessions.ModelName { provider: reply.provider.clone(), id: (reply.response_model ?? reply.model).clone() }
+            usage: reply.usage.clone()
+            note: if run.is_forced { .Some("extension override") } else { .None }
+        })
+    }
+    w.plan(run, now)
+}
+
+/// Sends what is due, until `over`. `tell` says that there may be something for the session.
+fn keep_cache_warm(extensions: serum.extensions.Extensions, over: std.tasks.CancelToken, tell: || -> ()) needs { serum.extensions.Engine, Models, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    while !over.wait_timeout(WARM_LOOK_NS) {
+        if warm_when_due(extensions, over) { tell() }
+    }
+}
+
+/// Says whether it was time.
+fn warm_when_due(extensions: serum.extensions.Extensions, over: std.tasks.CancelToken) -> bool needs { serum.extensions.Engine, Models, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let found: Option<WarmDue> = .None
+    let now = serum.agent.now_ms()
+    Models.warmth { mut w => found = w.due(now) }
+    let .Some(due) = found else { return false }
+    let wanted = warming_wanted(extensions, due.weighed, over)
+    let sends: Option<WarmRequest> = .None
+    // They may have taken their time.
+    let later = serum.agent.now_ms()
+    Models.warmth { mut w => sends = w.send(due, wanted, later) }
+    let .Some(sent) = sends else { return true }
+    let reply = Models.warm(due.id, sent)
+    let end = serum.agent.now_ms()
+    Models.warmth { mut w => w.sent(due.id, reply, end) }
+    true
+}
+
+/// What the last extension with an opinion says, if one has any.
+fn warming_wanted(extensions: serum.extensions.Extensions, one: serum.ai.Warming, over: std.tasks.CancelToken) -> Option<bool> needs { serum.extensions.Engine, Models, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if !extensions.hears(WARM_EVENT) { return .None }
+    let event = Obj {}
+    event.set("type", json_string(WARM_EVENT))
+    event.set("warmCost", json_float(one.warm_cost))
+    event.set("missCost", json_float(one.miss_cost))
+    event.set("continuationProbability", json_float(one.chance))
+    event.set("action", json_string(if one.pays { "warm" } else { "stop" }))
+    let heard = extensions.emit(WARM_EVENT, event.text(), .Some(over))
+    let wrong = troubles(heard, WARM_EVENT)
+    Models.warmth { mut w => w.wrong.append_cloned(wrong) }
+    let .Some(action) = saved_word(heard.value, "action") else { return .None }
+    .Some(action != "stop")
+}
+
+/// How the conversation stands for the next request.
+fn warm_facts_of(session: serum.sessions.Session, model: serum.ai.Model) -> WarmFacts {
+    let out = WarmFacts { provider: model.provider.clone(), model: model.id.clone() }
+    let branch = session.branch_of(session.leaf)
+    let edits: Map<str, str> = Map.new()
+    for entry in branch {
+        match entry.kind {
+            "compaction" => out.is_rewritten = true,
+            "context_edit" => {
+                out.is_rewritten = true
+                edits.insert(saved_text(entry.value, "targetId"), entry.id.clone())
+            },
+            _ => {
+                let .Some(message) = entry.value.get_view("message") else { continue }
+                if saved_text(message, "role") != "assistant" { continue }
+                out.is_rewritten = false
+                let usage = saved_assistant(message, 0).usage
+                out.tokens = usage.input + usage.cache_read + usage.cache_write
+            },
+        }
+    }
+    for part in session.context().entries {
+        if part.messages.is_empty() { continue }
+        if part.messages.any({ message => saved_text(message, "role") == "assistant" }) { out.asked = out.entries.len() }
+        // One that was edited is another.
+        out.entries.push("${part.entry.id} ${edits.lookup(part.entry.id) ?? ""}")
+    }
+    out
+}
+
+/// Whether a run of prompts can come to have a cache to keep warm. Only extensions can change the model or the settings in it.
+fn Talk.may_warm(t: Talk) -> bool {
+    let life = t.model.prompt_cache
+    t.extensions.are_there() || (t.shortening.settings.cache_warming != WarmMode.Off && (life.short.is_some() || life.long.is_some()))
+}
+
+/// Tells how things stand, when something changed.
+fn Talk.learn_warmth(mut t: Talk) needs { Models } {
+    let mode = t.shortening.settings.cache_warming
+    let session = t.record.session
+    let now = "${mode.name()} ${t.model.provider}/${t.model.id} ${session.entries.len()} ${session.leaf ?? ""}"
+    if now == t.warmth_told { return }
+    t.warmth_told = now
+    let facts = if mode == WarmMode.Off { WarmFacts {} } else { warm_facts_of(session, t.model) }
+    Models.warmth { mut w => w.learn(mode, facts) }
+}
+
+/// The run is over.
+fn Talk.settle_warmth(mut t: Talk) needs { Models, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    t.learn_warmth()
+    t.save_warmed()
+    let now = serum.agent.now_ms()
+    Models.warmth { mut w => w.settle(now) }
+}
+
+/// Whether extensions were asked since this was last called.
+fn take_asked() -> bool needs { Models } {
+    let asked = false
+    Models.warmth { mut w => asked = std.mem.replace(mut w.asked, false) }
+    asked
+}
+
+/// Puts what keeping it warm cost into the session, and tells what went wrong in extensions meanwhile.
+fn Talk.save_warmed(mut t: Talk) needs { Models, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let spent: Vec<Warmed> = []
+    let wrong: Vec<serum.extensions.Failure> = []
+    Models.warmth { mut w =>
+        if !w.spent.is_empty() { spent = std.mem.take(mut w.spent) }
+        if !w.wrong.is_empty() { wrong = std.mem.take(mut w.wrong) }
+    }
+    for failure in wrong { Show.show(TalkEvent.Failed { failure: failure.clone() }) }
+    if spent.is_empty() { return }
+    for one in spent {
+        let id = t.record.session.add_usage(WARM_USAGE, one.model, std.json.Value.parse(usage_json(one.usage)) ?? std.json.Value.Null, one.note) catch {
+            serum.sessions.SessionError { message } => {
+                t.record.trouble(message)
+                continue
+            }
+        }
+        if t.record.session.entry(id) is .Some(entry) { Show.show(TalkEvent.EntryAdded { entry: entry.value.clone() }) }
+        if t.watched.is_some() && t.shortening.settings.notices[WARMED_CACHE] { Show.show(TalkEvent.Warmed { cost: one.usage.cost.total, note: one.note.clone() }) }
+    }
+    t.count()
+}
+
+/// For `/session`.
+fn Talk.about_warmth(t: Talk) -> Vec<str> needs { Models, std.sys.Clock } {
+    let out = ["", "Cache Warming", "Mode: ${t.shortening.settings.cache_warming.name()}"].to_vec()
+    let now = serum.agent.now_ms()
+    Models.warmth { w =>
+        out.push("Status: ${w.status(now)}")
+        if w.weighed() is .Some(one) && one.has_prices {
+            out.push("Cache miss penalty: $$${fixed(one.miss_cost, 3)}")
+            out.push("Refresh cost: $$${fixed(one.warm_cost, 3)}")
+        }
+    }
+    out
+}
+
+fn dollars(value: f64) -> str { if value < 0.0 { "-$$${fixed(0.0 - value, 3)}" } else { "$$${fixed(value, 3)}" } }
+
+fn weighed_text(one: serum.ai.Warming) -> str {
+    if !one.has_prices { return "cache economics unavailable" }
+    let chance = "${fixed(one.chance * 100.0, 0)}% continuation probability${if one.is_idle { "" } else { " while agent is running" }}"
+    "$chance, expected savings ${dollars(one.saved)} ${if one.pays { ">=" } else { "<" }} ${dollars(serum.ai.WARM_LEAST_SAVED)}"
+}
+
+fn time_until(at: i64, now: i64) -> str {
+    if at <= now { return "Decision now" }
+    let left = (at - now + 999) / 1000
+    let (hours, minutes, seconds) = (left / 3600, left % 3600 / 60, left % 60)
+    let parts: Vec<str> = []
+    if hours > 0 { parts.push("${hours}h") }
+    if minutes > 0 { parts.push("${minutes}m") }
+    if seconds > 0 || parts.is_empty() { parts.push("${seconds}s") }
+    "Decision in ${std.text.join(parts, " ")}"
+}
+
+/// What the run is about, if it's for the conversation as it is now and has a price.
+fn Warmth.weighed(w: Warmth) -> Option<serum.ai.Warming> {
+    if w.mode == WarmMode.Off { return .None }
+    let .Some(run) = w.run else { return w.stopped.weighed }
+    if !w.is_current(run) { return .None }
+    let one = w.weigh(run)
+    if one.has_prices || run.is_going { .Some(one) } else { .None }
+}
+
+/// How it stands, in one line.
+fn Warmth.status(w: Warmth, now: i64) -> str {
+    if w.mode == WarmMode.Off { return "Inactive (cache warming disabled)" }
+    let .Some(run) = w.run else {
+        let .Some(one) = w.stopped.weighed else { return "Inactive (${w.stopped.why})" }
+        if w.stopped.is_forced { return "Stopped (extension override, ${weighed_text(one)})" }
+        if !one.has_prices { return "Inactive (${w.stopped.why})" }
+        return "Stopped (${weighed_text(one)} -> stop)"
+    }
+    if !w.is_current(run) { return "Inactive (conversation context changed)" }
+    let one = w.weigh(run)
+    if !one.has_prices && !run.is_going { return "Inactive (cache economics unavailable)" }
+    let why = if run.is_forced { "extension override, ${weighed_text(one)}" } else { "${weighed_text(one)} -> ${if one.pays { "warm" } else { "stop" }}" }
+    if run.is_going { "Warming cache ($why)" } else { "${time_until(run.next_at, now)} ($why)" }
+}
+
+/// What one or more requests in a row cost.
+fn warmed_notice(cost: f64, note: Option<str>) -> str {
+    // To a millionth, and not shorter than a thousandth.
+    let digits = fixed(cost * 1_000_000.0, 0)
+    let all = "${"0".repeat(7 - std.num.min<u64>(7, digits.len()))}$digits"
+    let (whole, rest) = (all[..all.len() - 6].clone(), all[all.len() - 6..].clone())
+    while rest.len() > 3 && rest.ends_with("0") { rest = rest[..rest.len() - 1].clone() }
+    let text = "$whole.$rest"
+    "Cache warmed${if note is .Some(why) { " ($why)" } else { "" }}: $$$text"
+}
