@@ -1169,10 +1169,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
-  - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
-    first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
   - Not here yet: completing a provider's name.
+- 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
+  `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
+  set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
+  - Different: a saved default of that provider stays. With `groq/openai/gpt-oss-20b` saved, pi chose its own default and saved
+    that. It only keeps one when the provider itself recommends a model.
+  - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
+    its own list lacks the one to choose. `/model` looks again by itself.
+  - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
+  - Different: LiteLLM counts from the next start, so its login chooses nothing.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
   files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
