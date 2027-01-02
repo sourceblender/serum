@@ -1,0 +1,289 @@
+/// Node's `crypto` for extensions, as far as Serum has it: chance and fingerprints, no secrets. Written after FIPS 180-4,
+/// RFC 1321, RFC 2104 and Node's documentation.
+namespace serum.extensions
+
+const CRYPTO: str = r##"globalThis.__crypto = (function (chance, Buffer) {
+	"use strict";
+	const { random, seen } = chance;
+	const coded = (Kind, code, message) => Object.assign(new Kind(message), { code });
+	// --- Chance, from the system, 256 bytes at a time
+	let held = new Uint8Array(0);
+	const fill = (bytes) => {
+		for (let at = 0; at < bytes.length;) {
+			if (held.length === 0) held = new Uint8Array(random());
+			const part = held.subarray(0, bytes.length - at);
+			bytes.set(part, at);
+			held = held.subarray(part.length);
+			at += part.length;
+		}
+		return bytes;
+	};
+	// Big numbers are shown in groups, as Node does.
+	const received = (value) => Number.isInteger(value) && Math.abs(value) > 2 ** 32 ? String(value).replace(/\B(?=(\d{3})+$)/g, "_") : value;
+	const outside = (name, rule, value) => coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "${name}" is out of range. It must be ${rule}. Received ${received(value)}`);
+	const number = (name, value) => { if (typeof value !== "number") throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "${name}" argument must be of type number. Received ${seen(value)}`); };
+	const getRandomValues = (into) => {
+		if (!ArrayBuffer.isView(into)) throw coded(TypeError, "ERR_INVALID_ARG_TYPE", "Failed to execute 'getRandomValues' on 'Crypto': 1st argument is not an ArrayBufferView.");
+		if (!/Int|Uint/.test(Object.prototype.toString.call(into))) throw Object.assign(new Error("The data argument must be an integer-type TypedArray"), { name: "TypeMismatchError", code: 17 });
+		if (into.byteLength > 65536) throw Object.assign(new Error(`The requested length exceeds 65,536 bytes`), { name: "QuotaExceededError", code: 22 });
+		fill(new Uint8Array(into.buffer, into.byteOffset, into.byteLength));
+		return into;
+	};
+	// `at` and `size` count what the array has, not bytes.
+	const randomFillSync = (into, at = 0, size) => {
+		if (!ArrayBuffer.isView(into) && !(into instanceof ArrayBuffer)) throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "buf" argument must be an instance of ArrayBuffer or ArrayBufferView. Received ${seen(into)}`);
+		const bytes = ArrayBuffer.isView(into) ? new Uint8Array(into.buffer, into.byteOffset, into.byteLength) : new Uint8Array(into), each = into.BYTES_PER_ELEMENT ?? 1, { length } = bytes;
+		number("offset", at);
+		at *= each;
+		if (!(at >= 0 && at <= length)) throw outside("offset", `>= 0 && <= ${length}`, at);
+		if (size === undefined) size = length - at;
+		else {
+			number("size", size);
+			size *= each;
+			if (!(size >= 0 && size <= 2147483647)) throw outside("size", ">= 0 && <= 2147483647", size);
+			if (size + at > length) throw outside("size + offset", `<= ${length}`, size + at);
+		}
+		fill(bytes.subarray(Math.trunc(at), Math.trunc(at) + Math.trunc(size)));
+		return into;
+	};
+	const randomFill = (into, at, size, heard) => {
+		if (typeof at === "function") [at, heard] = [undefined, at];
+		else if (typeof size === "function") [size, heard] = [undefined, size];
+		if (typeof heard !== "function") throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "callback" argument must be of type function. Received ${seen(heard)}`);
+		randomFillSync(into, at, size);
+		setTimeout(() => heard(null, into), 0);
+	};
+	const randomUUID = () => {
+		const bytes = fill(Buffer.alloc(16));
+		bytes[6] = bytes[6] & 15 | 64;
+		bytes[8] = bytes[8] & 63 | 128;
+		return bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+	};
+	// Gives back `make()`, or tells it to `heard` later.
+	const told = (make, heard) => {
+		const value = make();
+		if (typeof heard !== "function") return value;
+		setTimeout(() => heard(null, value), 0);
+	};
+	const randomBytes = (size, heard) => {
+		number("size", size);
+		if (!(size >= 0 && size <= 2147483647)) throw outside("size", ">= 0 && <= 2147483647", size);
+		return told(() => fill(Buffer.alloc(Math.trunc(size))), heard);
+	};
+	const randomInt = (min, max, heard) => {
+		if (max === undefined || typeof max === "function") [min, max, heard] = [0, min, max];
+		const range = max - min, most = 2 ** 48;
+		if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max)) throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "${Number.isSafeInteger(min) ? "max" : "min"}" argument must be a safe integer. Received ${seen(Number.isSafeInteger(min) ? max : min)}`);
+		if (range <= 0) throw outside("max", `greater than the value of "min" (${min})`, max);
+		if (range >= most) throw outside("max - min", `<= ${most - 1}`, range);
+		return told(() => {
+			// Numbers past the last whole round would make the first ones likelier.
+			for (;;) {
+				const value = fill(new Uint8Array(6)).reduce((sum, byte) => sum * 256 + byte, 0);
+				if (value < most - most % range) return min + value % range;
+			}
+		}, heard);
+	};
+
+	// --- Fingerprints. Each has its first state, the size of its blocks, and how a block changes the state.
+	const primes = (count) => { const all = []; for (let n = 2; all.length < count; n++) if (all.every((one) => n % one)) all.push(n); return all; };
+	// The first `bits` bits behind the point of the root of `n`, exactly.
+	const root = (n, power, bits) => {
+		const wanted = BigInt(n) << BigInt(bits * power);
+		let low = 0n, high = 1n << BigInt(bits + 5);
+		while (high - low > 1n) { const middle = low + high >> 1n; if (middle ** BigInt(power) <= wanted) low = middle; else high = middle; }
+		return low & (1n << BigInt(bits)) - 1n;
+	};
+	const lazily = (make) => { let made; return () => made ??= make(); };
+	const left = (x, by) => x << by | x >>> 32 - by, right = (x, by) => x >>> by | x << 32 - by;
+	const sines = lazily(() => Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) | 0));
+	const TURNS = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+	const md5 = (state, view, at) => {
+		const add = sines();
+		let [a, b, c, d] = state;
+		for (let i = 0; i < 64; i++) {
+			const round = i >> 4;
+			const mixed = round === 0 ? b & c | ~b & d : round === 1 ? d & b | ~d & c : round === 2 ? b ^ c ^ d : c ^ (b | ~d);
+			const word = [i, 5 * i + 1, 3 * i + 5, 7 * i][round] & 15;
+			const sum = a + mixed + add[i] + view.getInt32(at + word * 4, true) | 0;
+			[a, d, c, b] = [d, c, b, b + left(sum, TURNS[round][i & 3]) | 0];
+		}
+		[a, b, c, d].forEach((value, i) => { state[i] += value; });
+	};
+	const sha1 = (state, view, at) => {
+		const words = new Int32Array(80);
+		for (let i = 0; i < 80; i++) words[i] = i < 16 ? view.getInt32(at + i * 4) : left(words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16], 1);
+		let [a, b, c, d, e] = state;
+		for (let i = 0; i < 80; i++) {
+			const mixed = i < 20 ? (b & c | ~b & d) + 0x5a827999 : i < 40 ? (b ^ c ^ d) + 0x6ed9eba1 : i < 60 ? (b & c | b & d | c & d) + 0x8f1bbcdc : (b ^ c ^ d) + 0xca62c1d6;
+			[a, b, c, d, e] = [left(a, 5) + mixed + e + words[i] | 0, a, left(b, 30), c, d];
+		}
+		[a, b, c, d, e].forEach((value, i) => { state[i] += value; });
+	};
+	const cubes = lazily(() => Int32Array.from(primes(64), (n) => Number(root(n, 3, 32))));
+	const sha256 = (state, view, at) => {
+		const words = new Int32Array(64), add = cubes();
+		for (let i = 0; i < 64; i++) {
+			if (i < 16) { words[i] = view.getInt32(at + i * 4); continue; }
+			const x = words[i - 15], y = words[i - 2];
+			words[i] = words[i - 16] + (right(x, 7) ^ right(x, 18) ^ x >>> 3) + words[i - 7] + (right(y, 17) ^ right(y, 19) ^ y >>> 10);
+		}
+		let a = state[0], b = state[1], c = state[2], d = state[3], e = state[4], f = state[5], g = state[6], h = state[7];
+		for (let i = 0; i < 64; i++) {
+			const one = h + (right(e, 6) ^ right(e, 11) ^ right(e, 25)) + (e & f ^ ~e & g) + add[i] + words[i] | 0;
+			const two = (right(a, 2) ^ right(a, 13) ^ right(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+			h = g; g = f; f = e; e = d + one | 0; d = c; c = b; b = a; a = one + two | 0;
+		}
+		state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+	};
+	const wideCubes = lazily(() => primes(80).map((n) => root(n, 3, 64)));
+	const sha512 = (state, view, at) => {
+		const words = new BigUint64Array(80), add = wideCubes(), turn = (x, by) => x >> by | x << 64n - by & 0xffffffffffffffffn, cut = (x) => x & 0xffffffffffffffffn;
+		for (let i = 0; i < 80; i++) {
+			if (i < 16) { words[i] = view.getBigUint64(at + i * 8); continue; }
+			const x = words[i - 15], y = words[i - 2];
+			words[i] = words[i - 16] + (turn(x, 1n) ^ turn(x, 8n) ^ x >> 7n) + words[i - 7] + (turn(y, 19n) ^ turn(y, 61n) ^ y >> 6n);
+		}
+		let [a, b, c, d, e, f, g, h] = state;
+		for (let i = 0; i < 80; i++) {
+			const one = h + (turn(e, 14n) ^ turn(e, 18n) ^ turn(e, 41n)) + (e & f ^ cut(~e) & g) + add[i] + words[i];
+			const two = (turn(a, 28n) ^ turn(a, 34n) ^ turn(a, 39n)) + (a & b ^ a & c ^ b & c);
+			h = g; g = f; f = e; e = cut(d + one); d = c; c = b; b = a; a = cut(one + two);
+		}
+		[a, b, c, d, e, f, g, h].forEach((value, i) => { state[i] += value; });
+	};
+	const wide = (from) => () => BigUint64Array.from(primes(16).slice(from, from + 8), (n) => root(n, 2, 64));
+	const KINDS = {
+		md5: { first: () => Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476), block: 64, mix: md5, size: 16, isLittle: true },
+		sha1: { first: () => Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0), block: 64, mix: sha1, size: 20 },
+		sha256: { first: () => Int32Array.from(primes(8), (n) => Number(root(n, 2, 32))), block: 64, mix: sha256, size: 32 },
+		// The lower halves of the roots for SHA-384.
+		sha224: { first: () => Int32Array.from(wide(8)(), (n) => Number(n & 0xffffffffn)), block: 64, mix: sha256, size: 28 },
+		sha384: { first: wide(8), block: 128, mix: sha512, size: 48 },
+		sha512: { first: wide(0), block: 128, mix: sha512, size: 64 },
+	};
+	const kind_of = (name) => {
+		const plain = String(name).toLowerCase().replace(/^rsa-/, "").replace(/^sha-(?=\d)/, "sha");
+		return Object.hasOwn(KINDS, plain) ? KINDS[plain] : undefined;
+	};
+	const bytes_of = (data, encoding) => {
+		if (typeof data === "string") return Buffer.from(data, encoding === "buffer" ? undefined : encoding);
+		if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		if (data instanceof ArrayBuffer) return new Uint8Array(data);
+		throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received ${seen(data)}`);
+	};
+	// The running fingerprint of what came so far.
+	class Running {
+		constructor(kind, from) {
+			this.kind = kind;
+			this.state = from ? from.state.slice() : kind.first();
+			this.rest = from ? from.rest : new Uint8Array(0);
+			this.size = from ? from.size : 0;
+		}
+		add(bytes) {
+			const { block, mix } = this.kind;
+			this.size += bytes.length;
+			if (this.rest.length + bytes.length < block) {
+				const all = new Uint8Array(this.rest.length + bytes.length);
+				all.set(this.rest);
+				all.set(bytes, this.rest.length);
+				this.rest = all;
+				return this;
+			}
+			let at = 0;
+			if (this.rest.length > 0) {
+				const first = new Uint8Array(block);
+				first.set(this.rest);
+				at = block - this.rest.length;
+				first.set(bytes.subarray(0, at), this.rest.length);
+				mix(this.state, new DataView(first.buffer), 0);
+			}
+			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+			for (; at + block <= bytes.length; at += block) mix(this.state, view, at);
+			this.rest = bytes.slice(at);
+			return this;
+		}
+		end() {
+			const { block, size, isLittle } = this.kind, room = block / 8, said = this.size;
+			const last = new Uint8Array((said % block + 1 + room > block ? 2 : 1) * block - said % block), view = new DataView(last.buffer);
+			last[0] = 128;
+			view.setBigUint64(last.length - 8, BigInt(said) * 8n, isLittle);
+			this.add(last);
+			const out = Buffer.alloc(this.state.byteLength), written = new DataView(out.buffer, out.byteOffset);
+			this.state.forEach((value, i) => typeof value === "bigint" ? written.setBigUint64(i * 8, value) : written.setInt32(i * 4, value, isLittle));
+			return Buffer.from(out.subarray(0, size));
+		}
+	}
+	const once = (kind, ...parts) => { const run = new Running(kind); for (const part of parts) run.add(part); return run.end(); };
+	const finished = (made, encoding) => encoding === undefined || encoding === null || encoding === "buffer" ? made : made.toString(encoding);
+	class Hash {
+		#run; #isDone = false;
+		constructor(run) { this.#run = run; }
+		update(data, encoding) {
+			if (this.#isDone) throw coded(Error, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+			this.#run.add(bytes_of(data, encoding));
+			return this;
+		}
+		digest(encoding) {
+			if (this.#isDone) throw coded(Error, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+			this.#isDone = true;
+			return finished(this.#run.end(), encoding);
+		}
+		copy() {
+			if (this.#isDone) throw coded(Error, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+			return new Hash(new Running(this.#run.kind, this.#run));
+		}
+	}
+	class Hmac {
+		#run; #key; #isDone = false;
+		constructor(kind, key) {
+			this.#key = new Uint8Array(kind.block);
+			this.#key.set(key.length > kind.block ? once(kind, key) : key);
+			this.#run = new Running(kind).add(this.#key.map((byte) => byte ^ 0x36));
+		}
+		update(data, encoding) {
+			if (this.#isDone) throw coded(Error, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+			this.#run.add(bytes_of(data, encoding));
+			return this;
+		}
+		digest(encoding) {
+			if (this.#isDone) return finished(Buffer.alloc(0), encoding);
+			this.#isDone = true;
+			return finished(once(this.#run.kind, this.#key.map((byte) => byte ^ 0x5c), this.#run.end()), encoding);
+		}
+	}
+	const createHash = (name) => {
+		const kind = kind_of(name);
+		if (!kind) throw new Error("Digest method not supported");
+		return new Hash(new Running(kind));
+	};
+	const createHmac = (name, key) => {
+		const kind = kind_of(name);
+		if (!kind) throw coded(TypeError, "ERR_CRYPTO_INVALID_DIGEST", `Invalid digest: ${name}`);
+		return new Hmac(kind, bytes_of(key));
+	};
+	const hash = (name, data, encoding = "hex") => createHash(name).update(data).digest(encoding);
+	const timingSafeEqual = (a, b) => {
+		const [one, two] = [bytes_of(a), bytes_of(b)];
+		if (one.length !== two.length) throw coded(RangeError, "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH", "Input buffers must have the same byte length");
+		let differ = 0;
+		for (let i = 0; i < one.length; i++) differ |= one[i] ^ two[i];
+		return differ === 0;
+	};
+	const subtle = new Proxy({
+		async digest(how, data) {
+			const name = typeof how === "string" ? how : how?.name, kind = /^sha-/i.test(name) && kind_of(name);
+			if (!kind) throw Object.assign(new Error("Unrecognized algorithm name"), { name: "NotSupportedError", code: 9 });
+			return Uint8Array.from(once(kind, bytes_of(data))).buffer;
+		},
+	}, { get(all, key) { if (key in all || typeof key === "symbol" || key === "then") return all[key]; throw new Error(`Serum doesn't have \`crypto.subtle.${key}\` yet`); } });
+	const webcrypto = { getRandomValues, randomUUID, subtle };
+	return {
+		webcrypto, getRandomValues, randomUUID, subtle, randomBytes, randomInt, createHash, createHmac, hash, timingSafeEqual,
+		randomFillSync, randomFill,
+		getHashes: () => Object.keys(KINDS).sort(),
+	};
+})(__chance, Buffer);
+globalThis.crypto = __crypto.webcrypto;
+delete globalThis.__chance;
+"##
