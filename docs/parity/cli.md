@@ -564,7 +564,7 @@ See [README.md](README.md) for how to read and update a row.
 | C444 | matched | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
 | C445 | matched | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | `serum/step_out_tests.blood`: "the setting goes before VISUAL, EDITOR and the platform's own". `parity/reconcile_step_out.py` starts its editor from `$VISUAL` |
 | C446 | matched | HTTP_PROXY and HTTPS_PROXY route outbound requests through a proxy. | environment-variables.md:75 | ca/http-dispatcher | `proxy_tests.blood`, `fetch_tests.blood` and `web_tests.blood`: model requests, sign-ins, lists and MCP servers |
-| C447 | todo | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | Undocumented |
+| C447 | matched | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | serum/easter_eggs_tests "experimental features: only 1 turns them on, and the footer says so". The variable is `SERUM_EXPERIMENTAL`. All that pi has behind it is C131 |
 
 ## Project trust
 

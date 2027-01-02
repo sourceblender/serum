@@ -103,6 +103,7 @@ With no answer running, Ctrl+C clears the draft. Press it twice within half a se
 makes that `"fork"` or `"none"`.
 
 `/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
+Questions, sign-in and the session tree follow that file as well, and the lines on screen name your keys.
 
 Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
 `$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
