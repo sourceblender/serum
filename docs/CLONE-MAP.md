@@ -708,6 +708,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the message it was given, takes the message's place in the events, the session, the next request and the tool calls
     that run. `message_end_tests.blood` replays nineteen runs of `fixtures/enders.ts` recorded from pi 1.12.0.
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
+  - 2027-01-01 · `message_update` and `context_with_system` (pi `agent-session.ts`, `emitContext` in `extensions/runner.ts`),
+    and `parseStreamingJson` and `ToolCallArgumentsStream` (`pi-ai/src/utils/json-parse.ts`, bundled as they are with
+    `partial-json` in `packages/extensions/streaming_json.blood`): `request_events_tests.blood` has what
+    `fixtures/request_events.ts` did in pi 1.12.0, where 15 runs were compared side by side, and replays ten runs of
+    `fixtures/every_event.ts`, which writes down every event in the order it comes. 15 of those were compared, with retries, a
+    provider that refuses, queued messages, a stop and compaction.
+  - Different: in a `message_update` the message holds exactly what was told so far. In pi the provider's reader may be further
+    already. `responseId`, `rawStopReason` and `durationMs` are only on the finished message.
+  - Different: when a `context` handler gives back something that isn't a list of messages, Serum says so and sends what it had.
+    Pi ends the run with that error.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
   - 2027-01-01 · `turn_end` and `agent_before_settle` (pi `_dispatchTurnEndBoundary` and `_runBeforeSettleBoundary` in
@@ -1131,7 +1141,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/sessions/totals.blood` and `appendUsage` in `packages/extensions/runtime.blood`: **what a session
   used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
   `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
-  came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
+  came out the same.
+- 2027-01-01 · `Session.each_cache_miss` in `packages/sessions/totals.blood` and `packages/serum/notices.blood`: **a line about
+  a reply that paid again for what was in the cache**, from `collectCacheMisses` and `addCacheMissNotice`, when `notices.cacheMisses`
+  is on. `test_data/pi_cache_notices.jsonl` has 45 made-up sessions with the 164 misses that pi 1.12.0 finds in them and its
+  line for each. Its neighbours are there too: what a summary cost (`addCompactionCostNotice`, `notices.compactionCosts`) and the
+  reasoning that Anthropic or OpenAI left out of a request (`maybeShowThinkingDropNotice`, `notices.reasoningDrops`). For the
+  last one a reply of OpenAI's now keeps the list, as pi's `appendReasoningRemovals` does. Pi's old `showCacheMissNotices` turns
+  all of them on. A switch in `/settings` redraws the open conversation once the panel is closed; in pi it does so behind the panel.
+  The notice about cache warming isn't there yet.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.
@@ -1342,7 +1360,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `systemPrompt` in the context, `openAICompletionsApi().streamSimple()` and the others send it. pi only does so in
     `streamSimple()` of `pi-ai/compat`, and here leaves it out without a word.
   - Different: an error from a built-in API has Serum's words ("HTTP 402 from the provider: …").
-  - Not there yet: `parseStreamingJson` and `ToolCallArgumentsStream`, `createProvider` and `createModels`, and settings for a
+  - Not there yet: `createProvider` and `createModels`, and settings for a
     built-in API, such as `anthropicMessagesApi({ … })`. A login that Serum signs with (AWS, Google) isn't passed on.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
@@ -1831,6 +1849,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
   - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
   - Not there yet: Markdown transformers of extensions (T278) for this text.
+- 2027-01-01 · **No warning when the installation changes under an open chat**, where pi has `detectInstallChange` in `config.ts`
+  at `65caf26a5a`. pi loads code on demand, which fails once an update replaced it. Serum has everything in one file, and pi's
+  own single-file version doesn't warn either. What an update takes away is the changelog next to the program, for `/changelog`.
 - 2027-01-01 · `packages/serum/start_listing.blood`: **what was loaded, above the first message**, with `quietStartup` and
   `--verbose`, adapted from `listing.blood` of pi-blood at `29ad5c4`, and from pi's `showLoadedResources` and
   `getModelScopeNotice` in `modes/interactive/interactive-mode.ts` at `65caf26a5a`. The same files give the same list in pi 1.12.0.

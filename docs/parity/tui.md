@@ -88,7 +88,7 @@ See [README.md](README.md) for how to read and update a row.
 | T68 | matched | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | `platform_keys_tests.blood` verifies platform dispatch. Paired PTYs on macOS with all three undo chords explicitly bound, plus paste undo in `parity/reconcile_terminal.py`. |
 | T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
 | T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
-| T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | In the session list it switches between this folder and all sessions: serum/session_picker_tests "the session list goes to every folder, renames and deletes". Autocomplete is open |
+| T71 | matched | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | In the session list it switches between this folder and all sessions: serum/session_picker_tests "the session list goes to every folder, renames and deletes". `prompt_completion_tests.blood` and paired Pi and Serum PTYs verify remapped open, navigation, cancel and accept. |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | matched | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | `config_screen_tests.blood` and `editor_settings_tests.blood` cover remapped movement. F2 moved back to system in both theme menus. |
 | T74 | matched | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | `editor_settings_tests.blood` covers wrapping. F3 moved to automatic in paired theme menus. |
@@ -392,7 +392,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
 | T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
 | T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
-| T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
+| T311 | matched | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | serum/notices_tests |
 
 ## Images
 
