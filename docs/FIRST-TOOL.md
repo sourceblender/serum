@@ -235,7 +235,7 @@ here.
 ## make it yours
 
 - **keep it on.** `spin` only shows up when you ask for it. to add it to the usual tools for one run, use
-  `--tools +spin`. to have it in every run and in `serum chat`, move `spin_tool()` from the list in `all_tools`
+  `--tools +spin`. to have it in every run and in the chat, move `spin_tool()` from the list in `all_tools`
   to the one in `builtin_tools`. the tool selection test will have opinions again.
 - **if it writes files,** add it to `changed_files` in `builtin.blood` too, so two calls can't write to the same
   file at once. copy what `write` does.

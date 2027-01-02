@@ -43,7 +43,9 @@ serum "find the failing test" "now fix it"
 `@` puts a file or picture in front of the first message. every further message waits for the answer to the one before.
 a message that starts with a dash goes after `--`.
 
-0.1.0 doesn't know this yet. there it's `serum chat` and `serum run "..."`, and both still work.
+this page follows `main`, which is a little ahead of the newest release. 0.2.0 doesn't know these yet: `/hotkeys`, the regular screen
+mode, `/tree` and `/compact` while it answers, Ctrl+V on X11 without `xclip` or `xsel`, a container or another machine for serum's
+own tools, and `node:child_process` in extensions. its `/settings` has fewer settings, too. the rest go in `settings.json`.
 
 ## ask for something and get out
 
@@ -96,11 +98,11 @@ place in it stops the answer. `/compact` stops the answer, keeps what there is o
 goes out after it. Other commands, such as `/model`, and `!commands` have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
-editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
 makes that `"fork"` or `"none"`.
 
 `/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
+Questions, sign-in and the session tree follow that file as well, and the lines on screen name your keys.
 
 Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
 `$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
@@ -485,8 +487,9 @@ serum -p "/words notes.txt"
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
 
 `--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
-yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
-give your agent instructions without asking you first.
+yours at home. a project can have its own in `.serum/skills`, `.serum/prompts` and `.agents/skills`. serum loads those once you
+[trust the project](#trust-a-project), because a stranger's repo shouldn't get to give your agent instructions without asking
+you first.
 
 ## give it a tool of your own
 
@@ -1177,7 +1180,7 @@ the reply is on stdout. thinking, warnings and errors are on stderr. so this doe
 serum -p --tools read "write release notes from CHANGELOG.md" > notes.md
 ```
 
-the prompt has to be an argument. serum doesn't read one from stdin.
+what you pipe in goes in front of the prompt, or is the prompt when there's no other.
 
 | Exit code | What happened |
 |---|---|
@@ -1240,7 +1243,7 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
 
-these change to another session, in the same `serum rpc`:
+these change to another session, in the same `serum --mode rpc`:
 
 | `type` | where you are then |
 | --- | --- |
