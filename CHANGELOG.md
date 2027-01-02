@@ -17,6 +17,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`. Signing in to it comes later.
 - iTerm2 shows pictures between the text in regular mode, also those that extensions draw.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
