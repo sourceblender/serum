@@ -2435,6 +2435,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
+- 2027-01-02 · `packages/mcp/code_sign_in.blood`, `device_code.blood` and `app_ids.blood`: **signing in to xAI and Kimi Code with a
+  code**, from pi's `ai/src/auth/oauth/xai.ts`, `kimi-coding.ts` and `device-code.ts` at `65caf26a5a`. Renewals are in
+  `packages/serum/account_tokens.blood`, with ChatGPT's.
+  - The app IDs are pi's until Serum has its own. All of them are in `app_ids.blood`, and nowhere else.
+  - Different: Serum tells xAI that it's `serum` in `referrer`, where pi says `pi`.
+  - Different: a login only goes to `https://api.x.ai` or `https://api.kimi.com`, as ChatGPT's only goes to OpenAI.
+  - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
+  - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
+    `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
 - 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
   pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
   server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed
