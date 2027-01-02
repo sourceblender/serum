@@ -2191,7 +2191,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
     placed once more after the next one. pi writes both at once.
   - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
-  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
   - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
     writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
   - Different: the size of a cell is asked again after the window changed.

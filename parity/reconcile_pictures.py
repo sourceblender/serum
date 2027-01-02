@@ -36,6 +36,8 @@ JPEG = base64.b64decode(
     "FAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAGCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAM"
     "AwEAAhEDEQA/AD3VTB3/2Q==")
 GRAPHICS = re.compile(rb"\x1b\[(\d+);(\d+)H|\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\|\x1b\]1337;File=([^:]*):([^\x07]*)\x07|(\x1b\[\?1049l)")
+# Ctrl+O: a result of `read` is folded at first.
+UNFOLD = b"\x0f"
 LOOK, UP, DOWN, QUIT = b"look a.png\r", b"\x1b[5~", b"\x1b[6~", b"/quit\r"
 
 
@@ -189,13 +191,13 @@ def main():
     pi, serum = both("one picture, then leaving", "kitty", [LOOK, QUIT])
     check("the same command and the same PNG", sent(pi[1]) == sent(serum[1]) != [])
     check("the chat takes it away before it leaves and prints it again", [c[0] for c in commands(pi[2])] == [c[0] for c in commands(serum[2])] and sent(pi[2]) == sent(serum[2]) != [])
-    pi, serum = both("one picture, then leaving", "iterm2", [LOOK, QUIT])
-    check("nothing but a line of text in the chat", commands(pi[1]) == commands(serum[1]) == [] and label in serum[1])
-    check("the same picture once the chat is left", sent(pi[2]) == sent(serum[2]) != [] and label not in serum[2])
-    pi, serum = both("one picture", "plain", [LOOK])
-    check("nothing but a line of text", commands(pi[1]) == commands(serum[1]) == [] and label in serum[1])
-    pi, serum = both("terminal.showImages is false", "kitty", [LOOK], {"showImages": False})
-    check("nothing but a line of text", sent(pi[1]) == sent(serum[1]) == [] and label in serum[1])
+    pi, serum = both("one picture, then leaving", "iterm2", [LOOK, UNFOLD, QUIT])
+    check("nothing but a line of text in the chat", all(commands(part[1]) == commands(part[2]) == [] and label in part[2] for part in (pi, serum)))
+    check("the same picture once the chat is left", sent(pi[3]) == sent(serum[3]) != [] and label not in serum[3])
+    pi, serum = both("one picture", "plain", [LOOK, UNFOLD])
+    check("nothing but a line of text", all(commands(part[1]) == commands(part[2]) == [] and label in part[2] for part in (pi, serum)))
+    pi, serum = both("terminal.showImages is false", "kitty", [LOOK, UNFOLD], {"showImages": False})
+    check("nothing but a line of text", all(sent(part[1]) == sent(part[2]) == [] and label in part[2] for part in (pi, serum)))
     # In regular mode iTerm2 has them between the text, from the first of their rows.
     REGULAR["on"] = True
     pi, serum = both("regular mode: one picture, a long answer, a new size, then leaving", "iterm2", [LOOK, b"long 30\r", 80, QUIT])
