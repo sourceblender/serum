@@ -366,6 +366,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · **What tools do, in the chat.** Calls, results, diffs and times from pi's `core/tools/renderers/`, `components/diff.ts`,
+  `components/tool-execution.ts` and `extensions/codemode/renderer.ts` at `65caf26a5a`, adapted from
+  [pi-blood's `tool_row.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool_row.blood) at `29ad5c4`.
+  - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
+  - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
+  - Different: a failed edit has one empty line above its error, where pi has two.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
@@ -393,7 +399,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
   - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
-  - Not there yet: `setHiddenThinkingLabel`, as the chat doesn't show thinking.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -550,6 +555,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
   - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
     here, as they did before.
+- 2027-01-01 · `serum.proxy` (`packages/proxy/proxy.blood`): **proxies** (pi `core/http-dispatcher.ts`, and `undici`'s
+  `EnvHttpProxyAgent` under it). Our own code, as Blood's `http` knows no proxies. Everything Serum asks for goes this way:
+  models, sign-ins, lists, updates and MCP servers. For 72 of 75 addresses and environments that we ran pi 1.12.0 with, it
+  goes the same way, asks the proxy for the same and logs in alike. Notes:
+  - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in small letters first. Without `HTTPS_PROXY` the other one is for `https://`
+    too. `ALL_PROXY` doesn't count, as in pi. Plain `http://` goes through a tunnel as well.
+  - `httpProxy` in the user's settings is for what the environment doesn't name. A project's is never looked at.
+  - Different: a proxy's address may have a path or no `http://` before it, and one that can't be used is explained. pi ends with a
+    stack trace for those. Serum never shows an address that could have a password in it.
+  - Different: SOCKS is refused, as pi does for Bedrock. Its other providers do take a SOCKS5 proxy.
+  - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
+    `https://` address.
+  - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
+  - **An exception to our own rule on private addresses.** Without a proxy, a request that isn't allowed on private networks is
+    held to the address it goes to. Behind a proxy that rule isn't met: the proxy chooses the address and doesn't tell us. `https://`
+    proves the server's name and nothing about where it is, so a private server with a certificate that this machine trusts for the
+    name can be reached. Only what can be told beforehand is refused, before the proxy is called: plain `http://` by name, names
+    such as `localhost`, `box` or `x.internal`, and private addresses written as numbers. The provider's or the user's own settings
+    choose these servers, never an answer from one. Looking names up here and asking the proxy for the address instead would break
+    proxies that go by names, and networks that don't look up outside names. pi has no such rule at all.
+  - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
   - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
@@ -846,7 +872,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers.
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
-  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine and a proxy for the sign-in.
+  - Not here yet: `aws login`, MFA codes and the keys of an EC2 machine.
 - 2027-01-01 · `amazon_questions` in `packages/serum/auth_login.blood`: **signing in to Bedrock with something saved**, from `login`
   and `resolve` in pi's `providers/amazon-bedrock.ts`: a bearer token, an AWS profile, or whatever login there is. What is
   saved goes along with each request (`WireRequest.aws`), and a saved profile goes before keys in the environment. In twelve
@@ -1207,7 +1233,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   reasoning that Anthropic or OpenAI left out of a request (`maybeShowThinkingDropNotice`, `notices.reasoningDrops`). For the
   last one a reply of OpenAI's now keeps the list, as pi's `appendReasoningRemovals` does. Pi's old `showCacheMissNotices` turns
   all of them on. A switch in `/settings` redraws the open conversation once the panel is closed; in pi it does so behind the panel.
-  The notice about cache warming isn't there yet.
+- 2027-01-01 · `packages/ai/cache_warming.blood` and `packages/serum/cache_warming.blood`: **keeps the provider's cache warm**, from
+  pi's `core/cache-warmer.ts`. Shortly before a prompt is forgotten the last request goes out once more, for a single token, when
+  that is expected to save at least $0.05. What it cost is a `usage` entry of the session, `/session` says how it stands, and
+  extensions hear `cache_warming_decision` and can overrule it. The tests are those of `cache-warmer.test.ts`, and real pi
+  1.12.0 and Serum sent the same requests at the same times to a server that stood in for Anthropic.
+  - Lifetimes are pi's: five minutes and an hour for Anthropic's own models, and `promptCache` in `models.json` for others.
+  - Different: what was spent is saved at the next quiet moment of a run, not in the middle of it, so the entry can come a little
+    later than in pi.
+  - Different: a change in `/settings` counts once the chat is idle, and `/settings` can't be opened before that either.
+  - Different: `/reload` starts anew, and the next request is the first to be kept warm.
+  - As in pi: the cost of a request that was replaced while it was on its way isn't written down.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.
@@ -1439,8 +1475,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
     after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
-  - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
-    only Radius has in pi, and `xp` for experimental features.
+  - Not there yet: the mark for pay-as-you-go accounts, which only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
@@ -1510,6 +1545,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
+  - Serum's chat shows a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
   - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
   `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
@@ -2129,3 +2165,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
+- 2027-01-02 · `packages/serum/settings_lines.blood`: **fifteen more lines of `/settings`**, from pi's `settings-selector.ts` at
+  `65caf26a5a`, by way of [pi-blood's `settings_screen.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/settings_screen.blood)
+  at `29ad5c4`. They have pi's names and values, and the file has the same in it afterwards.
+  - Different: they stand below the lines that were there before, and not in pi's order.
+  - Different: the conversation hears of them once the panel is closed, and nothing is said about it. pi has a line about the
+    HTTP idle timeout.
