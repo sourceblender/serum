@@ -68,6 +68,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   words, `"phrases"` and `re:patterns`.
 - What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
+- Extensions can show screens of their own in the chat with `ctx.ui.custom()`: in place of the prompt, or as overlays on top of
+  it. `setHeader`, `setFooter` and `setWidget` take components too, and `getEditorText` and the switch for full tool output work.
+  Ctrl+C three times closes one that hangs.
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills, prompt files and themes, and install what's missing.

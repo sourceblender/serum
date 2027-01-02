@@ -1,0 +1,195 @@
+/// Components of extensions, as pi's `interactive-mode-extension-dialogs.test.ts` and `overlay-*.test.ts` have them.
+namespace serum.extensions
+
+const STAGED: str = "packages/extensions/fixtures/stage.ts"
+
+fn joined(lines: Vec<str>) -> str { plain_lines(.Some(lines.clone())) }
+
+/// A scene in one line: only what is there.
+fn scene_text(scene: Scene) -> str {
+    let parts: Vec<str> = []
+    if scene.header is .Some(lines) { parts.push("header ${joined(lines)}") }
+    if !scene.above.is_empty() { parts.push("above ${joined(scene.above)}") }
+    if scene.dialog is .Some(lines) { parts.push("dialog ${joined(lines)}") }
+    if !scene.below.is_empty() { parts.push("below ${joined(scene.below)}") }
+    for one in scene.overlays { parts.push("overlay ${one.row},${one.column},${one.width} ${joined(one.lines)}") }
+    if scene.footer is .Some(lines) { parts.push("footer ${joined(lines)}") }
+    parts.push(if scene.has_keys { "theirs" } else { "ours" })
+    std.text.join(parts, "; ")
+}
+
+const FACTS: ScreenFacts = ScreenFacts { columns: 60, rows: 20, top: 10, text: "draft", branch: .Some("main"), providers: 2 }
+
+/// Gives pi's screen time to draw. False when nobody waits for it any more.
+fn waited() -> bool needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(5)) catch {
+        std.tasks.Cancelled => return false,
+    }
+    true
+}
+
+/// Runs `command`. When the screen looks like the first part of a step, the user does the second part. What the extension said comes back.
+fn staged(command: str, steps: Vec<(str, Reply)>, mode: str = "tui") -> str needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.test.Asserts, std.tasks.Tasks } {
+    let heard = ""
+    provide { std.sys.Stdio.Capture } {
+        let all = load_extensions([STAGED])
+        std.test.assert_eq_str("problems", std.text.join(all.problems, "\n"), "")
+        let extensions = all.extensions
+        extensions.session("{\"cwd\":\"/w\",\"mode\":\"$mode\",\"dialogs\":true}")
+        extensions.reply(TO_SCENE, FACTS.news())
+        let wrong = ""
+        if extensions.vm is .Some(vm) { let _ = vm.look_in(mut wrong) }
+        scope {
+            let running = fork { extensions.command(command, .None) }
+            let now = ""
+            let questions: Vec<str> = []
+            for step in steps {
+                let tries: u64 = 0
+                while now != step.0 && tries < 400 {
+                    for shown in extensions.shown() {
+                        match shown {
+                            .Scene(scene) => now = scene_text(scene),
+                            .Asked(question) => questions.push(question.id.clone()),
+                            .Expanded(all) => now = "expanded $all",
+                            .PromptText(text) => now = "prompt $text",
+                            _ => (),
+                        }
+                    }
+                    tries += 1
+                    if !waited() { break }
+                }
+                std.test.assert_eq_str("screen", now, step.0)
+                // A question of Serum's own screen is answered by its place.
+                if step.1 is .Chosen(_) || step.1 is .Yes { extensions.reply(questions[questions.len() - 1], step.1) }
+                else { extensions.reply(TO_SCENE, step.1) }
+            }
+            running.join_ok()
+        }
+        heard = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    heard
+}
+
+test "stage: a component takes the place of the prompt until it is done" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("inline", staged("/inline", [
+            ("dialog inline 60 on []; theirs", key_news("a")),
+            ("dialog inline 60 on [a]; theirs", key_news("\u{1b}[A")),
+            ("dialog inline 60 on [a^]; theirs", key_news("\u{1b}[<0;5;11M")),
+            ("dialog inline 60 on [a^(4,0)]; theirs", key_news("\u{1b}[<0;5;11m")),
+            ("dialog inline 60 on [a^(4,0)]; theirs", key_news("\u{1b}[<0;5;3M")),
+            ("dialog inline 60 on [a^(4,0)]; theirs", key_news("q")),
+            ("ours", key_news("x")),
+        ]), "inline disposed\n\"a^(4,0)\"\n")
+    }
+}
+
+test "stage: a component has pi's screen, theme and keys, and may end before it is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("themed", staged("/themed", [
+            ("dialog \\e[38;2;167;152;215mfullscreen 60x20 enter\\e[39m; theirs", key_news("z")),
+        ]), "\"z\"\n")
+        std.test.assert_eq_str("at once", staged("/at_once", []), "\"early\"\n")
+        std.test.assert_eq_str("fails", staged("/fails", []), "\"no component\"\n")
+        std.test.assert_eq_str("breaks", staged("/breaks", []), "\"nothing\"\n")
+        std.test.assert_eq_str("without a screen", staged("/inline", [], "print"), "undefined\n")
+    }
+}
+
+test "stage: a component that captures the mouse hears a drag to its end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("dragged", staged("/dragged", [
+            ("dialog ||; theirs", key_news("\u{1b}[<0;5;12M")),
+            ("dialog press 4,1||; theirs", key_news("\u{1b}[<32;7;13M")),
+            ("dialog press 4,1 drag 6,2||; theirs", key_news("\u{1b}[<32;7;3M")),
+            ("dialog press 4,1 drag 6,2 drag 6,-8||; theirs", key_news("\u{1b}[<0;7;3m")),
+        ]), "[\"press 4,1\",\"drag 6,2\",\"drag 6,-8\"]\n")
+    }
+}
+
+// pi: "shows the newest dialog and returns to the one below"
+test "stage: the newest dialog has the keys, and the one below comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("stacked", staged("/stacked", [
+            ("dialog top 60 on []; theirs", key_news("1")),
+            ("dialog top 60 on [1]; theirs", key_news("q")),
+            ("dialog middle 60 on []; theirs", key_news("q")),
+            ("ours", .Chosen("a")),
+        ]), "top disposed\nmiddle disposed\n[\"select\",\"a\"]\n[\"a\",\"\",\"1\"]\n")
+        std.test.assert_eq_str("covered", staged("/covered", [
+            ("ours", .Yes),
+            ("dialog under 60 on []; theirs", key_news("q")),
+        ]), "under disposed\n[true,\"\"]\n")
+        std.test.assert_eq_str("closed by Serum", staged("/stacked", [
+            ("dialog top 60 on []; theirs", closing_news()),
+            ("ours", .Chosen("a")),
+        ]), "top disposed\nmiddle disposed\n[\"select\",\"a\"]\n[\"a\",null,null]\n")
+    }
+}
+
+test "stage: overlays say where they are, and the one on top has the keys" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("corner", staged("/overlay", [
+            ("overlay 1,39,20 overlay 20 on []|row 0; theirs", key_news("\u{1b}[<0;41;2M")),
+            ("overlay 1,39,20 overlay 20 on [(1,0)|row 0; theirs", key_news("q")),
+            ("ours", key_news("x")),
+        ]), "overlay disposed\n\"(1,0)\"\n")
+        std.test.assert_eq_str("two", staged("/two", [
+            ("overlay 1,2,30 low 30 off []; overlay 3,0,10 high 10 on|row 0; theirs", key_news("q")),
+            ("overlay 1,2,30 low 30 on []; theirs", key_news("b")),
+            ("overlay 1,2,30 low 30 on [b]; theirs", key_news("q")),
+        ]), "high disposed\nlow disposed\n[\"b\",\"\"]\n")
+        std.test.assert_eq_str("passive", staged("/passive", [
+            ("overlay 9,20,20 passive 20 on []; theirs", key_news("q")),
+        ]), "[false,false]\ntrue\nfalse\ntrue\npassive disposed\n\"\"\n")
+        std.test.assert_eq_str("narrow", staged("/narrow", [
+            ("overlay 9,20,20 narrow 20 on []; theirs", ScreenFacts { columns: 40, ..FACTS }.news()),
+            ("ours", FACTS.news()),
+            ("overlay 9,20,20 narrow 20 on []; theirs", key_news("q")),
+        ]), "narrow disposed\n\"\"\n")
+    }
+}
+
+test "stage: a header, a footer and widgets are drawn again when something changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions([STAGED])
+        let extensions = all.extensions
+        extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        let .Some(vm) = extensions.vm else {
+            std.test.assert_msg(false, "no engine")
+            return
+        }
+        let wrong = ""
+        extensions.reply(TO_SCENE, FACTS.news())
+        let _ = vm.look_in(mut wrong)
+        let seen: Vec<str> = []
+        let steps: Vec<(str, str, Option<ScreenFacts>)> = [
+            ("/around", "header \\e[1mmy header\\e[22m|expanded false; above tick 2; below below; footer main 2 ready 58; ours", .None),
+            ("", "header \\e[1mmy header\\e[22m|expanded true; above tick 2; below below; footer dev 2 ready 48; ours", .Some(ScreenFacts { columns: 50, expanded: true, branch: .Some("dev"), ..FACTS })),
+            ("/plain", "ours", .None),
+        ]
+        for (command, want, facts) in steps {
+            if !command.is_empty() { let _ = extensions.command(command, .None) }
+            if facts is .Some(now) { extensions.reply(TO_SCENE, now.news()) }
+            let now = ""
+            let tries: u64 = 0
+            while now != want && tries < 400 {
+                let _ = vm.look_in(mut wrong)
+                for shown in extensions.shown() {
+                    if shown is .Scene(scene) { now = scene_text(scene) }
+                    if shown is .Widget { key, lines, below } { seen.push("$key ${plain_lines(lines)} $below") }
+                }
+                tries += 1
+                if !waited() { break }
+            }
+            std.test.assert_eq_str("screen", now, want)
+        }
+        std.test.assert_eq_str("lines", std.text.join(seen, ", "), "tick - false, under - true, tick - false, under line false")
+    }
+}
+
+test "stage: what is in the prompt and whether tools are shown in full" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("editor", staged("/editor", []), "\"draft\"\n\"mine\"\ntrue\n")
+    }
+}
