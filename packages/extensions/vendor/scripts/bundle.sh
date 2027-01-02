@@ -15,6 +15,12 @@ import * as T from "typebox"; globalThis.__typebox=T;
 JS
 for name in sucrase typebox; do
     bun build "$name.js" --format=iife --minify --outfile="$name.min.js" >/dev/null
+    # An `import` finds other files than a `require` that somebody wrote, so it gets a name of its own.
+    if [ "$name" = sucrase ]; then
+        sed -e "s/require('\${/__import('\${/g" -e 's/= require("\${/= __import("${/g' -e 's/=> \${n}require`/=> ${n}__import`/' "$name.min.js" > renamed.js
+        [ "$(grep -o __import renamed.js | wc -l)" -eq 4 ]
+        mv renamed.js "$name.min.js"
+    fi
     upper=$(echo "$name" | tr '[:lower:]' '[:upper:]')
     doc=$(sed -n 1p "$out/$name.blood")
     {

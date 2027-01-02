@@ -1553,6 +1553,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `fs.watch` and `fs.watchFile` look at the files again and again, ten times a second for `watch`. Node is told by the system.
   - Different: a package's native code (`.node`) is refused by name, and there's no WebAssembly.
   - Different: one of Serum's tools, or a model, that an extension asks for while it loads is refused with a reason. pi answers.
+  - Different: whether a `.js` file is an older module is decided as in Node, by its code. jiti also goes by the words in its comments
+    and strings, and then runs it as strict code.
   - Different: a module that failed is run again by the next import. In pi that one gets an empty module.
   - Different: a host name outside ASCII is lower-cased and normalized, without the other replacements of UTS #46.
 - 2027-01-02 · `packages/extensions/toolshed.blood` and `packages/serum/extension_tools.blood`, **tools that extensions rebuild, and
