@@ -26,6 +26,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- `sourceInfo` says where each command, skill, prompt and tool really came from: your folders, the project's, a list in the
+  settings, a package with its name, or this run alone. Extensions and programs that use `--mode rpc` get it.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
 - An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
