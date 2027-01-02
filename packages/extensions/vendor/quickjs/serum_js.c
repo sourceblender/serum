@@ -4,6 +4,7 @@
 #include "quickjs.h"
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -48,7 +49,7 @@ typedef struct {
     Msg *error;            /* the last exception, "text\x01stack" */
     JSValue recv;          /* what answers go to, once a script took __recv's place */
     struct File *files;    /* what __sys() opened and nobody closed yet */
-    int has_terminal;      /* an extension took it with __terminal(true) */
+    int32_t wish;          /* the number of its __terminal(true), until it gives that back */
 } Vm;
 
 struct File **serum_js_files(JSContext *ctx) { return &((Vm *)JS_GetContextOpaque(ctx))->files; }
@@ -77,57 +78,90 @@ void serum_js_waited(JSContext *ctx, uint64_t ms) {
     if (vm->deadline_ms) vm->deadline_ms += ms;
 }
 
-/* The terminal of the program: whether a chat draws on it, how many scripts want it for something else, and whether the chat
- * has let go of it. */
+/* The terminal of the program. A chat draws on it, and lets go of it while scripts want it for something else. */
 static Lock terminal = LOCK_NEW;
-static int is_drawn, wanted, is_lent;
+static int is_drawn, is_lent, wanted;
+/* Grows with every wish, and when the chat starts or ends the lending itself: what was wanted before counts no more. */
+static int32_t wishes, settled;
+static atomic_int running;
 
+void serum_js_running(int change) { atomic_fetch_add(&running, change); }
+
+/* Whether a script waits for a program right now. */
+int32_t serum_js_waits(void) { return atomic_load(&running) > 0; }
+
+static void forget_wishes(void) {
+    wanted = 0;
+    settled = ++wishes;
+}
+
+/* A chat starts to draw, or doesn't any more. */
 void serum_js_drawn(int32_t on) {
     lock_take(&terminal);
     is_drawn = on;
     is_lent = 0;
+    forget_wishes();
     lock_give(&terminal);
 }
 
+/* The number of the last wish, while somebody wants it. */
 int32_t serum_js_wanted(void) {
     lock_take(&terminal);
-    int32_t out = is_drawn && wanted > 0;
+    int32_t out = is_drawn && wanted > 0 ? wishes : 0;
     lock_give(&terminal);
     return out;
 }
 
-/* 1 lends it. 0 takes it back, and says 0 when somebody wants it still. */
-int32_t serum_js_lend(int32_t on) {
+void serum_js_lend(void) {
     lock_take(&terminal);
-    int32_t done = on || wanted == 0;
-    if (done) is_lent = on;
+    is_lent = 1;
+    lock_give(&terminal);
+}
+
+/* Takes it back, and says 0 when somebody wants it still. With `force` nobody does any more. */
+int32_t serum_js_take_back(int32_t force) {
+    lock_take(&terminal);
+    if (force) forget_wishes();
+    int32_t done = wanted == 0;
+    if (done && !force) is_lent = 0;
     lock_give(&terminal);
     return done;
 }
 
 static void give_back(Vm *vm) {
-    if (!vm->has_terminal) return;
-    vm->has_terminal = 0;
+    if (!vm->wish) return;
     lock_take(&terminal);
-    wanted--;
+    if (vm->wish > settled) wanted--;
+    vm->wish = 0;
     lock_give(&terminal);
 }
 
-/* `__terminal(true)` is back once the chat has let go of it, `__terminal(false)` at once. */
+/* `__terminal(true)` is back once the chat has let go of it, `__terminal(false)` at once. `__terminal(text, is_error)` writes. */
 static JSValue js_terminal(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
     Vm *vm = JS_GetContextOpaque(ctx);
-    if (!argc || !JS_ToBool(ctx, argv[0])) { give_back(vm); return JS_UNDEFINED; }
-    if (vm->has_terminal) return JS_UNDEFINED;
-    vm->has_terminal = 1;
+    if (argc > 1) {
+        size_t len;
+        const char *text = JS_ToCStringLen(ctx, &len, argv[0]);
+        if (!text) return JS_EXCEPTION;
+        FILE *to = JS_ToBool(ctx, argv[1]) ? stderr : stdout;
+        fwrite(text, 1, len, to);
+        fflush(to);
+        JS_FreeCString(ctx, text);
+        return JS_UNDEFINED;
+    }
+    give_back(vm);
+    if (!argc || !JS_ToBool(ctx, argv[0])) return JS_UNDEFINED;
     uint64_t began = now_ms();
-    for (int is_first = 1;; is_first = 0) {
-        lock_take(&terminal);
-        if (is_first) wanted++;
-        int waits = is_drawn && !is_lent;
+    lock_take(&terminal);
+    vm->wish = ++wishes;
+    wanted++;
+    for (;;) {
+        int waits = is_drawn && !is_lent && vm->wish > settled;
         lock_give(&terminal);
         if (!waits || serum_js_is_over(ctx)) break;
         nap();
+        lock_take(&terminal);
     }
     serum_js_waited(ctx, now_ms() - began);
     return JS_UNDEFINED;

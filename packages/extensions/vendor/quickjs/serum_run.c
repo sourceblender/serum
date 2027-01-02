@@ -25,6 +25,7 @@ extern char **environ;
 /* Whether the script is to end now, and time that doesn't count as its own (serum_js.c). */
 int serum_js_is_over(JSContext *ctx);
 void serum_js_waited(JSContext *ctx, uint64_t ms);
+void serum_js_running(int change);
 
 typedef struct { uint8_t *data; size_t len, room; } Bytes;
 
@@ -204,6 +205,7 @@ JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         goto done;
     }
 
+    serum_js_running(1);
     int *ends[3] = { &in[1], &out[0], &err[0] };
     for (int i = 0; i < 3; i++) if (*ends[i] >= 0) fcntl(*ends[i], F_SETFL, O_NONBLOCK);
     if (!input_len) shut(&in[1]);
@@ -261,6 +263,7 @@ JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
             break;
         }
     }
+    serum_js_running(-1);
     serum_js_waited(ctx, clock_ms() - began);
     if (is_killed) {
         result = JS_ThrowInternalError(ctx, "interrupted");
