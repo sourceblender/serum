@@ -555,6 +555,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
   - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
     here, as they did before.
+- 2027-01-01 · `serum.proxy` (`packages/proxy/proxy.blood`): **proxies** (pi `core/http-dispatcher.ts`, and `undici`'s
+  `EnvHttpProxyAgent` under it). Our own code, as Blood's `http` knows no proxies. Everything Serum asks for goes this way:
+  models, sign-ins, lists, updates and MCP servers. For 72 of 75 addresses and environments that we ran pi 1.12.0 with, it
+  goes the same way, asks the proxy for the same and logs in alike. Notes:
+  - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in small letters first. Without `HTTPS_PROXY` the other one is for `https://`
+    too. `ALL_PROXY` doesn't count, as in pi. Plain `http://` goes through a tunnel as well.
+  - `httpProxy` in the user's settings is for what the environment doesn't name. A project's is never looked at.
+  - Different: a proxy's address may have a path or no `http://` before it, and one that can't be used is explained. pi ends with a
+    stack trace for those. Serum never shows an address that could have a password in it.
+  - Different: SOCKS is refused, as pi does for Bedrock. Its other providers do take a SOCKS5 proxy.
+  - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
+    `https://` address.
+  - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
+  - **An exception to our own rule on private addresses.** Without a proxy, a request that isn't allowed on private networks is
+    held to the address it goes to. Behind a proxy that rule isn't met: the proxy chooses the address and doesn't tell us. `https://`
+    proves the server's name and nothing about where it is, so a private server with a certificate that this machine trusts for the
+    name can be reached. Only what can be told beforehand is refused, before the proxy is called: plain `http://` by name, names
+    such as `localhost`, `box` or `x.internal`, and private addresses written as numbers. The provider's or the user's own settings
+    choose these servers, never an answer from one. Looking names up here and asking the proxy for the address instead would break
+    proxies that go by names, and networks that don't look up outside names. pi has no such rule at all.
+  - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
   - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
@@ -851,7 +872,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers.
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
-  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine and a proxy for the sign-in.
+  - Not here yet: `aws login`, MFA codes and the keys of an EC2 machine.
 - 2027-01-01 · `amazon_questions` in `packages/serum/auth_login.blood`: **signing in to Bedrock with something saved**, from `login`
   and `resolve` in pi's `providers/amazon-bedrock.ts`: a bearer token, an AWS profile, or whatever login there is. What is
   saved goes along with each request (`WireRequest.aws`), and a saved profile goes before keys in the environment. In twelve
@@ -1890,8 +1911,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
-  - Different: `serum update --force` is refused before anything changes, whatever it's for. pi updates packages first, or
-    only them without a word about the flag.
+  - Different: `serum update --force` is refused before anything changes, unless Serum has an update command of the
+    user's own. pi updates packages first, or only them without a word about the flag.
   - Different: unknown options and missing values are reported by Blood's `cli`, in its words.
   - Not there yet: `--models`.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
@@ -2119,6 +2140,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/self_update.blood`: **a command of your own for `serum update`**, from pi's
+  `getConfiguredSelfUpdateArgv` and `runConfiguredSelfUpdate` at `65caf26a5a`.
+  - Different: the variable is `SERUM_SELF_UPDATE_COMMAND`. A command meant for pi would install pi.
+  - Different: the chat tells of a new version only when Serum can be updated, by the installer or such a command.
 - 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
   `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
   - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.
@@ -2145,6 +2170,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   fetch those older than four hours. `/model` and `/scoped-models` open with what is saved and share requests that are on their way.
   - Different: when the model that was asked for isn't in a saved list, the chat fetches the lists before it starts. pi has a catalog built in.
   - Different: what is shared is each request, not the whole refresh. When whoever sent one is stopped, the next who waits sends it again.
+    A search that an extension starts by itself is never shared. It ends an earlier one, as before.
   - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
   - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
     Serum doesn't pass for pi. models.dev and the providers say the same things first hand.

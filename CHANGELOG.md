@@ -14,6 +14,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
 - After `/resume`, the chat says "Resumed session".
@@ -181,6 +182,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
   lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
 - Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
+- `SERUM_SELF_UPDATE_COMMAND`, or `selfUpdateCommand` in the settings, is what `serum update` runs instead of the installer, for a
+  Serum that came from somewhere else.
 
 ### Fixed
 
