@@ -1,0 +1,189 @@
+/// serum.ai — Claude without a key, for programs on a server (pi `getAnthropicFederation` in `api/anthropic-messages.ts`).
+///
+/// The server's own platform, such as Kubernetes, writes a token into a file that says who the program is. Anthropic
+/// gives a token for an hour or so in return, if a rule in the Claude Console allows it. Pi leaves that to
+/// Anthropic's library, and this follows what the library does (`lib/credentials`).
+namespace serum.ai
+
+/// Stands where a key would be: get a token for this program's identity.
+pub const WORKLOAD_LOGIN: str = "anthropic-workload-identity"
+
+/// Anthropic's limit for the token of the platform.
+const IDENTITY_MAX: u64 = 16_384
+/// A token with less time than this is never sent, and one with less than the second is renewed if that works.
+const WORKLOAD_MUST_RENEW_S: i64 = 30
+const WORKLOAD_MAY_RENEW_S: i64 = 120
+const TOLD_MAX: u64 = 2_000
+
+/// Who this program is, by the names of Anthropic's variables.
+pub struct Workload {
+    pub rule: str,
+    pub organization: str,
+    /// The file with the token of the platform. It's read each time, because platforms replace it.
+    pub token_file: str,
+    /// These two may be empty.
+    pub account: str = "",
+    pub workspace: str = "",
+}
+
+/// What the environment says, if the three it takes are there.
+pub fn workload_login() -> Option<Workload> needs { std.sys.Env } {
+    let found = Workload {
+        rule: std.sys.Env.var("ANTHROPIC_FEDERATION_RULE_ID") ?? "",
+        organization: std.sys.Env.var("ANTHROPIC_ORGANIZATION_ID") ?? "",
+        token_file: std.sys.Env.var("ANTHROPIC_IDENTITY_TOKEN_FILE") ?? "",
+        account: std.sys.Env.var("ANTHROPIC_SERVICE_ACCOUNT_ID") ?? "",
+        workspace: std.sys.Env.var("ANTHROPIC_WORKSPACE_ID") ?? "",
+    }
+    if found.rule.is_empty() || found.organization.is_empty() || found.token_file.is_empty() { .None } else { .Some(found) }
+}
+
+/// Whether `key` isn't a key, but says which login a request is made with.
+pub fn is_login_mark(key: str) -> bool {
+    key == AWS_LOGIN || key == GOOGLE_LOGIN || key == WORKLOAD_LOGIN
+}
+
+struct WorkloadToken {
+    /// The address it's for. No other gets it.
+    base: str = "",
+    token: str = "",
+    ends_at: i64 = 0,
+}
+
+/// Puts a token into each request that asks for one, and sends it on. Tokens are never written down. `login` is from
+/// [`workload_login`]: a request can be on another thread, where the environment can't be read.
+pub layer Wire.Federated(login: Option<Workload>): Wire needs { Wire, Fetch, std.sys.Fs, std.sys.Clock } {
+    let kept: std.sync.Shared<std.sync.Mutex<WorkloadToken>> = std.sync.Shared.new_mutex(WorkloadToken {})
+
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let .Some(base) = request.workload else { return Wire.send(request, stop, on_head, on_event) }
+        let .Some(who) = login else { return WireOutcome { failure: Option.Some("No API key for provider: anthropic") } }
+        let held = kept.with_mutex { one => one.clone() }
+        let left = if held.base == base { held.ends_at - std.time.wall_ns() / 1_000_000_000 } else { 0i64 }
+        if left <= WORKLOAD_MAY_RENEW_S {
+            match workload_token(who, base, request, stop) {
+                .Ok(fresh) => {
+                    held = fresh.clone()
+                    kept.with_mutex { one => one = held.clone() }
+                },
+                .Err(why) => if left <= WORKLOAD_MUST_RENEW_S { return WireOutcome { failure: Option.Some(why.clone()) } },
+            }
+        }
+        let headers = request.headers.filter { header => header.0 != "anthropic-beta" }
+        headers.push(("authorization", "Bearer ${held.token}"))
+        headers.push(("anthropic-beta", with_oauth_beta(request.headers)))
+        // A new token is used once however short it lasts, as in pi: the server's clock says whether it still counts.
+        let outcome = Wire.send(WireRequest { headers, ..request.clone() }, stop, on_head, on_event)
+        if outcome.status == 401 {
+            // Taken back early. The next request gets another.
+            kept.with_mutex { one => one = WorkloadToken {} }
+        }
+        outcome
+    }
+}
+
+/// The betas of a request, with the one that lets a token in.
+fn with_oauth_beta(headers: Vec<(str, str)>) -> str {
+    let out = ""
+    for header in headers {
+        if header.0 == "anthropic-beta" { out = header.1.clone() }
+    }
+    if out.split(",").any({ one => one.trim() == OAUTH_BETA }) { out } else if out.is_empty() { OAUTH_BETA.clone() } else { "$out,$OAUTH_BETA" }
+}
+
+const OAUTH_BETA: str = "oauth-2025-04-20"
+
+/// A new token from `base`, or why there's none.
+fn workload_token(who: Workload, base: str, request: WireRequest, stop: Option<std.tasks.CancelToken>) -> Result<WorkloadToken, str> needs { Fetch, std.sys.Fs, std.sys.Clock } {
+    if !keeps_secret(base) {
+        return .Err("The identity token is only sent over https, and the address of Anthropic is $base.")
+    }
+    let text = std.sys.Fs.read_text(who.token_file) ?? return .Err("Can't read the identity token in ${who.token_file} (ANTHROPIC_IDENTITY_TOKEN_FILE).")
+    let proof = (if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }).trim().clone()
+    if proof.is_empty() {
+        return .Err("The identity token file ${who.token_file} is empty.")
+    }
+    if proof.len() > IDENTITY_MAX {
+        return .Err("The identity token in ${who.token_file} has ${(proof.len() + 1023) / 1024} KiB. Anthropic takes 16 at most.")
+    }
+    let asked: Vec<(str, std.json.Value)> = []
+    for (name, value) in [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+        ("assertion", proof.clone()),
+        ("federation_rule_id", who.rule.clone()),
+        ("organization_id", who.organization.clone()),
+        ("service_account_id", who.account.clone()),
+        ("workspace_id", who.workspace.clone()),
+    ].to_vec() {
+        if !value.is_empty() { asked.push((name.clone(), std.json.Value.Str { value: value.clone() })) }
+    }
+    let parts = asked.map { one => "${litellm_json_string(one.0)}:${one.1.encode()}" }
+    let answer = Fetch.get(FetchRequest {
+        url: "$base/v1/oauth/token",
+        json: litellm_json_object(parts),
+        headers: [("anthropic-beta", "$OAUTH_BETA,oidc-federation-2026-04-01")],
+        allow_http: request.allow_http,
+        allow_private_ips: request.allow_private_ips,
+    }, stop)
+    if answer.failure is .Some(why) {
+        // In these words a prompt is tried again.
+        return .Err("Connection error: Anthropic's sign-in didn't answer ($why)")
+    }
+    if answer.status < 200 || answer.status > 299 {
+        return .Err("Token exchange failed with status ${answer.status}${request_mark(answer)}: ${safe_part(answer.body, proof)}${if answer.status == 401 { rule_hint(who) } else { "" }}")
+    }
+    let said = std.json.Value.parse(answer.body) ?? return .Err("Anthropic's sign-in answered with something other than JSON.")
+    let token = litellm_string_field(said, "access_token")
+    if token.is_empty() {
+        return .Err("Anthropic's sign-in gave no token: ${safe_part(answer.body, proof)}")
+    }
+    let kind = litellm_string_field(said, "token_type")
+    if !kind.is_empty() && std.text.lower(kind) != "bearer" {
+        return .Err("Anthropic's sign-in gave a token of a kind that Serum can't use: \"$kind\"")
+    }
+    let .Some(lasts) = seconds_in(said) else { return .Err("Anthropic's sign-in didn't say how long its token lasts: ${safe_part(answer.body, proof)}") }
+    .Ok(WorkloadToken { base: base.clone(), token, ends_at: std.time.wall_ns() / 1_000_000_000 + lasts })
+}
+
+/// What a 401 mostly means.
+fn rule_hint(who: Workload) -> str {
+    let more = if who.workspace.is_empty() { " If the rule is for several workspaces, set ANTHROPIC_WORKSPACE_ID." } else { "" }
+    " Check that the federation rule matches the identity token.$more The Claude Console lists the attempts on its Workload identity page."
+}
+
+/// The server's number for a request, for asking Anthropic about it.
+fn request_mark(answer: Fetched) -> str {
+    for header in answer.headers {
+        if std.text.lower(header.0) == "request-id" { return " (request-id ${header.1})" }
+    }
+    ""
+}
+
+/// How long the token lasts. A number may also be written as text.
+fn seconds_in(said: std.json.Value) -> Option<i64> {
+    let .Some(found) = litellm_json_field(said, "expires_in") else { return .None }
+    if found.is_null() { return .Some(0) }
+    let text = found.as_str() ?? found.encode()
+    let seconds = std.num.parse_f64(text.trim()) catch { std.Malformed { .. } => return .None }
+    // More than a hundred years is as good as forever.
+    if seconds >= 0.0 && seconds < 3_155_760_000.0 { .Some(seconds.to_i64()) } else if seconds > 0.0 { .Some(3_155_760_000) } else { .Some(0) }
+}
+
+/// Of a refusal only what OAuth says an error is made of, as the rest may repeat what was sent.
+fn safe_part(body: str, proof: str) -> str {
+    let said = std.json.Value.parse(body) ?? {
+        let plain = body.replace(proof, "…")
+        return if plain.len() <= TOLD_MAX { plain } else { "${plain[0..plain.floor_char_boundary(TOLD_MAX)]}…" }
+    }
+    let parts: Vec<str> = []
+    for name in ["error", "error_description", "error_uri"] {
+        if litellm_json_field(said, name) is .Some(found) { parts.push("${litellm_json_string(name)}:${found.encode()}") }
+    }
+    litellm_json_object(parts).replace(proof, "…")
+}
+
+/// Whether nobody on the way can read what is sent to `base`.
+fn keeps_secret(base: str) -> bool {
+    let url = std.url.parse(base) ?? return false
+    url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].to_vec().contains(url.host))
+}
