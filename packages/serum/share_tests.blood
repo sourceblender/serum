@@ -1,0 +1,145 @@
+/// `/share`, with a GitHub CLI and a Radius that are made up. Pi's cases are in `test/session-share.test.ts` and
+/// `test/export-jsonl-share.test.ts`.
+namespace serum
+
+/// Notes what it's asked and keeps the page it gets. `GIST` and `LOGGED_IN` are put in by the test.
+const FAKE_GH: str = r#"#!/bin/sh
+echo "$@" | sed 's|/.*/serum-share-[0-9a-f]*/|TMP/|' >> HOME/asked
+case "$1" in
+auth) exit LOGGED_IN ;;
+gist) for last; do :; done; cp "$last" HOME/page.html; ls -l "$last" | cut -c1-10 >> HOME/asked; GIST ;;
+esac
+"#
+
+/// What comes of `/share` in a chat with one message.
+struct ShareSaid {
+    good: bool,
+    text: str,
+    /// What the GitHub CLI was asked.
+    gh: str = "",
+    requests: Vec<serum.ai.FetchRequest> = [],
+}
+
+fn shared_talk(home: str, settings: str, gh: Option<(str, str)>, env: Vec<(str, str)>, answers: Vec<serum.ai.Fetched>, has_messages: bool = true, stopped: bool = false) -> ShareSaid needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks, serum.extensions.JsSys } fails { std.Malformed, std.json.Bad, std.os.Errno, std.sys.IoError, std.sys.Nonzero, serum.sessions.SessionError, NoTalk } {
+    let (agent, bin) = (std.path.join(home, ".serum/agent"), std.path.join(home, "bin"))
+    for folder in [agent.clone(), bin.clone(), std.path.join(home, "work")] { std.sys.Fs.make_dir_all(folder)? }
+    std.sys.write_text(std.path.join(agent, "settings.json"), settings)?
+    for old in ["asked", "page.html"] { let _ = try std.sys.Fs.remove(std.path.join(home, old)) }
+    let program = std.path.join(bin, "gh")
+    let _ = try std.sys.Fs.remove(program)
+    if gh is .Some((logged_in, gist)) {
+        std.sys.write_text(program, FAKE_GH.replace("HOME", home).replace("LOGGED_IN", logged_in).replace("GIST", gist))?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["+x", program.clone()].to_vec(), ..std.sys.command("/bin/chmod") })?
+    }
+    let variables: Vec<(str, str)> = [("HOME", home.clone()), ("PATH", if gh.is_none() { bin.clone() } else { "$bin:/usr/bin:/bin" })]
+    variables.append_cloned(env)
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let session = serum.sessions.memory_session(std.path.join(home, "work"), serum.sessions.NewSession {}, [])?
+    if has_messages { let _ = session.add_message(std.json.Value.parse(r#"{"role":"user","content":"read the plan","timestamp":1}"#)?)? }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(variables)?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Fetch.Canned(answers.clone(), asked.share()), serum.ai.Wire.Canned(serum.ai.wire_script([])), serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+        let talk = open_talk(RunOptions { no_mcp: true, session: SessionAsk { unsaved: true }, mode: "tui" }, .Some(session))?
+        let interrupt = Interrupt.watch()?
+        if stopped { interrupt.stop() }
+        let (good, text) = talk.share("", mut interrupt)
+        let _ = interrupt.close()?
+        ShareSaid { good, text, gh: (std.sys.Fs.read_text(std.path.join(home, "asked")) ?? "").trim().replace("\n", "|"), requests: asked.with_mutex { all => all.filter { one => one.url.contains("artifacts") } } }
+    }
+}
+
+const GOOD_GIST: str = "echo '- Creating gist...' >&2; echo https://gist.github.com/ann/abc123"
+const SECRET_GIST: str = "auth status|gist create --public=false TMP/session.html|-rw-------"
+const ARTIFACT: str = r#"{"artifact":{"canonical_url":"https://radius.pi.dev/a/1"}}"#
+
+test "share: a secret gist, with the page that the viewer looks for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-share-test")?
+        defer { let _ = try home.close() }
+        let path = home.path().clone()
+        let nothing: Vec<(str, str)> = []
+        // A wish for a gist counts with a key for Radius too, and nobody asks Radius then.
+        for (settings, env, viewer) in [
+            ("{}", nothing.clone(), "https://pi.dev/session/"),
+            (r#"{"sessionShareDestination":"gist"}"#, [("RADIUS_API_KEY", "sk-r"), ("SERUM_SHARE_VIEWER_URL", "https://see.example.com/")].to_vec(), "https://see.example.com/"),
+        ] {
+            let said = shared_talk(path, settings, .Some(("0", GOOD_GIST)), env, [])?
+            std.test.assert_eq_str("said", said.text, "Share URL: $viewer#abc123\nGist: https://gist.github.com/ann/abc123\nAnyone with one of these links can read it. To take it back: gh gist delete abc123")
+            std.test.assert_eq_str("gh", said.gh, SECRET_GIST)
+            assert said.good && said.requests.is_empty()
+            let page = std.sys.Fs.read_text(std.path.join(path, "page.html"))?
+            assert page.contains("<head") && page.contains("pi-share-base-url")
+        }
+        // The page isn't left behind.
+        assert !std.sys.Fs.list(std.sys.temp_dir())?.any { one => one.name.starts_with("serum-share-") && !one.name.starts_with("serum-share-test") }
+    }
+}
+
+test "share: what can go wrong with a gist is said" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-share-test")?
+        defer { let _ = try home.close() }
+        let none: Option<(str, str)> = .None
+        for (gh, want, asked) in [
+            (Option.Some(("1", GOOD_GIST)), "GitHub CLI is not logged in. Run 'gh auth login' first.", "auth status"),
+            (Option.Some(("0", "echo 'HTTP 403: no gists' >&2; exit 1")), "Failed to create gist: HTTP 403: no gists", SECRET_GIST),
+            (Option.Some(("0", "exit 1")), "Failed to create gist: Unknown error", SECRET_GIST),
+            (Option.Some(("0", "echo done")), "Failed to parse gist ID from gh output", SECRET_GIST),
+            (none, "GitHub CLI (gh) is not installed. Install it from https://cli.github.com/", ""),
+        ] {
+            let said = shared_talk(home.path(), "{}", gh, [], [])?
+            std.test.assert_eq_str(want, "${said.good} ${said.text} ${said.gh}", "false $want $asked")
+        }
+        let empty = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), [], [], false)?
+        std.test.assert_eq_str("empty", "${empty.text}${empty.gh}", "Nothing to share yet - start a conversation first")
+        let stopped = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), [], [], true, true)?
+        std.test.assert_eq_str("stopped", "${stopped.text}${stopped.gh}", SHARE_STOPPED)
+    }
+}
+
+test "share: with a login to Radius its organization gets the session, and never a gist instead" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-share-test")?
+        defer { let _ = try home.close() }
+        let key = [("RADIUS_API_KEY", "sk-r")].to_vec()
+        for (settings, status, body, want) in [
+            ("{}", 201u16, ARTIFACT, "true Share URL: https://radius.pi.dev/a/1\nYour Radius organization can read it."),
+            (r#"{"sessionShareDestination":"radius"}"#, 201u16, ARTIFACT, "true Share URL: https://radius.pi.dev/a/1\nYour Radius organization can read it."),
+            ("{}", 403u16, r#"{"error":"no \u001b[31mplan"}"#, "false Failed to upload Radius artifact: "),
+            ("{}", 500u16, "oops", "false Failed to upload Radius artifact: HTTP 500"),
+            ("{}", 200u16, "{}", "false Failed to upload Radius artifact: HTTP 200"),
+            ("{}", 200u16, r#"{"artifact":{"canonical_url":"javascript:x"}}"#, "false Failed to upload Radius artifact: HTTP 200"),
+        ] {
+            let said = shared_talk(home.path(), settings, .Some(("0", GOOD_GIST)), key, [serum.ai.Fetched { status, body: body.clone() }])?
+            let told = "${said.good} ${said.text}"
+            if status == 403 { assert told.starts_with(want) && told.contains("plan") && !told.contains("\u{1b}") } else { std.test.assert_eq_str("$status", told, want) }
+            assert said.gh.is_empty() && said.requests.len() == 1
+            let sent = said.requests[0]
+            assert sent.url == "https://radius.pi.dev/v1/artifacts?visibility=organization&title=Serum%20session" && sent.api_key == "sk-r"
+            let lines = sent.lines.trim().split("\n")
+            let (message, last) = (json(lines[lines.len() - 2]), json(lines[lines.len() - 1]))
+            assert sent.lines.contains("read the plan") && saved_text(last, "type") == "custom" && saved_text(last, "customType") == "pi.share"
+            assert saved_text(last, "parentId") == saved_text(message, "id") && saved_text(last, "id").len() == 8 && !saved_text(last, "timestamp").is_empty()
+            let data = field_value(last, "data")
+            let tools = saved_items(data, "tools").map { tool => "${saved_text(tool, "name")}${if saved_text(tool, "description").is_empty() || !field_value(tool, "parameters").is_object() { "?" } else { "" }}" }
+            assert saved_text(data, "systemPrompt").contains("You are powered by the model") && std.text.join(tools, " ").starts_with("read bash edit write")
+        }
+        // Without one, or with a key that is for somewhere else, there is none for Radius.
+        let none = shared_talk(home.path(), r#"{"sessionShareDestination":"radius"}"#, .Some(("0", GOOD_GIST)), [], [])?
+        std.test.assert_eq_str("none", "${none.text}${none.gh}", "Radius authentication is not configured. Run '/login radius' first.")
+        std.sys.write_text(std.path.join(home.path(), ".serum/agent/models.json"), r#"{"providers":{"radius":{"baseUrl":"https://gate.example.com/v1"}}}"#)?
+        let moved = shared_talk(home.path(), "{}", .Some(("0", GOOD_GIST)), key, [])?
+        assert moved.good && moved.requests.is_empty() && moved.gh == SECRET_GIST
+    }
+}
+
+test "share: the chat says what came of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-share-test")?
+        defer { let _ = try home.close() }
+        let session = serum.sessions.memory_session(home.path(), serum.sessions.NewSession {}, [])?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", home.path().clone())])?) } {
+            let (shown, _) = served([ChatCommand.Share("")], .None, "chat.ts", .None, LOOK_NS, "", .Some(session))
+            std.test.assert_msg(std.text.join(shown, "|").contains("Nothing to share yet"), std.text.join(shown, "|"))
+        }
+    }
+}
