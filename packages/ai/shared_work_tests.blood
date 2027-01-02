@@ -1,0 +1,92 @@
+/// Tests for lists that several callers fetch at once (pi `test/model-catalog-refresh.test.ts`).
+namespace serum.ai
+
+/// How many requests there were, and whether they are answered yet.
+struct Gate {
+    asked: u64 = 0,
+    open: bool = false,
+}
+
+/// Answers when the gate opens, or fails when the caller is stopped.
+layer Fetch.Waiting(gate: std.sync.Shared<std.sync.Mutex<Gate>>): Fetch needs { std.tasks.Tasks } {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let number = gate.with_mutex { mut g => g.asked += 1; g.asked }
+        let .Some(stop) = cancel else { return Fetched {} }
+        loop {
+            if stop.wait_timeout(1_000_000) { return Fetched { failure: .Some("aborted") } }
+            if gate.with_mutex({ g => g.open }) { return Fetched { status: 200, body: "answer $number of ${request.url}" } }
+        }
+    }
+}
+
+fn waiting_for(all: std.sync.Shared<std.sync.Mutex<SharedWork>>, key: str) -> u64 {
+    all.with_mutex { state => if state.going.lookup(key) is .Some(going) { going.waiting } else { 0 } }
+}
+
+test "shared work: who comes second waits for the first, and a stopped one leaves the others alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let all = no_work()
+        defer forget_work(move all)
+        let (stays, leaves) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+        defer stays.close()
+        defer leaves.close()
+        assert wait_for_turn(all, "lists", stays.token()) is .Work
+        scope {
+            let patient = fork { wait_for_turn(all, "lists", stays.token()) }
+            let hasty = fork { wait_for_turn(all, "lists", leaves.token()) }
+            loop { if waiting_for(all, "lists") == 2 || stays.token().wait_timeout(1_000_000) { break } }
+            // Something else has nobody doing it.
+            assert wait_for_turn(all, "others", stays.token()) is .Work
+            leaves.cancel()
+            assert hasty.join_ok() is .Stopped
+            assert waiting_for(all, "lists") == 1
+            finish_work(all, "lists", .Some(WorkResult { failed: [("house", "no answer")] }))
+            let .Done(result) = patient.join_ok() else { fail std.Malformed { at: 0 } }
+            assert result.failed == [("house", "no answer")].to_vec()
+        }
+        assert all.with_mutex { state => state.done.is_empty() && state.going.lookup("lists").is_none() }
+        // It's over, so the next one asks again.
+        assert wait_for_turn(all, "lists", stays.token()) is .Work
+    }
+}
+
+test "shared work: when the one that does it is stopped, one of those who wait takes over" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let all = no_work()
+        defer forget_work(move all)
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        assert wait_for_turn(all, "lists", stop.token()) is .Work
+        scope {
+            let next = fork { wait_for_turn(all, "lists", stop.token()) }
+            loop { if waiting_for(all, "lists") == 1 || stop.token().wait_timeout(1_000_000) { break } }
+            finish_work(all, "lists", .None)
+            assert next.join_ok() is .Work
+        }
+    }
+}
+
+test "a list that two fetch at once is asked for once, and a stopped one doesn't take it from the other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let gate = std.sync.Shared.new_mutex(Gate {})
+        defer std.sync.Shared.release_mutex(move gate)
+        let (stays, leaves) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+        defer stays.close()
+        defer leaves.close()
+        let list = FetchRequest { url: "https://lists.test/all.json" }
+        provide { Fetch.Waiting(gate) } { provide { Fetch.Together } {
+            scope {
+                let first = fork { Fetch.get(list, .Some(stays.token())) }
+                loop { if gate.with_mutex({ g => g.asked }) == 1 || stays.token().wait_timeout(1_000_000) { break } }
+                leaves.cancel()
+                let second = fork { Fetch.get(list, .Some(leaves.token())) }
+                assert second.join_ok().failure == .Some("stopped")
+                assert gate.with_mutex { g => g.asked } == 1
+                gate.with_mutex { mut g => g.open = true }
+                std.test.assert_eq_str("first", first.join_ok().body, "answer 1 of https://lists.test/all.json")
+                // It's over, so the next one asks again. A form is never shared.
+                std.test.assert_eq_str("next", Fetch.get(list, .Some(stays.token())).body, "answer 2 of https://lists.test/all.json")
+            }
+        } }
+    }
+}

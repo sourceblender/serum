@@ -185,7 +185,8 @@ and Alt+Up/Down changes the order. Esc applies a changed choice to this conversa
 and leaves an unchanged choice alone.
 Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
 conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
-only matching models.
+only matching models. The list opens with the models Serum knows and takes newer
+ones in while you look. What you changed stays.
 
 The two lines at the bottom show the folder, its git branch and the session's name, and then what the session
 has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how much of the last prompt came from
