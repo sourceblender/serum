@@ -146,6 +146,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
 
@@ -160,6 +161,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 - When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
   A question with a time limit counts down.
+- Extensions can bring a prompt editor of their own, such as one with Vim keys (`ctx.ui.setEditorComponent`), add to what Tab and
+  the list above the prompt offer (`addAutocompleteProvider`), and listen to every key (`onTerminalInput`). A component can say
+  what it waits for (`blocked`), and your terminal is told.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
@@ -253,6 +257,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
 - `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
   does the page in RPC.
+- Over RPC, extensions can ask the client and show it things: `select`, `confirm`, `input`, `editor`, notices, statuses, widgets
+  and titles. They also hear when somebody is being waited for (`ui_prompt_start` and `ui_prompt_end`).
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
 - `install.sh` installs a released Serum without Blood, and `serum update` brings in the newest release. `serum chat` says when
   there is one; `SERUM_SKIP_VERSION_CHECK` or `SERUM_OFFLINE` keeps it from looking.
