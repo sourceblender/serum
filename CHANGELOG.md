@@ -14,6 +14,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
   get Serum's name as well. Headers in `models.json` go first.
+- Programs that Serum starts can tell: `AI_AGENT=serum` and `SERUM_CODING_AGENT=true` are set for them.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
   session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
 - When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
