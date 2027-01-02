@@ -1,0 +1,126 @@
+/// Tests for the code of a sign-in on another device (pi `test/login-dialog-device-code.test.ts` and
+/// `test/suite/regressions/5433-extension-oauth-prompt-input.test.ts`). No page is opened and no clipboard touched.
+namespace serum
+
+const DEVICE_PAGE: str = "https://example.com/device"
+
+fn code_question(id: str = "1", opens: bool = true, copies: bool = true) -> serum.extensions.Question {
+    serum.extensions.Question { id: id.clone(), extension: "corp", ask: .Code { title: "$DEVICE_PAGE\nEnter code: ABCD-EFGH", page: DEVICE_PAGE, code: "ABCD-EFGH", opens, copies } }
+}
+
+fn code_screen(opens: bool = true, copies: bool = true) -> ChatScreen {
+    let screen = ChatScreen { editing: true, bindings: EditorBindings.parse("", "{}") }
+    screen.questions.ask(code_question("1", opens, copies))
+    screen
+}
+
+fn code_drawn(mut screen: ChatScreen) -> str {
+    let app = tui.TestApp.new<ChatEvent>(100, 24)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+/// Opens nothing, and notes what it would have.
+layer Hands.Noting(move pages: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Hands {
+    fn open_page(url: str) { pages.with_mutex { mut all => all.push(url.clone()) } }
+
+    fn take_keys(_about: str) -> bool { false }
+
+    fn typed() -> Option<str> { .None }
+
+    fn leave_keys() {}
+}
+
+/// What is said after `use`, the pages it opened, and what it gave to the clipboard, which works or not.
+fn code_used(use: CodeUse, has_clipboard: bool) -> (str, str, str) needs { std.sys.Fs } fails { std.Malformed } {
+    let vars = std.sys.EnvMap.from([("HOME", "/home")])?
+    let pages = std.sync.Shared.new_mutex<Vec<str>>([])
+    let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+    let answers: Vec<(str, Vec<u8>)> = if has_clipboard { [(PBCOPY, [])] } else { [] }
+    let said = provide { std.sys.MemFs, std.sys.Env.Fixed(vars.clone()), std.sys.Stdio.Capture, std.sys.Random.Fixed, Hands.Noting(pages.share()), ClipboardPrograms.Scripted(answers, [], ran.share()) } { use.go(true) }
+    let (opened, copied) = (pages.with_mutex { all => std.text.join(all, "|") }, ran.with_mutex { all => std.text.join(all, "|") })
+    std.sync.Shared.release_mutex(move pages)
+    std.sync.Shared.release_mutex(move ran)
+    (said, opened, copied)
+}
+
+test "the page is opened and the code copied once, after the user confirms" {
+    provide { std.sys.Host } {
+        let enter = pressed(terminal.KEY_ENTER)
+        let screen = code_screen()
+        let before = code_drawn(mut screen)
+        for want in [DEVICE_PAGE, "Enter code: ABCD-EFGH", "(Enter to open browser and copy code)", "Waiting for authentication..."] { std.test.assert_msg(before.contains(want), before) }
+        assert screen.code_to_use(pressed('x')).is_none()
+        let .Some(use) = screen.code_to_use(enter) else { std.test.assert_msg(false, "Enter does nothing"); return }
+        let (said, opened, copied) = code_used(use, true)?
+        std.test.assert_eq_str("done", "$said|$opened|$copied", "Code copied to clipboard|$DEVICE_PAGE|$PBCOPY < ABCD-EFGH (5000)")
+        screen.questions.used_code = use.id
+        screen.questions.code_said = said
+        // The second Enter does nothing, and doesn't answer either.
+        assert screen.code_to_use(enter).is_none() && question_key(mut screen.questions, enter, []).is_none()
+        let after = code_drawn(mut screen)
+        assert after.contains("Code copied to clipboard") && after.contains("Enter code: ABCD-EFGH") && after.contains("Waiting for authentication...") && !after.contains("to open browser")
+        // Another code is another matter.
+        screen.questions.withdraw("1")
+        screen.questions.ask(code_question("2"))
+        assert screen.code_to_use(enter).is_some()
+    }
+}
+
+test "a provider can be against opening the page or copying the code" {
+    provide { std.sys.Host } {
+        let enter = pressed(terminal.KEY_ENTER)
+        let cases: Vec<(bool, bool, str, str)> = [(true, false, "(Enter to open browser)", "Browser open requested|$DEVICE_PAGE|"), (false, true, "(Enter to copy code)", "Code copied to clipboard||$PBCOPY < ABCD-EFGH (5000)")]
+        for (opens, copies, hint, want) in cases {
+            let screen = code_screen(opens, copies)
+            let drawn = code_drawn(mut screen)
+            std.test.assert_msg(drawn.contains(hint), drawn)
+            let .Some(use) = screen.code_to_use(enter) else { std.test.assert_msg(false, hint); return }
+            let (said, opened, copied) = code_used(use, true)?
+            std.test.assert_eq_str(hint, "$said|$opened|$copied", want)
+        }
+        let neither = code_screen(false, false)
+        let drawn = code_drawn(mut neither)
+        assert neither.code_to_use(enter).is_none() && !drawn.contains("(Enter") && drawn.contains("Waiting for authentication...")
+    }
+}
+
+test "without a browser or a clipboard the code can still be entered by hand, and Esc gives up" {
+    provide { std.sys.Host } {
+        let screen = code_screen()
+        let .Some(use) = screen.code_to_use(pressed(terminal.KEY_ENTER)) else { std.test.assert_msg(false, "Enter does nothing"); return }
+        let (said, opened, _) = code_used(use, false)?
+        std.test.assert_eq_str("failed", "$said|$opened", "Copy code manually|$DEVICE_PAGE")
+        screen.questions.used_code = use.id
+        screen.questions.code_said = said
+        let drawn = code_drawn(mut screen)
+        for want in [DEVICE_PAGE, "Enter code: ABCD-EFGH", "Copy code manually", "Waiting for authentication..."] { std.test.assert_msg(drawn.contains(want), drawn) }
+        assert question_key(mut screen.questions, pressed(terminal.KEY_ESCAPE), []) is .Some(("1", .Cancelled))
+        assert screen.code_to_use(pressed(terminal.KEY_ENTER)).is_none()
+    }
+}
+
+test "an extension's code is shown while it waits, and goes when the login is there or something else is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-device")?
+        defer { let _ = try home.close() }
+        let domain = "Enterprise domain (blank for device.test)"
+        let code = "asks: https://device.test/go%1B]52\nEnter code: ABCD-EFGH"
+        let saved = "Logged in to Device. Credentials saved to ~/.serum/agent/auth.json"
+        let cases: Vec<(str, Vec<Option<serum.extensions.Reply>>, str)> = [
+            // Nobody answers the code: it's withdrawn.
+            ("", [.Some(.Line("")), .None], "$code +page +copy (auth)|withdrawn|$saved"),
+            ("page", [.Some(.Line("page")), .None], "$code +page (auth)|withdrawn|$saved"),
+            // What was shown and answered before stays with the next question.
+            ("ask", [.Some(.Line("ask")), .None, .Some(.Line("mine"))], "$code +page +copy (auth)|withdrawn|$code\nName this login: (auth)|$saved"),
+        ]
+        for (name, answers, want) in cases {
+            let said = std.text.join(brought_talk(home.path(), [.LogIn("device")], answers)?, "|").replace("signs_in ", "")
+            std.test.assert_msg(said.contains(domain) && said.contains(want), "$name: $said")
+        }
+        // Giving up ends it, also when the extension doesn't listen.
+        let never: Vec<Option<serum.extensions.Reply>> = [.Some(.Line("never")), .Some(.Cancelled)]
+        let said = std.text.join(brought_talk(home.path(), [.LogIn("device")], never)?, "|").replace("signs_in ", "")
+        std.test.assert_msg(said.contains("asks: file:///tmp/a b\nEnter code: WXYZ (auth)") && said.contains(LOGIN_STOPPED) && !said.contains("Logged in"), said)
+    }
+}

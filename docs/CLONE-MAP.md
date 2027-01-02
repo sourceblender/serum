@@ -2162,6 +2162,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · Login and logout in a single chat (M37).
+  - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
+    (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
+    The lock on `auth.json` protects concurrent writes. It gives no ordering guarantee for entire login flows across callers.
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
