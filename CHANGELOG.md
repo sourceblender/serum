@@ -37,6 +37,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
+- `/reload` reads settings, keys, extensions, skills, prompts, themes and context files again without leaving the
+  conversation. Extensions have it as `ctx.reload()`.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
@@ -203,6 +205,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Up and Down remember the prompt column across short lines and wrapped rows.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- The prompt borders follow the current thinking level and switch to the shell color for `!` commands.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
