@@ -296,7 +296,7 @@ def exercise(kind, binary, output):
                         alive = send(fd, (command+"\r").encode(), trace, 0.8)
                     print(kind, command, "live" if alive else "exit", "requests", len(requests) - count)
                     if command == "/resume":
-                        picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
+                        picker = b"Resume Session"
                         assert alive and picker in trace and len(requests) == count
                         send(fd, b"\r", trace)
                         recalled(fd, trace, b"\x1b[A\x1b[A", "xdraft")
@@ -317,7 +317,9 @@ def exercise(kind, binary, output):
                 if command == "/resume":
                     pid, fd, trace, alive = start("--continue")
                     assert alive, trace
-                    send(fd, b"/model fixture/fixture-model\r", trace, 0.8)
+                    # Accept the argument before submitting the command.
+                    send(fd, b"/model fixture/fixture-model", trace)
+                    send(fd, b"\t\r", trace, 0.8)
                     recalled(fd, trace, b"\x1b[A", "resumed followup")
                     finish(pid, fd)
                     traces["continue"] = trace

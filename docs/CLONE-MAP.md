@@ -356,6 +356,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
   - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
   - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
+  is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
+  asked in the order the questions came. The time that is left stands behind the title.
 - 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
   the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
   a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
@@ -790,7 +793,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
   - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
-    `AWS_PROFILE`), a proxy for the sign-in, the error's request id, strict tools and `tool_choice`.
+    `AWS_PROFILE`), a proxy for the sign-in, strict tools and `tool_choice`.
+- 2027-01-01 · `note_bedrock_failure` in `packages/ai/bedrock.blood`: **what Amazon said about a failure** is kept with the reply:
+  the HTTP status, Amazon's code and its request ID, from pi's `appendBedrockFailureDiagnostic`. `test_data/pi_bedrock_failures.jsonl`
+  has 29 answers that a server on this machine gave to pi 1.12.0 with Amazon's real library, and what pi kept of each. Pi's own
+  test says that trouble inside a stream has no code. With the real library it has one, so it has one here.
 - 2026-12-31 — `serum.mcp` (`packages/mcp/config.blood`, `packages/mcp/names.blood`): **reading `mcp.json`** and the
   names of MCP tools, from pi's `mcp/src/config.ts`, `mcp/src/naming.ts`, `core/mcp-servers.ts` and
   `extensions/mcp/config.ts`. Written with [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_config.blood` and
@@ -1877,7 +1884,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`. Blood's `terminal`
   package writes the reports.
   - Different: the app is `serum`, and the title begins with `Serum`.
-  - Different: of several open questions, Serum tells the one on the screen, which is the oldest. pi shows and tells the newest.
   - Different: an answer to the support query counts however late it comes. pi ignores it once the terminal has said what it is.
   - Different: what is asked before the chat starts, such as whether to trust a project, is only told with
     `PI_PROGRAM_STATUS=1`. It's typed as a line, and the terminal's answer to the query would end up in it.

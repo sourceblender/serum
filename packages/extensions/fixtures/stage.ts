@@ -31,6 +31,7 @@ export default function (pi: any) {
 			},
 		};
 	})));
+	command("counts", async (_: string, ctx: any) => says(await ctx.ui.confirm("Quick?", "", { timeout: 1900 })));
 	command("themed", async (_: string, ctx: any) => says(await ctx.ui.custom((tui: any, theme: any, keys: any, done: any) => {
 		const box = new Container();
 		box.addChild(new Text(theme.fg("accent", `${tui.mode} ${tui.terminal.columns}x${tui.terminal.rows} ${keys.getKeys("tui.select.confirm")}`), 0, 0));
