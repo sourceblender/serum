@@ -5,7 +5,7 @@ import { inspect } from "node:util";
 
 export default async function () {
 	const W = WebAssembly;
-	const show = (value) => inspect(value, { breakLength: Infinity });
+	const show = (value) => inspect(value, { breakLength: Infinity, compact: true });
 	const say = (name, run) => {
 		try { console.error("@", name, "=>", show(run())); } catch (error) { console.error("@", name, "=> !", error?.name, "|", error?.message); }
 	};
