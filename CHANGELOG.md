@@ -17,6 +17,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
