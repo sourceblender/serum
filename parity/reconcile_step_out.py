@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Ctrl+G and Ctrl+Z in Pi and Serum, started from a shell with job control: the same keys to both, and what it comes to.
+"""Ctrl+G, Ctrl+Z and double Escape in Pi and Serum, started from a shell with job control: the same keys to both, and what it comes to.
 
 usage: reconcile_step_out.py SERUM [PI]
 """
 import fcntl, http.server, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
+TITLES = ["Session Tree", "Fork from Message"]
 CTRL_G, CTRL_Z, ENTER = b"\x07", b"\x1a", b"\r"
 EDITORS = {
     # What the editor reads from the terminal shows that it has the keyboard.
@@ -28,7 +29,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def run(binary, editor, steps):
+def run(binary, editor, steps, settings={}):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.asked = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -39,7 +40,7 @@ def run(binary, editor, steps):
             agent = home / name
             agent.mkdir(parents=True)
             (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {"baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "x", "api": "openai-completions", "models": [{"id": "m"}]}}}))
-            (agent / "settings.json").write_text('{"quietStartup": true}')
+            (agent / "settings.json").write_text(json.dumps({"quietStartup": True, **settings}))
         script = Path(path, "editor.sh")
         script.write_text(EDITORS[editor])
         env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color", "PS1": "SHELL> ", "PI_OFFLINE": "1", "VISUAL": f"/bin/sh {script}"}
@@ -83,6 +84,8 @@ CASES = {
     "the editor fails": ("fails", [(b"draft", []), (CTRL_G, ["External editor exited with code 3; prompt unchanged"]), (b"!", []), (ENTER, [])]),
     "Ctrl+Z and fg": ("fails", [(b"draft", []), (CTRL_Z, ["Stopped"]), (b"echo in-$((1+1))-shell\r", ["in-2-shell"]), (b"fg\r", ["draft"]), (b"!", []), (ENTER, [])]),
     "Ctrl+Z twice": ("fails", [(b"draft", []), (CTRL_Z, ["Stopped"]), (b"fg\r", []), (CTRL_Z, ["Stopped"]), (b"fg\r", []), (b"!", []), (ENTER, [])]),
+    # Only the tree and the fork show what was said before under these titles.
+    **{f"double Escape: {action}": ("fails", [(b"hello", []), (ENTER, []), (b"\x1b", TITLES), (b"", []), (b"\x1b\x1b", TITLES), (b"\x1b", []), (b"again", []), (ENTER, [])], {"doubleEscapeAction": action}) for action in ["tree", "fork", "none"]},
 }
 
 failed = False
