@@ -86,9 +86,11 @@ enum ChatEvent {
     Undressed,
     /// The extensions brought themes.
     Themes(serum.themes.ThemeLibrary),
+    Recolored(serum.themes.Theme),
     Talk { event: TalkEvent, at_ns: u64 },
     /// A screen-only clock. It is never sent to the model or extension hooks.
     Tick(u64),
+    Branch(Option<str>),
     /// The extensions have started.
     Begun,
     /// The skills and prompt files, now that extensions brought theirs.
@@ -226,6 +228,7 @@ struct ChatScreen {
     was_drawn: bool = false,
     extras: ScreenExtras = ScreenExtras {},
     footing: Option<Footing> = .None,
+    branch: Option<str> = .None,
     /// To be sent, or opened, when the extensions have started.
     first: str = "",
     /// Go with it.
@@ -1087,7 +1090,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
             screen.queue.follow_ups = follow_ups.clone()
         },
         TalkEvent.Taken { ticket, how } => screen.queue_taken(ticket, how),
-        TalkEvent.Counted { footing } => screen.footing = .Some(footing.clone()),
+        TalkEvent.Counted { footing } => screen.footing = .Some(Footing { branch: screen.branch.clone(), ..footing.clone() }),
         TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
         TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
         TalkEvent.ShorteningEnd { result, error, .. } => screen.notice = error ?? if result.is_some() { "Conversation shortened" } else { "" },
@@ -1335,6 +1338,12 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Reworded(texts) => {
             for (at, number, text) in texts { screen.reword(at, number, text) }
         },
+        ChatEvent.Branch(branch) => {
+            screen.branch = branch
+            if screen.footing is .Some(footing) {
+                screen.footing = .Some(Footing { branch: screen.branch.clone(), ..footing.clone() })
+            }
+        },
         ChatEvent.Tick(at_ns) => {
             let was_visible = screen.bar.visible(screen.now_ns)
             screen.now_ns = at_ns
@@ -1392,6 +1401,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.Quit) => screen.quits = true,
         ChatEvent.Undressed => { screen.dressed = .None; screen.drawn.is_new_to_them = true },
         ChatEvent.Themes(library) => screen.restock(library),
+        ChatEvent.Recolored(theme) => if !screen.look.replace_file(theme) { return .None },
         // Without an ID, an extension wants to rewrite Markdown from now on. That is asked along with the colors.
         ChatEvent.Extras(.Redraw(id)) => { if id.is_empty() { screen.dressed = .None } else { screen.render_dirty = true } },
         ChatEvent.Extras(.TimeLeft { id, seconds }) => screen.questions.time_left(id, seconds),
@@ -2336,10 +2346,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let reply_sink = replies.sink()
     // What is typed beside an answer.
     let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+    let theme_paths = std.sync.Channel.unbounded<str>()
+    let theme_sink = theme_paths.sink()
     let drawings = std.sync.Channel.unbounded<RenderJob>()
     let draw_sink = drawings.sink()
     let clipboard = std.sync.Channel.unbounded<u64>()
     let clipboard_sink = clipboard.sink()
+    let branches = std.sync.Channel.unbounded<bool>()
     let frames = std.sync.Channel.unbounded<u64>()
     let frame_sink = frames.sink()
     let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
@@ -2413,9 +2426,20 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 send_first(mut state, folders, prompt_sink, active)
             }
         }
+        let themes = fork {
+            let output = inbox_sink.share()
+            follow_theme(theme_paths, output, waker)
+            std.sync.Sink.release(move output)
+        }
         let paster = fork {
             let output = inbox_sink.share()
             provide { std.sys.Env.Fixed(environment.with_mutex { vars => vars.clone() }) } { serve_clipboard(clipboard, output, waker, reading) }
+            std.sync.Sink.release(move output)
+        }
+        let cwd = talk.place.cwd.clone()
+        let repo = fork {
+            let output = inbox_sink.share()
+            follow_branch(cwd, branches, output, waker)
             std.sync.Sink.release(move output)
         }
         let framer = fork {
@@ -2457,6 +2481,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 Option<(serum.sessions.Session, Option<RpcMove>, Vec<KnownFile>)>.None
             }
         }
+        let watching = ""
         let redraws = RedrawLog.from_variables(folders.agent)
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view =>
@@ -2466,6 +2491,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 screen.rows = view.rows
                 redraws.note(view.cols, view.rows)
                 screen.look.ask()
+                let path = screen.look.watched_path(folders.agent)
+                if path != watching {
+                    watching = path.clone()
+                    let _ = theme_sink.try_send(path)
+                }
                 if few_moves {
                     few_moves = false
                     BUTTON_MOTION.turn_on()
@@ -2553,6 +2583,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders)
             },
         )
+        std.sync.Channel.close(theme_paths)
+        std.tasks.Task.join_ok(move themes)
         std.sync.Sink.release(move draw_sink)
         cancel_chat(active)
         send_to_terminal(state.signs.farewell())
@@ -2565,6 +2597,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         std.sync.Channel.close(prompts)
         reading.cancel()
         std.sync.Channel.close(clipboard)
+        std.sync.Channel.close(branches)
+        std.tasks.Task.join_ok(move repo)
         std.sync.Channel.close(frames)
         std.tasks.Task.join_ok(move framer)
         std.tasks.Task.join_ok(move paster)
@@ -2593,10 +2627,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Channel.release(move prompts)
     std.sync.Sink.release(move reply_sink)
     std.sync.Channel.release(move replies)
+    std.sync.Sink.release(move theme_sink)
+    std.sync.Channel.release(move theme_paths)
     std.sync.Channel.release(move drawings)
     std.sync.Sink.release(move clipboard_sink)
     std.sync.Channel.release(move clipboard)
     std.sync.Sink.release(move frame_sink)
+    std.sync.Channel.release(move branches)
     std.sync.Channel.release(move frames)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)
