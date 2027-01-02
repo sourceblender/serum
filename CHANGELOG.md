@@ -10,13 +10,25 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Changed
+
+- CI checks the merged changelog against the base branch so new entries stay out of released versions.
+
 ### Added
 
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
+- An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
+  `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+
+### Fixed
+
+- `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
+  as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 
 ## [0.2.0] - 2027-01-02
 
