@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
+  get Serum's name as well. Headers in `models.json` go first.
 - A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no

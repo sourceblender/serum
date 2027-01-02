@@ -543,6 +543,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - OpenCode Go gets its thinking back as `reasoning_content` even when it came as `reasoning`, as in pi.
   - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
     Blood's `tls` package only speaks 1.3.
+- 2027-01-01 · `serum.ai` (`packages/ai/identity.blood`): **who asks** (pi `utils/identity.ts`). Our own code. Every request to a
+  provider says `serum/0.1.0 (darwin)`, and OpenRouter, NVIDIA and OpenCode also learn that it's Serum, each by the headers
+  it has for that. With 72 different `models.json` files the same headers go to the same providers as from pi 1.12.0, and what the
+  user configured goes first. Notes:
+  - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
+  - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
+    here, as they did before.
+  - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
+    points at `opencode.ai`. Both are as in pi now.
+  - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
+  - `before_provider_headers` shows these headers to extensions, and pi adds them later. What a handler sets or removes counts
+    in both.
 - 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
   chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
   as big as its window was asked for more than fits.
