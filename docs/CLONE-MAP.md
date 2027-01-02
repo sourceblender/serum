@@ -810,6 +810,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a reload at the very moment that a command wants the conversation summed up is refused, as it is in pi a moment
     later. Pi reloads then, and the summary is lost.
   - Different: when an extension no longer loads, one-shot runs say so on stderr. Pi says it only in its own screen.
+  - Different: a `package.json` that starts with a byte order mark still names the `main` of an extension. Pi passes over it and runs
+    the `index`.
   - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
