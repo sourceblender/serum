@@ -28,7 +28,7 @@ def words(message):
     return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
 
 
-def run(binary, during, after, early=False, keys="{}"):
+def run(binary, during, after, early=False, keys="{}", interrupt=ESC):
     asked, held, release = [], threading.Event(), threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -100,7 +100,7 @@ def run(binary, during, after, early=False, keys="{}"):
         for key in during:
             os.write(fd, key)
             read(0.4)
-        if ESC not in during:
+        if interrupt not in during:
             release.set()
         read(4 if early else 1.5)
         for key in after:

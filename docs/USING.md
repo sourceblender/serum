@@ -43,7 +43,9 @@ serum "find the failing test" "now fix it"
 `@` puts a file or picture in front of the first message. every further message waits for the answer to the one before.
 a message that starts with a dash goes after `--`.
 
-0.1.0 doesn't know this yet. there it's `serum chat` and `serum run "..."`, and both still work.
+this page follows `main`, which is a little ahead of the newest release. 0.2.0 doesn't know these yet: `/hotkeys`, the regular screen
+mode, `/tree` and `/compact` while it answers, Ctrl+V on X11 without `xclip` or `xsel`, a container or another machine for serum's
+own tools, and `node:child_process` in extensions. its `/settings` has fewer settings, too. the rest go in `settings.json`.
 
 ## ask for something and get out
 
@@ -96,8 +98,7 @@ place in it stops the answer. `/compact` stops the answer, keeps what there is o
 goes out after it. Other commands, such as `/model`, and `!commands` have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
-editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
 makes that `"fork"` or `"none"`.
 
 `/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
@@ -123,6 +124,11 @@ all of a long output.
 
 Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
 With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
+
+The chat takes the whole screen. `serum --tui-mode regular` leaves it in the terminal's own screen instead, below what was there. Then the
+terminal scrolls, selects and searches, and the mouse is the terminal's too, so you choose things with the keyboard.
+`"tuiMode": "regular"` in your settings does it every time, and "TUI mode" in `/settings` changes it while you talk.
+
 Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
@@ -273,6 +279,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
+| `tuiMode` | `"regular"` keeps the chat in the terminal's own screen, with its scrollback. `--tui-mode` goes first | `fullscreen` |
 | `outputPad` | `0` lets the conversation begin in the first column, `1` leaves one free on both sides | `1` |
 | `markdown.codeBlockIndent` | what stands before every line of a code block | two spaces |
 | `markdown.showLinkUrls` | `true` shows where a link leads, even if you can click it | `false` |
@@ -287,6 +294,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `markdown.mermaid` | when Mermaid code blocks are drawn as diagrams: `"streaming"` from their first lines on, `"final"` once the reply is complete, `"off"` never. `/settings` has it as "Mermaid diagrams" | `"streaming"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
+| `terminal.clearOnShrink` | in the regular mode, writes everything again when something gets shorter, so no empty rows stay below. `PI_CLEAR_ON_SHRINK=1` does the same, and the setting goes first | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
@@ -478,8 +486,9 @@ serum -p "/words notes.txt"
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
 
 `--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
-yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
-give your agent instructions without asking you first.
+yours at home. a project can have its own in `.serum/skills`, `.serum/prompts` and `.agents/skills`. serum loads those once you
+[trust the project](#trust-a-project), because a stranger's repo shouldn't get to give your agent instructions without asking
+you first.
 
 ## give it a tool of your own
 
@@ -1170,7 +1179,7 @@ the reply is on stdout. thinking, warnings and errors are on stderr. so this doe
 serum -p --tools read "write release notes from CHANGELOG.md" > notes.md
 ```
 
-the prompt has to be an argument. serum doesn't read one from stdin.
+what you pipe in goes in front of the prompt, or is the prompt when there's no other.
 
 | Exit code | What happened |
 |---|---|
@@ -1233,7 +1242,7 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
 
-these change to another session, in the same `serum rpc`:
+these change to another session, in the same `serum --mode rpc`:
 
 | `type` | where you are then |
 | --- | --- |

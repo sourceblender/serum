@@ -113,7 +113,7 @@ def main():
         publish(first, real.read_bytes() if real else stand_in(first))
         ran = install()
         check(f"installs {first}", ran.returncode == 0 and version() == first, ran)
-        check("and says how to run and update it", "serum chat" in ran.stdout and "serum update" in ran.stdout, ran)
+        check("and says how to run and update it", "Run it with: serum\n" in ran.stdout and "serum update" in ran.stdout, ran)
         settings = home / ".serum/agent/settings.json"
         settings.write_text("{}")
         ran = install()
