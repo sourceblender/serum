@@ -14,7 +14,7 @@ export default async () => {
 	const some: any[] = [undefined, null, "ab", 5, {}, [], ["a", "é", 5, null], [new Uint8Array([104, 105]), new Uint16Array([1, 2]).subarray(1), new ArrayBuffer(2)], [new Blob(["in"]), "side"], new Set(["x", "y"]), ["\ud800"]];
 	for (const parts of some) await tried(`blob ${some.indexOf(parts)}`, () => new Blob(parts));
 	for (const options of [{ type: "Text/PLAIN" }, { type: "é" }, { type: 5 }, { type: null }, 5, "x", null, { endings: "native" }, { endings: "none" }] as any[]) await tried(`options ${JSON.stringify(options)}`, () => new Blob(["a\r\nb\rc\n"], options));
-	for (const args of [[], [1], [-2], [1, 3], [3, 1], [0, 99], [1.9, "3"], [0, 2, "Text/X"], [-99, -1]] as any[]) await tried(`slice ${JSON.stringify(args)}`, () => new Blob(["hello"], { type: "a/b" }).slice(...args));
+	for (const args of [[], [1], [-2], [1, 3], [3, 1], [0, 99], [1.9, "3"], [0.5], [1.5], [2.5], [0, 2, "Text/X"], [-99, -1]] as any[]) await tried(`slice ${JSON.stringify(args)}`, () => new Blob(["hello"], { type: "a/b" }).slice(...args));
 	await tried("bytes", () => (new Blob(["é"]) as any).bytes());
 	await tried("arrayBuffer", () => new Blob(["é"]).arrayBuffer());
 	await tried("a part changes nothing", async () => { const from = new Uint8Array([1, 2]), blob = new Blob([from]); from[0] = 9; const got = new Uint8Array(await blob.arrayBuffer()); got[1] = 9; return [[...got], [...new Uint8Array(await blob.arrayBuffer())]]; });
