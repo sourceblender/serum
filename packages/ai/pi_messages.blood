@@ -1,0 +1,246 @@
+/// serum.ai — pi's own protocol, which the Radius gateway speaks (pi `api/pi-messages.ts`). The request is the
+/// conversation as pi keeps it, and the answer is pi's own events.
+///
+/// Part of it is from pi-blood's `src/pi_messages.blood` (MIT, see NOTICE and docs/CLONE-MAP.md).
+namespace serum.ai
+
+const PI_MESSAGES: str = "pi-messages"
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// The JSON body. What the user didn't say is left to the server, and so are strict tools.
+pub fn build_pi_messages_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    let wishes = ObjBuilder {}
+    if options.temperature is .Some(heat) { wishes.set("temperature", litellm_json_float(heat)) }
+    if options.max_tokens > 0 { wishes.set("maxTokens", litellm_json_number(options.max_tokens)) }
+    if options.reasoning_effort is .Some(level) { wishes.set("reasoning", litellm_json_string(level)) }
+    let cache = if options.one_off { "none" } else { options.cache_word ?? (if options.long_cache { "long" } else { "" }) }
+    if !cache.is_empty() { wishes.set("cacheRetention", litellm_json_string(cache)) }
+    if options.session_id is .Some(id) { wishes.set("sessionId", litellm_json_string(id)) }
+    if options.chosen() is .Some(choice) { wishes.set("toolChoice", choice.encode()) }
+    let messages = context.messages.map { message =>
+        // An extension's own message is the user's to a model.
+        pi_message_json(if message is .User(user) { Message.User(UserMessage { custom: Option.None, ..user.clone() }) } else { message.clone() })
+    }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("context", "{\"messages\":${litellm_json_array(messages)}}")
+    body.set("options", wishes.text())
+    body.text()
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// Takes one event. False ends the stream: it's the last one, or it can't be right.
+fn StreamState.consume_pi_event(mut state: StreamState, given: str) -> bool {
+    let data = given.trim()
+    if data.is_empty() || data == "[DONE]" {
+        return true
+    }
+    let event = std.json.Value.parse(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Invalid JSON in a stream chunk: $data")
+            return false
+        },
+    }
+    let kind = litellm_string_field(event, "type")
+    if kind == "done" || kind == "error" {
+        state.end_pi_reply(event, kind == "error")
+        return false
+    }
+    let Option.Some(index) = event.get_view("contentIndex") else { return true }
+    let count = state.blocks.len()
+    let is_start = kind.ends_with("_start")
+    let at = index.as_u64() ?? count + 1
+    if at > count || at == count && !is_start {
+        state.failure = Option.Some("Invalid contentIndex ${index.encode()} in pi-messages $kind event")
+        return false
+    }
+    let delta = litellm_string_field(event, "delta")
+    match kind {
+        "text_start" => state.put_pi_block(at, Block { kind: "text" }, AssistantEvent.TextStart { content_index: at }),
+        "thinking_start" => state.put_pi_block(at, Block { kind: "thinking" }, AssistantEvent.ThinkingStart { content_index: at, signature: Option.None }),
+        "toolcall_start" => {
+            let (id, name) = (litellm_string_field(event, "id"), litellm_string_field(event, "toolName"))
+            state.put_pi_block(at, Block { kind: "toolCall", id: id.clone(), name: name.clone(), args: litellm_empty_object() }, AssistantEvent.ToolcallStart { content_index: at, id, name })
+        }
+        "text_delta" => {
+            state.blocks[at].text.push(delta)
+            state.events.push(AssistantEvent.TextDelta { content_index: at, delta })
+        }
+        "thinking_delta" => {
+            state.blocks[at].text.push(delta)
+            state.events.push(AssistantEvent.ThinkingDelta { content_index: at, delta })
+        }
+        "toolcall_delta" => {
+            state.blocks[at].args_text.push(delta)
+            state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta, identity: Option.None })
+        }
+        // The end has all of it once more, and that's what counts.
+        "text_end" | "thinking_end" => {
+            state.blocks[at].text = litellm_string_field(event, "content")
+            state.blocks[at].signature = litellm_string_field_opt(event, "contentSignature")
+            state.blocks[at].redacted = field_flag(event, "redacted") ?? false
+            state.finish_block(at)
+        }
+        "toolcall_end" => {
+            let call = inside(event, "toolCall")
+            let block = state.blocks[at].clone()
+            let args = inside(call, "arguments")
+            state.blocks[at] = Block {
+                id: litellm_string_field_opt(call, "id") ?? block.id,
+                name: litellm_string_field_opt(call, "name") ?? block.name,
+                args: if args.is_object() { args } else { block.args },
+                args_error: litellm_string_field_opt(call, "argumentsError"),
+                signature: litellm_string_field_opt(call, "thoughtSignature"),
+                family: litellm_string_field_opt(call, "namespace"),
+                complete: true,
+                ..block
+            }
+            state.events.push(AssistantEvent.ToolcallEnd { content_index: at, tool_call: block_content(state.blocks[at]) })
+        }
+        _ => (),
+    }
+    true
+}
+
+fn StreamState.put_pi_block(mut state: StreamState, at: u64, move block: Block, move event: AssistantEvent) {
+    if at == state.blocks.len() { state.blocks.push(block) } else { state.blocks[at] = block }
+    state.events.push(event)
+}
+
+/// The last event says what it cost, and what became of it.
+fn StreamState.end_pi_reply(mut state: StreamState, event: std.json.Value, is_error: bool) {
+    let reason = litellm_string_field(event, "reason")
+    state.set_usage(pi_usage(inside(event, "usage")))
+    state.response_id = litellm_string_field_opt(event, "responseId")
+    state.response_model = litellm_string_field_opt(event, "responseModel")
+    state.sent_effort = litellm_string_field_opt(event, "providerThinkingLevel")
+    state.stop_reason = match reason {
+        "aborted" => StopReason.Aborted,
+        "length" => StopReason.Length,
+        "toolUse" => StopReason.ToolUse,
+        _ => StopReason.Stop,
+    }
+    if is_error {
+        if reason != "aborted" { state.stop_reason = StopReason.Error }
+        state.error_message = litellm_string_field_opt(event, "errorMessage")
+    }
+    // What a rule of the gateway changed in the conversation.
+    let change = inside(event, "rewrite")
+    if change.is_object() {
+        state.diagnostics.push(Diagnostic { kind: "pi_messages_rewrite", when: state.timestamp, details: change })
+    }
+    state.message_ended = true
+}
+
+/// Usage as [`pi_usage_json`] writes it.
+pub fn pi_usage(value: std.json.Value) -> Usage {
+    let cost = inside(value, "cost")
+    Usage {
+        input: litellm_u64_field(value, "input"),
+        output: litellm_u64_field(value, "output"),
+        cache_read: litellm_u64_field(value, "cacheRead"),
+        cache_write: litellm_u64_field(value, "cacheWrite"),
+        cache_write_1h: litellm_u64_field_opt(value, "cacheWrite1h"),
+        reasoning: litellm_u64_field_opt(value, "reasoning"),
+        image_output: litellm_u64_field_opt(value, "imageOutput"),
+        total_tokens: litellm_u64_field(value, "totalTokens"),
+        cost: UsageCost {
+            input: field_number(cost, "input") ?? 0.0,
+            output: field_number(cost, "output") ?? 0.0,
+            cache_read: field_number(cost, "cacheRead") ?? 0.0,
+            cache_write: field_number(cost, "cacheWrite") ?? 0.0,
+            total: field_number(cost, "total") ?? 0.0,
+            total_from_provider: field_flag(cost, "totalFromProvider") ?? false,
+        },
+    }
+}
+
+/// What the server says about a refusal. The details are kept for whoever runs it.
+fn StreamState.refused_by_pi_server(mut state: StreamState, url: str, outcome: WireOutcome) -> str {
+    let whole = outcome.failure.clone() ?? "HTTP ${outcome.status} from the provider"
+    let start = "HTTP ${outcome.status} from the provider: "
+    let body = if whole.starts_with(start) { whole[start.len()..].clone() } else { "" }
+    let error = inside(std.json.Value.parse(body) ?? std.json.Value.Null, "error")
+    let details = ObjBuilder {}
+    details.set("version", "1")
+    for (name, value) in [("provider", state.provider.clone()), ("model", state.model.clone()), ("url", url.clone())] {
+        details.set(name, litellm_json_string(value))
+    }
+    details.set("status", "${outcome.status}")
+    if error.is_object() { details.set("error", error.encode()) } else { details.set("body", litellm_json_string(body)) }
+    let code = litellm_string_field(error, "code")
+    let said = if litellm_string_field_opt(error, "message") is .Some(text) { "$start$text" } else { whole }
+    let text = if code.is_empty() { said } else { "$said ($code)" }
+    state.diagnostics.push(Diagnostic { kind: "pi_messages_response_failure", when: state.timestamp, error: Option.Some(text.clone()), details: std.json.Value.parse(details.text()) ?? std.json.Value.Null })
+    text
+}
+
+fn StreamState.finish_pi_messages(mut state: StreamState, url: str, outcome: WireOutcome, aborted: bool) -> Settled {
+    if aborted {
+        state.abort_event()
+    } else if outcome.status != 0 && (outcome.status < 200 || outcome.status >= 300) {
+        let why = state.refused_by_pi_server(url, outcome)
+        state.fail_event(why)
+    } else if state.message_ended {
+        state.read_cut_off_calls()
+        let message = state.partial()
+        let reason = message.stop_reason.clone()
+        state.events.push(if reason == StopReason.Error || reason == StopReason.Aborted { AssistantEvent.Error { reason, error: message } } else { AssistantEvent.Done { reason, message } })
+    } else {
+        state.fail_event(outcome.failure ?? state.failure ?? "${state.provider} stream ended without a terminal event")
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// Streams one reply in pi's own protocol: every event goes into `events` as it happens, and the final message comes back.
+pub fn stream_pi_messages(model: Model, context: TranscriptContext, options: RequestOptions, events: std.sync.Sink<AssistantEvent>) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let url = with_path(model.base_url, "/messages")
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else if options.api_key.is_empty() {
+        WireOutcome { failure: Option.Some("No API key for provider: ${model.provider}") }
+    } else {
+        let request = WireRequest {
+            url: url.clone(),
+            body: build_pi_messages_body(model, context, options),
+            api_key: options.api_key.clone(),
+            headers: model.headers.clone(),
+            allow_http: options.allow_http,
+            allow_private_ips: options.allow_private_ips,
+        }
+        Wire.send(request, options.signal, |head: WireHead| {
+            for one in state.with_mutex({ current => current.answered(head) }) {
+                let _ = events.try_send(one.clone())
+            }
+        }, |event: http.SseEvent| -> bool {
+            let produced = state.with_mutex { current =>
+                let keep = current.consume_pi_event(event.data)
+                ChunkOutcome { events: current.take_events(), keep }
+            }
+            for one in produced.events {
+                let _ = events.try_send(one.clone())
+            }
+            produced.keep && !options.is_cancelled()
+        })
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_pi_messages(url, outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}

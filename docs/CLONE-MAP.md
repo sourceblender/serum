@@ -833,6 +833,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
+- 2027-01-01 · `serum.ai` (`packages/ai/pi_messages.blood`): **pi's own protocol**, `pi-messages`, from pi's
+  `packages/ai/src/api/pi-messages.ts`. Part of it follows pi-blood's
+  [`pi_messages.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/pi_messages.blood) (MIT). Messages are written by
+  `packages/ai/pi_json.blood`, which the sessions and `--mode json` use, too.
+  - Different: when the stream breaks off or is stopped, what was said stays, as with every other API. Pi's reply is empty then.
+  - Different: a refusal reads "HTTP 400 from the provider: …", as with every other API. Pi has "400 Bad Request: …". The saved
+    details don't have the status in words.
+  - Different: an event without `contentIndex` that needs one is passed over. Pi hands it on.
+  - The `debug` option is only for programs that use pi as a library.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -1479,7 +1488,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and a call before that says so.
   - Different: of an `env` in the options only the key counts. With anything else in it, Serum says that it doesn't have that yet.
   - Different: pi crashes on a provider called `toString`.
-  - Not there yet: the APIs `openai-codex-responses`, `google-interactions` and `pi-messages`, the lists for image and decision
+  - Not there yet: the APIs `openai-codex-responses` and `google-interactions`, the lists for image and decision
     models, `registerFauxProvider` and the rest of what `pi-ai` exports. Each says so by name.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
