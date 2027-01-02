@@ -400,13 +400,19 @@ const RUNTIME: str = r##"(function (send) {
 		}
 		catch (error) { return failed(about(error)); }
 	};
+	// How far the arguments of a tool call are, by its block.
+	const typed = new WeakMap();
 	// Puts what `event` tells into `message`, so that it's always as far as the stream.
 	const follow = (message, { type, contentIndex: at, delta, content, toolCall, id, toolName }) => {
 		const block = message.content[at];
 		if (type === "text_start") message.content[at] = { type: "text", text: "" };
 		else if (type === "thinking_start") message.content[at] = { type: "thinking", thinking: "" };
-		else if (type === "toolcall_start") message.content[at] = { type: "toolCall", id, name: toolName, arguments: {} };
+		else if (type === "toolcall_start") {
+			message.content[at] = { type: "toolCall", id, name: toolName, arguments: {} };
+			typed.set(message.content[at], new __json.ToolCallArgumentsStream());
+		}
 		else if (type === "toolcall_end") message.content[at] = toolCall;
+		else if (type === "toolcall_delta") block.arguments = typed.get(block)?.append(delta) ?? block.arguments;
 		else if (type.startsWith("text_")) block.text = content ?? block.text + delta;
 		else if (type.startsWith("thinking_")) block.thinking = content ?? block.thinking + delta;
 	};
@@ -602,7 +608,7 @@ const RUNTIME: str = r##"(function (send) {
 		} }));
 
 	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_before_settle", "agent_settled", "turn_start", "turn_end", "message_start",
-		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
+		"message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "context_with_system", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
 		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash"];
 
@@ -1482,14 +1488,33 @@ const RUNTIME: str = r##"(function (send) {
 			});
 			return changed ? event : null;
 		},
+		// Serum tells what came, and the message grows here. The run has its own, so nothing a handler changes gets there.
+		async message_update(post, { usage, assistantMessageEvent: { id, toolName, ...told } }) {
+			if (!streamed) return null;
+			streamed.usage = usage;
+			follow(streamed, { ...told, id, toolName });
+			await each(post, "message_update", (ask) => ask({ type: "message_update", message: { ...streamed }, assistantMessageEvent: { ...told, partial: streamed } }));
+			return null;
+		},
 		// The answer is the new list, with a number for each message that is still what it was.
+		// A handler for `context` never sees the system messages, and can't drop them: as in pi the prompt and the tools so
+		// far lead what it returned. One for `context_with_system` gets all there is.
 		async context(post, event) {
 			const before = event.messages.map((message) => JSON.stringify(message));
 			const at = new Map(event.messages.map((message, index) => [message, index]));
 			let messages = event.messages;
 			await each(post, "context", async (ask) => {
-				const seen = { type: "context", messages: messages.slice() };
-				messages = (await ask(seen))?.messages ?? seen.messages;
+				const visible = messages.filter(({ role }) => role !== "system"), seen = { type: "context", messages: visible.slice() };
+				const back = (await ask(seen))?.messages ?? seen.messages;
+				if (back.length === visible.length && visible.every((message, index) => message === back[index])) return;
+				const isPlain = messages[0]?.role === "system" && visible.length === messages.length - 1;
+				const head = isPlain ? messages[0] : __ai.all.getCurrentSystemMessage(messages);
+				messages = head ? [head, ...back] : back;
+			});
+			await each(post, "context_with_system", async (ask, path) => {
+				const wasLed = messages[0]?.role === "system";
+				messages = (await ask({ type: "context_with_system", messages }))?.messages ?? messages;
+				if (wasLed && messages[0]?.role !== "system") post("trouble", failure(path, "context_with_system", new Error("Handler removed the leading system message; the request has no prompt or initial tool declarations. Keep it at index 0 or replace a dropped prefix with getCurrentSystemMessage().")));
 			});
 			const kept = messages.map((message) => at.has(message) && JSON.stringify(message) === before[at.get(message)] ? at.get(message) : message);
 			return kept.length === before.length && kept.every((entry, index) => entry === index) ? null : kept;
@@ -1597,11 +1622,14 @@ const RUNTIME: str = r##"(function (send) {
 			catch (error) { run = null; return { refused: about(error) }; }
 		},
 	};
+	// The answer that is coming in, as far as it is.
+	let streamed;
 	const emit = async (post, event) => {
 		if (event.type === "agent_start") turnIndex = 0;
 		if (event.type === "agent_end") delete event.willRetry;
 		if (event.type === "agent_settled") { run = null; settling = true; }
 		if (event.type === "message_start" && event.message.role === "user" && take(pending, words(event.message.content))) heard.push(words(event.message.content));
+		if (event.type === "message_start") streamed = event.message.role === "assistant" ? { ...event.message, content: event.message.content.slice() } : undefined;
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
 		if (events[event.type]) return post("done", await events[event.type](post, event));
