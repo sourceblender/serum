@@ -15,6 +15,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a

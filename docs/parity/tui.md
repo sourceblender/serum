@@ -315,8 +315,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T258 | matched | `/settings` changes fullscreen exit output, scrollbar, copy on select and wheel lines. | - | ca/settings-selector, ca/settings-manager, ca/chat-viewport | `fullscreen_settings_tests.blood` covers live updates and failed saves. Paired Pi and Serum terminals persisted the same four settings, including cycling from 7 to 10 to auto and back through 1, 2, 3, 5 and 7. |
-| T259 | todo | `/settings` cycles the share destination between auto, gist and radius. | - | ca/settings-selector | - |
-| T260 | todo | `/settings` toggles individual notices: cache misses, cache warming, compaction costs and reasoning drops. | - | ca/settings-selector, ca/settings-manager | - |
+| T259 | matched | `/settings` cycles the share destination between auto, gist and radius. | - | ca/settings-selector | `notice_settings_tests.blood`, paired Pi and Serum PTYs (auto → gist → radius → auto) |
+| T260 | matched | `/settings` toggles individual notices: cache misses, cache warming, compaction costs and reasoning drops. | - | ca/settings-selector, ca/settings-manager | `notice_settings_tests.blood`, paired Pi and Serum PTYs (four separate toggles and return to the filtered settings list) |
 
 ## Rendering
 
