@@ -92,6 +92,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- In extensions, `os.cpus()` on Linux no longer counts one processor too many.
 - In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.
 - In extensions, `fs.open` with a callback gives the number of the open file, as in Node, and not a `FileHandle`.
 - Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again without a
