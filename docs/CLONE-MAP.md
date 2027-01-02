@@ -2191,7 +2191,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a sequence that arrives in pieces is waited for longer than pi's 50 ms, so less of it is ever typed.
   - Different: in tmux, Zellij and screen all mouse moves are asked for first, and only those with a button right after.
   - Not there yet: the terminal's own cursor in lists and questions, which keep the drawn one. In the prompt it's there.
-  - Not there yet: Shift+Enter in Apple's Terminal and on Windows, where pi asks the system whether Shift is held.
+  - Shift+Enter in Apple's Terminal: `packages/keyboard` asks macOS whether Shift is held, as pi's `native/darwin` does.
+  - Not there yet: the same on Windows.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
@@ -2271,6 +2272,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · A client over RPC that stops reading (C237), in `parity/reconcile_rest.py`, next to pi 1.12.0.
   - Different: a `bash` command of the client waits once nobody takes its output, and goes on when the client reads again. pi
     lets it run to its end. The client gets the same lines either way.
+- 2027-01-02 · Leaving a terminal that has stopped reading (C123), in `parity/reconcile_rest.py`, next to Pi 1.12.0 on macOS.
+  With PTY reads paused after redraw requests, both programs were still running 12 seconds after Ctrl+D in chat or Esc
+  in the session picker. Both exited with code 0 after reads resumed, and the capture contained a cursor-show sequence.
+  After SIGTERM, Pi showed the same behavior. Serum exited before reads resumed, within three seconds, and the capture
+  contained no cursor-show sequence. The fixture measures exit timing and cursor-show output.
 - 2027-01-02 · Login and logout in a single chat (M37).
   - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
     (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
@@ -2339,7 +2345,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
-  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+  - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
+    analytics and never asks, and `enableAnalytics` does nothing (C131, C406, T257).
 - 2027-01-02 · `packages/serum/resources/source_info.blood`: **where each extension, skill and prompt came from** (`sourceInfo`),
   from pi's `core/source-info.ts` and `findSourceInfoForPath` in `core/resource-loader.ts` at `65caf26a5a`. The same folders,
   lists and packages in pi 1.12.0 and Serum: 30 files with the same `source`, `scope`, `origin`, `baseDir` and `changelogPath`.
