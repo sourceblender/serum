@@ -5,12 +5,20 @@ namespace serum.extensions
 
 const STAGE: str = r##""use strict";
 globalThis.__stage = ({ show, complain, hold }) => {
-	const known = { columns: 80, rows: 24, top: 0, text: "", expanded: false, branch: null, providers: 0 };
+	const known = { columns: 80, rows: 24, top: 0, text: "", padding: 0, choices: 5, expanded: false, branch: null, providers: 0 };
 	const statuses = new Map(), widgets = new Map(), branchListeners = new Set(), dialogs = [], overlays = new Map(), closers = new Set();
-	// Stands for what Serum draws itself, so pi's rules for who gets the keys count it too.
-	const ofSerum = () => ({ render: () => [], invalidate() {}, isSerum: true });
+	// Stands for what Serum draws itself, so pi's rules for who gets the keys count it too. Its keys go back to Serum.
+	const ofSerum = () => ({ render: () => [], invalidate() {}, handleInput(data) { show("typed", data); }, isSerum: true });
 	const prompt = ofSerum();
+	const listeners = new Set();
 	let live, header, footer, gone = false, last = "";
+	// An extension's own prompt, and what made it. Serum has the same text: `version` counts what was typed here, and news
+	// about the text that don't know the latest are too old.
+	let editor, makeEditor, letGo, version = 0, pressed = "";
+	// What the user is needed for, by who says so. The latest counts (pi `ProgramStatusReporter.setBlocked`).
+	const needs = new Map();
+	const need = (who, what) => { needs.delete(who); if (what) needs.set(who, { kind: String(what.kind), message: String(what.message) }); };
+	const seat = () => dialogs.at(-1)?.component ?? editor ?? prompt;
 
 	const start = () => {
 		if (live) return live;
@@ -59,6 +67,10 @@ globalThis.__stage = ({ show, complain, hold }) => {
 					slot.addChild(top.component);
 					dialog = this.lines(slot, columns, () => top.fail?.());
 				}
+				else if (!top && editor) {
+					slot.addChild(editor);
+					dialog = this.lines(slot, columns, () => setEditor(undefined));
+				}
 				this.taken = dialog?.length ?? 0;
 				this.pieces = [];
 				try { this.compositeOverlays(Array(rows).fill(""), columns, rows); }
@@ -72,7 +84,8 @@ globalThis.__stage = ({ show, complain, hold }) => {
 					overlays: this.renderedOverlayLayouts.map(({ row, col, width, height }) => ({ row, col, width, lines: this.pieces.slice(at, at += height).map((line) => line.replaceAll(tui.CURSOR_MARKER, "")) })),
 					header: header ? this.lines(header, inside, () => { header = undefined; }) : null,
 					footer: footer ? this.lines(footer, inside, () => { footer = undefined; }) : null,
-					has_keys: !!focused && !focused.isSerum, scrolls: !this.shouldDeferViewportInput(),
+					has_keys: !!focused && !focused.isSerum, edits: !top && !!editor && !!dialog, types: !!editor && focused === editor, hears: listeners.size > 0, suggests: wrappers.length > 0, scrolls: !this.shouldDeferViewportInput(),
+					blocked: [...needs.values()].at(-1) ?? null,
 				};
 				const said = JSON.stringify(scene);
 				if (said !== last) show("scene", scene);
@@ -81,7 +94,7 @@ globalThis.__stage = ({ show, complain, hold }) => {
 		}
 		live = new Stage(terminal);
 		live.theme = rest.theme;
-		live.setFocus(dialogs.at(-1)?.component ?? prompt);
+		live.setFocus(seat());
 		return live;
 	};
 	const dispose = (component) => { try { component?.dispose?.(); } catch {} };
@@ -96,10 +109,100 @@ globalThis.__stage = ({ show, complain, hold }) => {
 	};
 	const uncover = () => {
 		if (!live) return;
-		const component = dialogs.at(-1)?.component ?? prompt;
+		const component = seat();
+		need("dialog", dialogs.at(-1)?.blocked);
 		component.invalidate?.();
 		live.setFocus(component);
 		live.requestRender();
+	};
+
+	// pi `setCustomEditorComponent`. What the editor leaves to the application Serum does, which gets the key back for that.
+	const setEditor = (make) => {
+		makeEditor = make;
+		const before = editor, text = before ? textOf(before) : known.text;
+		editor = undefined;
+		if (make) {
+			const stage = start(), { tui, rest } = __tui(), goesBack = () => show("typed", pressed);
+			const made = make(stage, { borderColor: (line) => stage.theme.fg("borderMuted", line), selectList: rest.getSelectListTheme() }, tui.getKeybindings());
+			made.onChange = () => { const now = textOf(made); if (now === known.text) return; known.text = now; show("edited", now, ++version); };
+			made.onSubmit = (now) => {
+				if (now.trim()) made.addToHistory?.(now);
+				show("edited", now, ++version);
+				show("typed", "\r");
+			};
+			made.setText(text);
+			made.setPaddingX?.(known.padding);
+			made.setAutocompleteMaxVisible?.(known.choices);
+			made.setAutocompleteProvider?.(provider ??= compose());
+			if (made.actionHandlers instanceof Map) {
+				made.onEscape ||= goesBack;
+				made.onCtrlD ||= goesBack;
+				made.onPasteImage ||= goesBack;
+				for (const action of ACTIONS) if (!made.actionHandlers.has(action)) made.actionHandlers.set(action, goesBack);
+			}
+			editor = made;
+			// So that Serum looks in often enough for typing.
+			letGo ??= hold();
+		} else {
+			letGo?.();
+			letGo = undefined;
+		}
+		if (before) dispose(before);
+		uncover();
+	};
+	const textOf = (one) => one.getExpandedText?.() ?? one.getText();
+	// What pi's own prompt does with keys besides editing.
+	const ACTIONS = ["clear", "suspend", "thinking.cycle", "model.cycleForward", "model.cycleBackward", "model.select", "tools.expand", "thinking.toggle",
+		"editor.external", "message.copy", "message.followUp", "message.dequeue", "session.new", "session.tree", "session.fork", "session.resume"].map((name) => `app.${name}`);
+
+	// What can be completed in the prompt (pi `setupAutocompleteProvider`). Serum knows commands and files, and each extension
+	// may wrap what there is so far.
+	const wrappers = [], asked = new Map();
+	let provider, asks = 0, latest, asking;
+	const compose = () => {
+		const pis = new (__tui().tui.CombinedAutocompleteProvider)([], "/"), triggers = [];
+		let all = {
+			getSuggestions: (lines, line, column, { signal, force }) => new Promise((found) => {
+				const id = ++asks, done = (what) => { if (asked.delete(id)) found(what); };
+				asked.set(id, done);
+				signal?.addEventListener("abort", () => done(null), { once: true });
+				show("suggest", id, [...lines.slice(0, line), (lines[line] ?? "").slice(0, column)].join("\n"), !!force);
+			}),
+			applyCompletion: (...where) => pis.applyCompletion(...where),
+			shouldTriggerFileCompletion: (...where) => pis.shouldTriggerFileCompletion(...where),
+		};
+		for (const wrap of wrappers) {
+			try { all = wrap(all); triggers.push(...all.triggerCharacters ?? []); } catch (error) { complain(error); }
+		}
+		if (triggers.length) all.triggerCharacters = [...new Set(triggers)];
+		return all;
+	};
+	const place = (before, after) => { const above = before.split("\n"); return [(before + after).split("\n"), above.length - 1, above.at(-1).length]; };
+	// Where pi's editor would look for something.
+	const isPlace = (before) => {
+		const token = before.split(/\s/).at(-1).replace(/^[([{<`]+/, "");
+		return /^\s*\/[^\n]*$/.test(before) || ["@", "#", ...provider.triggerCharacters ?? []].some((trigger) => token.startsWith(trigger));
+	};
+	const suggest = async ({ number, before, after, force, open }) => {
+		asking?.abort();
+		const { signal } = asking = new AbortController();
+		let found = null;
+		if (force || open || isPlace(before)) {
+			try { found = await provider.getSuggestions(...place(before, after), { signal, force }); } catch (error) { if (!signal.aborted) complain(error); }
+		}
+		if (signal.aborted) return;
+		latest = found ?? { items: [], prefix: "" };
+		if (force && !open && latest.items.length === 1) return complete({ index: 0, before, after });
+		show("suggested", number, latest.prefix, latest.items.map(({ value, label, description }) => [String(value), String(label ?? value), String(description ?? "")]), force);
+	};
+	const complete = ({ index, before, after }) => {
+		const item = latest?.items[index];
+		if (!item || !before.endsWith(latest.prefix)) return;
+		const { lines, cursorLine, cursorCol } = provider.applyCompletion(...place(before, after), item, latest.prefix);
+		const full = [...lines.slice(0, cursorLine), lines[cursorLine].slice(0, cursorCol)].join("\n"), at = before.length - latest.prefix.length;
+		// pi's editor takes the trigger out of the text.
+		const start = item.trigger && item.value.startsWith(item.trigger) && full.startsWith(item.trigger, at) ? full.slice(0, at) + full.slice(at + item.trigger.length) : full;
+		show("completed", start, lines.join("\n").slice(full.length), latest.prefix.startsWith("@") && String(item.label).endsWith("/"));
 	};
 
 	// pi `showExtensionCustom`.
@@ -119,7 +222,7 @@ globalThis.__stage = ({ show, complain, hold }) => {
 				closed = true;
 				closers.delete(cancel);
 				release();
-				if (isOverlay) removeOverlay();
+				if (isOverlay) { removeOverlay(); need(cancel); stage.requestRender(); }
 				else if (component) remove(component);
 				settle(value);
 				if (!isOverlay) dispose(component);
@@ -129,11 +232,12 @@ globalThis.__stage = ({ show, complain, hold }) => {
 			new Promise((made) => made(factory(stage, stage.theme, __tui().tui.getKeybindings(), (result) => end(resolve, result)))).then((made) => {
 				if (closed) return;
 				component = made;
-				if (!isOverlay) return push({ component, fail: cancel });
+				if (!isOverlay) return push({ component, fail: cancel, blocked: options?.blocked });
 				const { overlayOptions } = options;
 				const where = overlayOptions ? typeof overlayOptions === "function" ? overlayOptions() : overlayOptions : made.width ? { width: made.width } : undefined;
 				handle = stage.showOverlay(made, where);
 				overlays.set(handle, cancel);
+				need(cancel, options.blocked);
 				options.onHandle?.(handle);
 			}).catch((error) => end(reject, error));
 		});
@@ -170,21 +274,52 @@ globalThis.__stage = ({ show, complain, hold }) => {
 		},
 		// There are other colors. Components keep what they drew until they are told.
 		dressed() {
-			for (const part of [header, footer, ...dialogs.map(({ component }) => component), ...[...widgets.values()].map(({ component }) => component)]) part?.invalidate?.();
+			for (const part of [header, footer, editor, ...dialogs.map(({ component }) => component), ...[...widgets.values()].map(({ component }) => component)]) part?.invalidate?.();
 			live?.invalidate();
 			live?.requestRender();
 		},
-		text: () => known.text,
-		write(text) { known.text = text; },
+		text: () => editor ? textOf(editor) : known.text,
+		write(text) { known.text = text; editor?.setText(text); live?.requestRender(); },
+		setEditor, editor: () => makeEditor,
+		addProvider(wrap) {
+			if (!wrappers.length) hold();
+			wrappers.push(wrap);
+			provider = compose();
+			editor?.setAutocompleteProvider?.(provider);
+			start().requestRender();
+		},
 		expanded: () => known.expanded,
 		expand(all) { if (known.expanded === all) return false; known.expanded = all; expand(header); live?.requestRender(); return true; },
+		// Sees every key before anyone else, and may keep or change it.
+		listen(handler) {
+			const stage = start(), release = hold(), remove = stage.addInputListener((data) => { try { return handler(data); } catch (error) { complain(error); } });
+			const forget = () => { if (!listeners.delete(forget)) return; release(); remove(); stage.requestRender(); };
+			listeners.add(forget);
+			stage.requestRender();
+			return forget;
+		},
 		// What Serum says: a key that is for an extension, or what changed on the screen.
-		hear({ key, closes, leaves, ...news }) {
+		hear({ key, covered, closes, leaves, heard, text, suggestions, asks: wanted, takes, ...news }) {
 			if (leaves) gone = true;
-			if (leaves || closes) { for (const close of [...closers].reverse()) close(); return; }
+			if (closes && editor) setEditor(undefined);
+			if (leaves || closes) { for (const close of [...closers].reverse().concat([...listeners])) close(); return; }
+			if (suggestions) return asked.get(suggestions.id)?.(suggestions.items.length ? suggestions : null);
+			if (wanted) { void suggest(wanted); return; }
+			if (takes) { try { complete(takes); } catch (error) { complain(error); } return; }
 			const { branch, expanded, columns, rows } = known;
 			Object.assign(known, news);
-			if (key !== undefined) return live?.handleTerminalInput(key);
+			if (key !== undefined) {
+				pressed = key;
+				const isHidden = covered && editor && live?.getFocusedComponent() === editor;
+				if (isHidden) live.setFocus(prompt);
+				live?.handleTerminalInput(key);
+				if (isHidden && live.getFocusedComponent() === prompt) live.setFocus(seat());
+				return;
+			}
+			if (text !== undefined && !(editor && heard < version)) {
+				known.text = text;
+				if (editor && textOf(editor) !== text) { editor.setText(text); live.requestRender(); }
+			}
 			if (known.branch !== branch) for (const listener of branchListeners) listener();
 			if (known.expanded !== expanded) expand(header);
 			if (known.columns !== columns || known.rows !== rows || known.expanded !== expanded || known.branch !== branch) live?.requestRender();
