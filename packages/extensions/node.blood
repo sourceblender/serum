@@ -378,22 +378,61 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 	};
 	const put = (file, data, options, usual) => {
 		options = choices(options);
-		file = place(file);
+		if (typeof file !== "number") file = place(file);
 		const flag = options.flag ?? usual;
+		if (typeof file === "number") {
+			const all = new Uint8Array(content(data, options));
+			for (let at = 0; at < all.length;) at += calls.write(file, all, at);
+			return;
+		}
 		if (!["w", "wx", "a", "ax"].includes(flag)) throw new Error(`Serum can't write with the flag "${flag}" yet`);
 		doing("open", file, undefined, "write", file, flag, bits(options.mode, 0o666), content(data, options));
 	};
-	const constants = { F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4 };
+	const constants = {
+		F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4, O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2,
+		...platform === "darwin" ? { O_CREAT: 0x200, O_EXCL: 0x800, O_TRUNC: 0x400, O_APPEND: 8, O_SYNC: 0x80, O_NOFOLLOW: 0x100, O_NONBLOCK: 4, O_DIRECTORY: 0x100000 }
+			: { O_CREAT: 0o100, O_EXCL: 0o200, O_TRUNC: 0o1000, O_APPEND: 0o2000, O_SYNC: 0o4010000, O_NOFOLLOW: arch === "arm64" ? 0o100000 : 0o400000, O_NONBLOCK: 0o4000, O_DIRECTORY: arch === "arm64" ? 0o40000 : 0o200000 },
+		...Object.fromEntries(Object.entries(KINDS).map(([kind, bits]) => [{ f: "S_IFREG", d: "S_IFDIR", l: "S_IFLNK", p: "S_IFIFO", s: "S_IFSOCK", c: "S_IFCHR", b: "S_IFBLK" }[kind], bits])), S_IFMT: 0o170000,
+	};
+	// The files that are open here. Others of this program are none of an extension's business.
+	const open = new Set();
+	const opened = (fd, syscall) => {
+		if (typeof fd !== "number") throw wrong("fd", "of type number", fd);
+		if (!open.has(fd)) throw failure("EBADF", syscall);
+		return fd;
+	};
+	const how = (flag = "r") => {
+		if (typeof flag === "number") return flag;
+		const [, kind, rest] = /^([rwa])((?:x|s|\+)*)$/.exec(flag) ?? [];
+		if (!kind || kind === "r" && rest.includes("x")) throw coded(TypeError, "ERR_INVALID_ARG_VALUE", `The argument 'flags' is invalid. Received '${flag}'`);
+		const { O_RDWR, O_WRONLY, O_CREAT, O_TRUNC, O_APPEND, O_EXCL, O_SYNC } = constants;
+		return (rest.includes("+") ? O_RDWR : kind === "r" ? 0 : O_WRONLY) | (kind === "r" ? 0 : O_CREAT | (kind === "w" ? O_TRUNC : O_APPEND)) | (rest.includes("x") ? O_EXCL : 0) | (rest.includes("s") ? O_SYNC : 0);
+	};
+	const where = (position) => typeof position === "number" || typeof position === "bigint" ? String(position) : "-1";
+	const moment = (time) => { const ms = time instanceof Date ? time.getTime() : Number(time) * 1000; if (Number.isNaN(ms)) throw wrong("time", "an instance of Date or a number", time); return ms; };
+	const view = (data) => { if (!ArrayBuffer.isView(data)) throw wrong("buffer", "an instance of Buffer, TypedArray, or DataView", data); return new Uint8Array(data.buffer, data.byteOffset, data.byteLength); };
+	const span = (bytes, offset = 0, length = bytes.length - offset) => {
+		if (offset < 0 || offset > bytes.length) throw coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "offset" is out of range. It must be >= 0 && <= ${bytes.length}. Received ${offset}`);
+		if (length < 0 || length > bytes.length - offset) throw coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "length" is out of range. It must be >= 0 && <= ${bytes.length - offset}. Received ${length}`);
+		return [offset, length];
+	};
 	// What Node has as `…Sync`, as a promise and with a callback.
 	const calls = {
 		readFile(file, options) {
 			options = choices(options);
-			if (typeof file === "number") throw new Error("Serum can't read from a file descriptor yet");
-			file = place(file);
+			if (typeof file !== "number") file = place(file);
 			if (options.encoding && options.encoding !== "buffer" && !Buffer.isEncoding(options.encoding))
 				throw coded(TypeError, "ERR_INVALID_ARG_VALUE", `The argument 'encoding' is invalid encoding. Received '${options.encoding}'`);
 			let data;
-			try { data = Buffer.from(doing("open", file, undefined, "read", file)); }
+			if (typeof file === "number") {
+				const parts = [];
+				for (;;) {
+					const part = new Uint8Array(doing("read", undefined, undefined, "read some", "-1", "65536", opened(file, "read")));
+					if (!part.length) break;
+					parts.push(part);
+				}
+				data = Buffer.concat(parts);
+			} else try { data = Buffer.from(doing("open", file, undefined, "read", file)); }
 			catch (error) { throw error.code === "EISDIR" ? failure("EISDIR", "read") : error; }
 			return options.encoding && options.encoding !== "buffer" ? data.toString(options.encoding) : data;
 		},
@@ -465,6 +504,38 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		readlink(file) { file = place(file); return doing("readlink", file, undefined, "readlink", file); },
 		symlink(target, file) { target = place(target, "target"); file = place(file); doing("symlink", target, file, "symlink", target, file); },
 		chmod(file, mode) { file = place(file); doing("chmod", file, undefined, "chmod", file, "", bits(mode, 0)); },
+		link(from, to) { from = place(from, "existingPath"); to = place(to, "newPath"); doing("link", from, to, "link", from, to); },
+		utimes(file, read, changed) { file = place(file); doing("utime", file, undefined, "utimes", file, `${moment(read)} ${moment(changed)}`); },
+		truncate(file, length = 0) { const fd = calls.open(file, "r+"); try { calls.ftruncate(fd, length); } finally { calls.close(fd); } },
+		open(file, flags, mode) {
+			file = place(file);
+			const fd = doing("open", file, undefined, "open", file, String(bits(mode, 0o666)), how(flags));
+			open.add(fd);
+			return fd;
+		},
+		close(fd) { opened(fd, "close"); open.delete(fd); doing("close", undefined, undefined, "close", "", "", fd); },
+		fstat: (fd) => new Stats(doing("fstat", undefined, undefined, "fstat", "", "", opened(fd, "fstat"))),
+		ftruncate(fd, length = 0) { doing("ftruncate", undefined, undefined, "ftruncate", String(length), "", opened(fd, "ftruncate")); },
+		fsync(fd) { doing("fsync", undefined, undefined, "fsync", "", "", opened(fd, "fsync")); },
+		fdatasync(fd) { doing("fdatasync", undefined, undefined, "fsync", "", "", opened(fd, "fdatasync")); },
+		fchmod(fd, mode) { doing("fchmod", undefined, undefined, "fchmod", String(bits(mode, 0)), "", opened(fd, "fchmod")); },
+		futimes(fd, read, changed) { doing("futime", undefined, undefined, "futimes", "", `${moment(read)} ${moment(changed)}`, opened(fd, "futime")); },
+		read(fd, data, offset, length, position) {
+			if (offset !== null && typeof offset === "object") ({ offset, length, position } = offset);
+			const bytes = view(data);
+			[offset, length] = span(bytes, offset ?? undefined, length ?? undefined);
+			if (!length) return 0;
+			const got = new Uint8Array(doing("read", undefined, undefined, "read some", where(position), String(length), opened(fd, "read")));
+			bytes.set(got, offset);
+			return got.length;
+		},
+		write(fd, data, offset, length, position) {
+			if (typeof data === "string") { position = offset; data = Buffer.from(data, length); offset = length = undefined; }
+			else if (offset !== null && typeof offset === "object") ({ offset, length, position } = offset);
+			const bytes = view(data);
+			[offset, length] = span(bytes, offset ?? undefined, length ?? undefined);
+			return doing("write", undefined, undefined, "write some", where(position), "", opened(fd, "write"), bytes.slice(offset, offset + length).buffer);
+		},
 		mkdtemp(prefix) { prefix = place(prefix, "prefix"); return doing("mkdtemp", `${prefix}XXXXXX`, undefined, "mkdtemp", prefix); },
 	};
 	const sys_write = (file, data, flag, mode) => doing("open", file, undefined, "write", file, flag, mode, data);
@@ -478,6 +549,37 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 			promises[name](...args).then((value) => setTimeout(() => value === undefined ? heard(null) : heard(null, value), 0), (error) => setTimeout(() => heard(error), 0));
 		};
 	}
+	// What works on an open file is there as a promise in its handle only.
+	for (const name of ["close", "fstat", "ftruncate", "fsync", "fdatasync", "fchmod", "futimes", "read", "write"]) delete promises[name];
+	const heard = (name) => (fd, data, ...args) => {
+		const tell = args.pop();
+		if (typeof tell !== "function") throw wrong("cb", "of type function", tell);
+		let error = null, count;
+		try { count = calls[name](fd, data, ...args); } catch (found) { error = found; }
+		setTimeout(() => error ? tell(error) : tell(null, count, data), 0);
+	};
+	fs.read = heard("read");
+	fs.write = heard("write");
+	class FileHandle {
+		constructor(fd) { this.fd = fd; }
+		async read(data, offset, length, position) {
+			if (data === undefined || data !== null && !ArrayBuffer.isView(data)) ({ buffer: data = Buffer.alloc(16384), offset, length, position } = data ?? {});
+			return { bytesRead: calls.read(this.fd, data, offset, length, position), buffer: data };
+		}
+		async write(data, ...args) { return { bytesWritten: calls.write(this.fd, data, ...args), buffer: data }; }
+		async readFile(options) { return calls.readFile(this.fd, options); }
+		async writeFile(data, options) { calls.writeFile(this.fd, data, options); }
+		async appendFile(data, options) { calls.appendFile(this.fd, data, options); }
+		async stat() { return calls.fstat(this.fd); }
+		async truncate(length) { calls.ftruncate(this.fd, length); }
+		async sync() { calls.fsync(this.fd); }
+		async datasync() { calls.fdatasync(this.fd); }
+		async chmod(mode) { calls.fchmod(this.fd, mode); }
+		async utimes(read, changed) { calls.futimes(this.fd, read, changed); }
+		async close() { if (this.fd < 0) return; const { fd } = this; this.fd = -1; calls.close(fd); }
+	}
+	if (Symbol.asyncDispose) FileHandle.prototype[Symbol.asyncDispose] = FileHandle.prototype.close;
+	promises.open = async (...args) => new FileHandle(calls.open(...args));
 	fs.existsSync = (file) => { try { calls.access(file); return true; } catch { return false; } };
 	fs.realpathSync.native = fs.realpathSync;
 	fs.promises = whole("node:fs/promises", promises);
@@ -491,12 +593,37 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		release: () => machine.release, machine: () => machine.machine,
 	};
 
+	// --- string_decoder
+	class StringDecoder {
+		constructor(encoding = "utf8") {
+			if (!Buffer.isEncoding(encoding)) throw coded(TypeError, "ERR_UNKNOWN_ENCODING", `Unknown encoding: ${encoding}`);
+			this.encoding = Buffer.from("").toString && { "utf-8": "utf8", "ucs2": "utf16le", "ucs-2": "utf16le", "utf-16le": "utf16le", binary: "latin1" }[encoding.toLowerCase()] || encoding.toLowerCase();
+			const wide = { utf8: "utf-8", utf16le: "utf-16le" }[this.encoding];
+			// Bytes that are only a part of something wait for the rest.
+			const text = wide && new TextDecoder(wide, { ignoreBOM: true }), group = { base64: 3, base64url: 3 }[this.encoding] ?? 1;
+			let left = Buffer.alloc(0);
+			Object.defineProperty(this, "take", { value(bytes, isLast) {
+				if (text) return text.decode(bytes, { stream: !isLast });
+				left = Buffer.concat([left, bytes]);
+				const cut = isLast ? left.length : left.length - left.length % group, out = left.subarray(0, cut).toString(this.encoding);
+				left = left.subarray(cut);
+				return out;
+			} });
+		}
+		write(bytes) {
+			if (typeof bytes === "string") return bytes;
+			return this.take(view(bytes), false);
+		}
+		end(bytes) { return (bytes === undefined ? "" : this.write(bytes)) + this.take(new Uint8Array(0), true); }
+	}
+
 	// For `crypto.blood`.
 	globalThis.__chance = { random: () => sys("random"), seen };
 	Object.assign(globalThis, { Buffer, process, TextEncoder, TextDecoder, global: globalThis });
 	const all = {
 		path, "path/posix": path, process, fs: whole("node:fs", fs), "fs/promises": fs.promises, os: whole("node:os", os),
 		url: whole("node:url", { URL, URLSearchParams, fileURLToPath, pathToFileURL }), buffer: whole("node:buffer", { Buffer }),
+		string_decoder: whole("node:string_decoder", { StringDecoder }), constants: whole("node:constants", { ...constants }),
 	};
 	return (name) => { const own = name.replace(/^node:/, ""); return Object.hasOwn(all, own) ? all[own] : undefined; };
 })(__sys);
