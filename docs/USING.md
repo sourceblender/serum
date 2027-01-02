@@ -244,6 +244,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
+| `markdown.mermaid` | when Mermaid code blocks are drawn as diagrams: `"streaming"` from their first lines on, `"final"` once the reply is complete, `"off"` never. `/settings` has it as "Mermaid diagrams" | `"streaming"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |

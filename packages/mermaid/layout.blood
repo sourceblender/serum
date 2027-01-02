@@ -1,0 +1,1168 @@
+/// Where nodes and edges go: ranks along the flow, an order within each rank that crosses little, positions that keep
+/// chains straight, then boxes and routes. Edges between neighbour ranks share rows; the rest goes around through lanes.
+/// Upwards and leftwards are the other two ways, mirrored.
+namespace serum.mermaid
+
+const PAD: i64 = 1
+const GAP_X: i64 = 3
+const GAP_Y: i64 = 2
+
+struct Placed { x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0, cx: i64 = 0, cy: i64 = 0, rank: u64 = 0 }
+
+struct Sizes { box_w: Vec<i64>, box_h: Vec<i64>, lay_w: Vec<i64>, lay_h: Vec<i64>, extra_h: Vec<i64>, self_w: Vec<i64> }
+
+/// What goes inside a node's box.
+enum Extra { Plain, Frame { sub: Canvas }, Compartments { sections: Vec<Vec<str>> } }
+
+struct Route {
+    w: i64 = 0,
+    h: i64 = 0,
+    band_end: Vec<i64> = [],
+    edge_bus: Vec<i64> = [],
+    lane_base: i64 = 0,
+    edge_lane: Vec<i64> = [],
+    /// The row each rank's approach from a lane runs on, or -1.
+    approach: Vec<i64> = [],
+    entry_x: Vec<i64> = [],
+    straight: Vec<bool> = [],
+    fwd_entry: Vec<i64> = [],
+    label_left: Vec<bool> = [],
+}
+
+fn edge_text(e: Edge) -> str {
+    let out = ""
+    for part in [e.card_from.clone(), e.label.clone(), e.card_to.clone()] {
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(part)
+    }
+    out
+}
+
+// ---- ranking ----
+
+/// Longest-path ranks, edges that close a cycle left out.
+fn ranks_of(g: Graph) -> Vec<u64> {
+    let n = g.nodes.len()
+    let children: Vec<Vec<u64>> = []
+    for _ in 0..n { children.push([]) }
+    let indeg = Vec.filled<u64>(n, 0)
+    for e in g.edges {
+        if e.from != e.to {
+            children[e.from].push(e.to)
+            indeg[e.to] += 1
+        }
+    }
+    let color = Vec.filled<u64>(n, 0)
+    let dag: Vec<Vec<u64>> = []
+    for _ in 0..n { dag.push([]) }
+    let order: Vec<u64> = []
+    let starts: Vec<u64> = []
+    for i in 0..n { if indeg[i] == 0 { starts.push(i) } }
+    for i in 0..n { starts.push(i) }
+    for start in starts {
+        if color[start] != 0 { continue }
+        let stack: Vec<(u64, u64)> = [(start, 0)]
+        color[start] = 1
+        while stack.len() > 0 {
+            let (u, i) = stack[stack.len() - 1]
+            if i < children[u].len() {
+                let v = children[u][i]
+                stack[stack.len() - 1] = (u, i + 1)
+                if color[v] == 1 { continue }
+                dag[u].push(v)
+                if color[v] == 0 {
+                    color[v] = 1
+                    stack.push((v, 0))
+                }
+            } else {
+                color[u] = 2
+                order.push(u)
+                stack.truncate(stack.len() - 1)
+            }
+        }
+    }
+    let rank = Vec.filled<u64>(n, 0)
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        let u = order[i]
+        for v in dag[u] { rank[v] = std.num.max<u64>(rank[v], rank[u] + 1) }
+    }
+    rank
+}
+
+fn crossings(edges: Vec<Edge>, ranks: Vec<u64>, pos: Vec<u64>) -> u64 {
+    let near: Vec<(u64, u64, u64)> = []
+    for e in edges { if e.from != e.to && ranks[e.to] == ranks[e.from] + 1 { near.push((ranks[e.from], pos[e.from], pos[e.to])) } }
+    let count: u64 = 0
+    for i in 0..near.len() {
+        let a = near[i]
+        for j in i + 1..near.len() {
+            let b = near[j]
+            if a.0 == b.0 && ((a.1 < b.1 && a.2 > b.2) || (a.1 > b.1 && a.2 < b.2)) { count += 1 }
+        }
+    }
+    count
+}
+
+/// Who is above and below each node, along edges that go down.
+fn kin(edges: Vec<Edge>, ranks: Vec<u64>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
+    let parents: Vec<Vec<u64>> = []
+    let children: Vec<Vec<u64>> = []
+    for _ in ranks {
+        parents.push([])
+        children.push([])
+    }
+    for e in edges {
+        if e.from != e.to && ranks[e.to] > ranks[e.from] {
+            parents[e.to].push(e.from)
+            children[e.from].push(e.to)
+        }
+    }
+    (parents, children)
+}
+
+/// Barycenter sweeps down and up, keeping the order that crossed least.
+fn order_ranks(mut by_rank: Vec<Vec<u64>>, edges: Vec<Edge>, ranks: Vec<u64>) {
+    let n = ranks.len()
+    if by_rank.len() < 2 || n < 3 { return }
+    let (parents, children) = kin(edges, ranks)
+    let pos = Vec.filled<u64>(n, 0)
+    for row in by_rank { for i in 0..row.len() { pos[row[i]] = i } }
+    let best = by_rank.clone()
+    let fewest = crossings(edges, ranks, pos)
+    if fewest == 0 { return }
+    let count = by_rank.len()
+    for it in 0..8u64 {
+        for k in 1..count {
+            let r = if it % 2 == 0 { k } else { count - 1 - k }
+            let keyed: Vec<(f64, u64)> = []
+            for v in by_rank[r] {
+                let near = if it % 2 == 0 { parents[v].clone() } else { children[v].clone() }
+                let sum = 0.0
+                for u in near { sum += pos[u].to_f64() }
+                keyed.push((if near.len() == 0 { pos[v].to_f64() } else { sum / near.len().to_f64() }, v))
+            }
+            keyed.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+            for i in 0..keyed.len() {
+                by_rank[r][i] = keyed[i].1
+                pos[keyed[i].1] = i
+            }
+        }
+        let now = crossings(edges, ranks, pos)
+        if now < fewest {
+            fewest = now
+            best = by_rank.clone()
+        }
+        if fewest == 0 { break }
+    }
+    for i in 0..count { by_rank[i] = best[i].clone() }
+}
+
+/// A centre on the cross axis for every node, drifting toward its neighbours while ranks keep their order.
+fn positions(by_rank: Vec<Vec<u64>>, size: Vec<i64>, sep: i64, edges: Vec<Edge>, ranks: Vec<u64>) -> Vec<i64> {
+    let n = size.len()
+    let (parents, children) = kin(edges, ranks)
+    let gap = sep.to_f64()
+    let halves: Vec<f64> = []
+    for s in size { halves.push(s.to_f64() / 2.0) }
+    let pos = Vec.filled<f64>(n, 0.0)
+    for row in by_rank {
+        let x = 0.0
+        for v in row {
+            x += halves[v]
+            pos[v] = x
+            x += halves[v] + gap
+        }
+    }
+    let count = by_rank.len()
+    for it in 0..10u64 {
+        for k in 0..count {
+            let r = if it % 2 == 0 { k } else { count - 1 - k }
+            let row = by_rank[r].clone()
+            let m = row.len()
+            if m == 0 { continue }
+            let want: Vec<f64> = []
+            for v in row {
+                let near = if it % 2 == 0 { parents[v].clone() } else { children[v].clone() }
+                let sum = 0.0
+                for u in near { sum += pos[u] }
+                want.push(if near.len() == 0 { pos[v] } else { sum / near.len().to_f64() })
+            }
+            let left = want.clone()
+            for i in 1..m {
+                let least = left[i - 1] + halves[row[i - 1]] + gap + halves[row[i]]
+                if least > left[i] { left[i] = least }
+            }
+            let right = want.clone()
+            let i = m - 1
+            while i > 0 {
+                i -= 1
+                let most = right[i + 1] - halves[row[i + 1]] - gap - halves[row[i]]
+                if most < right[i] { right[i] = most }
+            }
+            for j in 0..m { pos[row[j]] = (left[j] + right[j]) / 2.0 }
+            for j in 1..m {
+                let least = pos[row[j - 1]] + halves[row[j - 1]] + gap + halves[row[j]]
+                if pos[row[j]] < least { pos[row[j]] = least }
+            }
+        }
+    }
+    let least = 0.0
+    for v in 0..n {
+        let l = pos[v] - halves[v]
+        if v == 0 || l < least { least = l }
+    }
+    let out: Vec<i64> = []
+    for v in 0..n { out.push(hi(0, std.f64.floor(pos[v] - least + 0.5).to_i64())) }
+    out
+}
+
+// ---- tracks ----
+
+struct Track { start: i64, end: i64, from: u64, to: u64, edge: u64, labeled: bool = false }
+
+fn before(a: Track, b: Track, shortest: bool) -> bool {
+    let x: Vec<i64> = [if shortest { a.end - a.start } else { 0 }, a.start, a.end, a.from.to_i64(), a.to.to_i64(), a.edge.to_i64()]
+    let y: Vec<i64> = [if shortest { b.end - b.start } else { 0 }, b.start, b.end, b.from.to_i64(), b.to.to_i64(), b.edge.to_i64()]
+    for i in 0..x.len() { if x[i] != y[i] { return x[i] < y[i] } }
+    false
+}
+
+/// Packs spans into few parallel tracks: two share one when apart, or when they share an end.
+fn tracks(move spans: Vec<Track>, shortest: bool = false) -> (Vec<(u64, i64)>, i64) {
+    spans.sort_by({ a, b => if before(a, b, shortest) { .Less } else if before(b, a, shortest) { .Greater } else { .Equal } })
+    let slots: Vec<Vec<Track>> = []
+    let assigned: Vec<(u64, i64)> = []
+    for s in spans {
+        let free = slots.len()
+        for k in 0..slots.len() {
+            if slots[k].all({ m => m.end + 2 <= s.start || s.end + 2 <= m.start || ((m.from == s.from || m.to == s.to) && !m.labeled && !s.labeled) }) {
+                free = k
+                break
+            }
+        }
+        if free == slots.len() { slots.push([]) }
+        slots[free].push(s.clone())
+        assigned.push((s.edge, free.to_i64()))
+    }
+    (assigned, slots.len().to_i64())
+}
+
+/// An edge to the rank just above: top-down it returns through the same band.
+fn adjacent_back(ranks: Vec<u64>, e: Edge) -> bool { e.from != e.to && ranks[e.from] == ranks[e.to] + 1 }
+
+fn span(a: i64, b: i64, e: Edge, i: u64) -> Track { Track { start: lo(a, b), end: hi(a, b), from: e.from, to: e.to, edge: i } }
+
+/// Edges through the band under rank `r` that jog sideways.
+fn bus_spans(g: Graph, ranks: Vec<u64>, centers: Vec<i64>, r: u64, exact: bool, with_back: bool) -> Vec<Track> {
+    let out: Vec<Track> = []
+    for i in 0..g.edges.len() {
+        let e = g.edges[i].clone()
+        let apart = centers[e.from] - centers[e.to]
+        let jogs = if exact { apart != 0 } else { apart > 1 || apart < -1 }
+        let low = std.num.min<u64>(ranks[e.from], ranks[e.to])
+        let near = ranks[e.to] == ranks[e.from] + 1 || (with_back && ranks[e.from] == ranks[e.to] + 1)
+        if e.from != e.to && near && low == r && jogs { out.push(span(centers[e.from], centers[e.to], e, i)) }
+    }
+    out
+}
+
+/// Edges that skip a rank or go back.
+fn lane_spans(g: Graph, ranks: Vec<u64>, placed: Vec<Placed>, vertical: bool, straight: Vec<bool>) -> Vec<Track> {
+    let out: Vec<Track> = []
+    for i in 0..g.edges.len() {
+        let e = g.edges[i].clone()
+        if e.from == e.to || ranks[e.to] == ranks[e.from] + 1 || (vertical && adjacent_back(ranks, e)) || straight[i] { continue }
+        let a = if vertical { placed[e.from].cy } else { placed[e.from].cx }
+        let b = if vertical { placed[e.to].cy } else { placed[e.to].cx }
+        let t = span(a, b, e, i)
+        t.labeled = !edge_text(e).is_empty()
+        out.push(t)
+    }
+    out
+}
+
+fn capped(label: str) -> i64 { lo(wide(label), MAX_LABEL) }
+
+/// The widest part drawn at an arrival, or -1.
+fn arrival_width(e: Edge) -> i64 {
+    let out: i64 = -1
+    if !e.label.is_empty() { out = capped(e.label) }
+    if !e.card_to.is_empty() { out = hi(out, capped(e.card_to)) }
+    out
+}
+
+struct Entry { slot: i64, w: i64, skip: Option<u64> }
+
+// ---- placement ----
+
+fn box_left(centers: Vec<i64>, widths: Vec<i64>, j: u64) -> i64 { sat(centers[j], widths[j] / 2) }
+
+fn box_right(centers: Vec<i64>, widths: Vec<i64>, j: u64) -> i64 { box_left(centers, widths, j) + widths[j] - 1 }
+
+fn skips_over(ranks: Vec<u64>, e: Edge) -> bool { e.from != e.to && ranks[e.to] > ranks[e.from] + 1 }
+
+/// The `i`th of `slots` points spread between `from` and `right`.
+fn spread(from: i64, right: i64, slots: u64, i: u64) -> i64 { from + std.f64.floor(((right - from) * (i.to_i64() + 1)).to_f64() / (slots + 1).to_f64() + 0.5).to_i64() }
+
+fn place_td(ranks: Vec<u64>, max_rank: u64, by_rank: Vec<Vec<u64>>, sizes: Sizes, g: Graph, mut placed: Vec<Placed>) -> Route {
+    let centers = positions(by_rank, sizes.lay_w, GAP_X, g.edges, ranks)
+    let ne = g.edges.len()
+    let nn = g.nodes.len()
+    let entry_x = Vec.filled<i64>(ne, -1)
+    let straight = Vec.filled<bool>(ne, false)
+    let fwd_entry = Vec.filled<i64>(nn, -1)
+    let label_left = Vec.filled<bool>(ne, false)
+    let skips_into: Vec<Vec<u64>> = []
+    let fwds_into: Vec<Vec<u64>> = []
+    for _ in 0..nn {
+        skips_into.push([])
+        fwds_into.push([])
+    }
+    for i in 0..ne {
+        let e = g.edges[i].clone()
+        if e.from == e.to { continue }
+        if skips_over(ranks, e) { skips_into[e.to].push(i) } else if ranks[e.to] == ranks[e.from] + 1 { fwds_into[e.to].push(i) }
+    }
+    // The entries of a box top, the forward cluster and each skip, spread across it.
+    for t in 0..nn {
+        let skips = skips_into[t].clone()
+        if skips.len() == 0 { continue }
+        let fwds = fwds_into[t].clone()
+        let cx = centers[t]
+        let left = box_left(centers, sizes.box_w, t)
+        let right = box_right(centers, sizes.box_w, t)
+        let has = fwds.len() > 0
+        let aligned = has && fwds.any({ i => centers[g.edges[i].from] - cx <= 1 && cx - centers[g.edges[i].from] <= 1 })
+        let from = if aligned { cx } else { left }
+        let slots = if aligned { skips.len() } else { (if has { 1 } else { 0 }) + skips.len() }
+        let items: Vec<Entry> = []
+        if has {
+            let w: i64 = -1
+            for i in fwds { w = hi(w, arrival_width(g.edges[i])) }
+            items.push(Entry { slot: if aligned { cx } else { spread(from, right, slots, 0) }, w, skip: .None })
+        }
+        for j in 0..skips.len() {
+            let si = skips[j]
+            items.push(Entry { slot: spread(from, right, slots, if aligned { j } else { j + (if has { 1 } else { 0 }) }), w: arrival_width(g.edges[si]), skip: .Some(si) })
+        }
+        let cols: Vec<i64> = []
+        let lefts: Vec<bool> = []
+        let cursor = left
+        let fits = true
+        for i in 0..items.len() {
+            let x = hi(items[i].slot, cursor)
+            if x > right - 1 {
+                fits = false
+                break
+            }
+            let next = if i + 1 < items.len() { items[i + 1].slot } else { 1000000000 }
+            let w = items[i].w
+            if w >= 0 && x + w + 2 > next && x - cursor >= w {
+                lefts.push(true)
+                cursor = x + 2
+            } else {
+                lefts.push(false)
+                cursor = if w >= 0 { x + w + 2 } else { x + 2 }
+            }
+            cols.push(x)
+        }
+        if fits {
+            for i in 0..items.len() {
+                if items[i].skip is .Some(si) {
+                    entry_x[si] = cols[i]
+                    label_left[si] = lefts[i]
+                } else {
+                    fwd_entry[t] = cols[i]
+                    if lefts[i] { for fi in fwds { label_left[fi] = true } }
+                }
+            }
+            continue
+        }
+        let reach: i64 = -1
+        if has {
+            reach = cx
+            for i in fwds { reach = hi(reach, cx + 1 + arrival_width(g.edges[i])) }
+        }
+        for si in skips {
+            let clear = if reach == -1 { cx + 2 } else { reach + 2 }
+            let col = lo(clear, right - 1)
+            if col > hi(cx, reach) {
+                entry_x[si] = col
+            } else {
+                entry_x[si] = hi(left + 1, cx - 2)
+                label_left[si] = true
+            }
+        }
+    }
+    for i in 0..ne {
+        let e = g.edges[i].clone()
+        if !skips_over(ranks, e) { continue }
+        let x = entry_x[i]
+        let clear = true
+        for j in 0..nn {
+            if !(ranks[j] <= ranks[e.from] || ranks[j] >= ranks[e.to] || x < box_left(centers, sizes.box_w, j) || x > box_right(centers, sizes.box_w, j)) { clear = false }
+        }
+        straight[i] = clear
+    }
+    let edge_bus = Vec.filled<i64>(ne, 0)
+    let bus_tracks = Vec.filled<i64>(max_rank + 1, 0)
+    for r in 0..max_rank {
+        let spans = bus_spans(g, ranks, centers, r, false, true)
+        // Skips leave on their own band's bus rows, so a node's fan and its skips split from one point.
+        for i in 0..ne {
+            let e = g.edges[i].clone()
+            if !skips_over(ranks, e) || ranks[e.from] != r { continue }
+            spans.push(span(centers[e.from], if straight[i] { entry_x[i] } else { 536870912 }, e, i))
+        }
+        if spans.len() == 0 { continue }
+        let back: Vec<Track> = []
+        let fwd: Vec<Track> = []
+        for s in spans { if adjacent_back(ranks, g.edges[s.edge]) { back.push(s.clone()) } else { fwd.push(s.clone()) } }
+        let base: i64 = if g.edges.any({ e => adjacent_back(ranks, e) && ranks[e.to] == r }) { 1 } else { 0 }
+        let (b, bn) = tracks(move back)
+        for (idx, slot) in b { edge_bus[idx] = base + slot }
+        let (f, fn_) = tracks(move fwd)
+        for (idx, slot) in f { edge_bus[idx] = base + bn + slot }
+        bus_tracks[r] = base + bn + fn_
+    }
+    // A skip from a lane comes back along a row kept above the target's rank.
+    let enters = Vec.filled<bool>(max_rank + 1, false)
+    for i in 0..ne { if skips_over(ranks, g.edges[i]) && !straight[i] { enters[ranks[g.edges[i].to]] = true } }
+    for r in 0..max_rank { if enters[r + 1] { bus_tracks[r] += 1 } }
+    let rank_h: Vec<i64> = []
+    for row in by_rank {
+        let h: i64 = if row.len() == 0 { 3 } else { 0 }
+        for i in row { h = hi(h, sizes.box_h[i] + sizes.extra_h[i]) }
+        rank_h.push(h)
+    }
+    let gap_y = if g.edges.any({ e => !e.card_from.is_empty() || !e.card_to.is_empty() }) { hi(GAP_Y, 3) } else { GAP_Y }
+    let rank_y = Vec.filled<i64>(max_rank + 1, 0)
+    for r in 1..max_rank + 1 { rank_y[r] = rank_y[r - 1] + rank_h[r - 1] + hi(gap_y, bus_tracks[r - 1] + 1) }
+    let height = rank_y[max_rank] + rank_h[max_rank]
+    let band_end: Vec<i64> = []
+    for r in 0..max_rank + 1 { band_end.push(rank_y[r] + rank_h[r]) }
+    let approach = Vec.filled<i64>(max_rank + 1, -1)
+    for r in 0..max_rank { if enters[r + 1] { approach[r + 1] = rank_y[r + 1] - 2 } }
+    let diagram: i64 = 1
+    for r in 0..by_rank.len() {
+        for idx in by_rank[r] {
+            let w = sizes.box_w[idx]
+            let h = sizes.box_h[idx]
+            let cx = centers[idx]
+            let x = sat(cx, w / 2)
+            let y = rank_y[r] + (rank_h[r] - h - sizes.extra_h[idx]) / 2
+            placed[idx] = Placed { x, y, w, h, cx, cy: y + h / 2, rank: r }
+            diagram = hi(diagram, x + w)
+            if sizes.extra_h[idx] > 0 && sizes.self_w[idx] > 0 { diagram = hi(diagram, x + w + 2 + sizes.self_w[idx]) }
+        }
+    }
+    let content = diagram
+    for e in g.edges {
+        if e.from == e.to { continue }
+        let text = edge_text(e)
+        if ranks[e.to] == ranks[e.from] + 1 {
+            for part in [e.label.clone(), e.card_to.clone()] { if !part.is_empty() { content = hi(content, placed[e.to].cx + 2 + capped(part)) } }
+            if !e.card_from.is_empty() { content = hi(content, placed[e.from].cx + 2 + wide(e.card_from)) }
+        } else if adjacent_back(ranks, e) {
+            if !text.is_empty() { content = hi(content, placed[e.to].cx + 2 + capped(text)) }
+        } else if !text.is_empty() {
+            content = hi(content, diagram + capped(text) + 1)
+        }
+    }
+    let edge_lane = Vec.filled<i64>(ne, 0)
+    let lanes = lane_spans(g, ranks, placed, true, straight)
+    let width = content
+    let lane_base: i64 = 0
+    if lanes.len() > 0 {
+        let (assigned, count) = tracks(move lanes, true)
+        for (idx, slot) in assigned { edge_lane[idx] = slot }
+        width = content + 1 + count
+        lane_base = content + 1
+    }
+    Route { w: width, h: height, band_end, edge_bus, lane_base, edge_lane, approach, entry_x, straight, fwd_entry, label_left }
+}
+
+fn place_lr(ranks: Vec<u64>, max_rank: u64, by_rank: Vec<Vec<u64>>, sizes: Sizes, g: Graph, mut placed: Vec<Placed>) -> Route {
+    let col_w: Vec<i64> = []
+    for row in by_rank {
+        let w: i64 = 0
+        for i in row { w = hi(w, sizes.box_w[i]) }
+        col_w.push(w)
+    }
+    let centers = positions(by_rank, sizes.lay_h, 1, g.edges, ranks)
+    let ne = g.edges.len()
+    let nn = g.nodes.len()
+    // A straight run through the row under a back edge's target would seem to carry its arrival.
+    let stubs: Vec<i64> = []
+    for e in g.edges {
+        if e.from == e.to || ranks[e.to] >= ranks[e.from] { continue }
+        let t = e.to
+        stubs.push(sat(centers[t], (sizes.box_h[t] + sizes.extra_h[t]) / 2) + sizes.box_h[t])
+    }
+    let straight = Vec.filled<bool>(ne, false)
+    for i in 0..ne {
+        let e = g.edges[i].clone()
+        if !skips_over(ranks, e) { continue }
+        let row = centers[e.to]
+        let clear = !stubs.any({ s => s == row })
+        for j in 0..nn {
+            let apart = centers[j] - row
+            let off = if apart < 0 { 0 - apart } else { apart }
+            if !(ranks[j] <= ranks[e.from] || ranks[j] >= ranks[e.to] || off > (sizes.box_h[j] + sizes.extra_h[j]) / 2) { clear = false }
+        }
+        straight[i] = clear
+    }
+    let band_label = Vec.filled<i64>(max_rank + 1, 0)
+    for i in 0..ne {
+        let e = g.edges[i].clone()
+        if e.from == e.to || (ranks[e.to] != ranks[e.from] + 1 && !straight[i]) { continue }
+        let total = if e.label.is_empty() { 0 } else { capped(e.label) }
+        if !e.card_from.is_empty() { total += wide(e.card_from) + 1 }
+        if !e.card_to.is_empty() { total += wide(e.card_to) + 1 }
+        band_label[ranks[e.from]] = hi(band_label[ranks[e.from]], total)
+    }
+    let edge_bus = Vec.filled<i64>(ne, 0)
+    let bus_tracks = Vec.filled<i64>(max_rank + 1, 0)
+    for r in 0..max_rank {
+        let spans = bus_spans(g, ranks, centers, r, true, false)
+        for i in 0..ne {
+            let e = g.edges[i].clone()
+            if !skips_over(ranks, e) || !straight[i] || ranks[e.from] != r { continue }
+            spans.push(span(centers[e.from], centers[e.to], e, i))
+        }
+        if spans.len() == 0 { continue }
+        let (assigned, count) = tracks(move spans)
+        for (idx, slot) in assigned { edge_bus[idx] = slot }
+        bus_tracks[r] = count
+    }
+    let rank_x = Vec.filled<i64>(max_rank + 1, 0)
+    for r in 1..max_rank + 1 { rank_x[r] = rank_x[r - 1] + col_w[r - 1] + hi(hi(GAP_X + 1, band_label[r - 1] + 3), bus_tracks[r - 1] + 1) }
+    let tail: i64 = 0
+    for i in by_rank[max_rank] { if sizes.extra_h[i] > 0 && sizes.self_w[i] > 0 { tail = hi(tail, 2 + sizes.self_w[i]) } }
+    let width = rank_x[max_rank] + col_w[max_rank] + tail
+    let band_end: Vec<i64> = []
+    for r in 0..max_rank + 1 { band_end.push(rank_x[r] + col_w[r]) }
+    let diagram: i64 = 1
+    for r in 0..by_rank.len() {
+        let x = rank_x[r]
+        for idx in by_rank[r] {
+            let w = sizes.box_w[idx]
+            let h = sizes.box_h[idx]
+            let y = sat(centers[idx], (h + sizes.extra_h[idx]) / 2)
+            placed[idx] = Placed { x, y, w, h, cx: x + w / 2, cy: y + h / 2, rank: r }
+            diagram = hi(diagram, y + h + sizes.extra_h[idx])
+        }
+    }
+    let edge_lane = Vec.filled<i64>(ne, 0)
+    let lanes = lane_spans(g, ranks, placed, false, straight)
+    let height = diagram
+    let lane_base: i64 = 0
+    if lanes.len() > 0 {
+        let (assigned, count) = tracks(move lanes, true)
+        for (idx, slot) in assigned { edge_lane[idx] = slot }
+        height = diagram + 1 + count
+        lane_base = diagram + 1
+    }
+    Route { w: width, h: height, band_end, edge_bus, lane_base, edge_lane, approach: Vec.filled<i64>(max_rank + 1, -1), entry_x: Vec.filled<i64>(ne, -1), straight, fwd_entry: Vec.filled<i64>(nn, -1), label_left: Vec.filled<bool>(ne, false) }
+}
+
+// ---- canvas ----
+
+struct LaneLabel { text: str, y: i64, lo: i64, hi: i64 }
+
+fn widest(lines: Vec<str>) -> i64 {
+    let w: i64 = 1
+    for l in lines { w = hi(w, wide(l)) }
+    w
+}
+
+/// Ranks, places, draws and routes. `.None` for nothing to draw or too much.
+fn layout(mut g: Graph, extras: Vec<Extra>) -> Option<Canvas> {
+    let n = g.nodes.len()
+    if n == 0 { return .None }
+    // Parallel edges share their cells: their labels join on the first.
+    let first: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..g.edges.len() {
+        let e = g.edges[i].clone()
+        if e.from == e.to { continue }
+        let key = "${e.from}>${e.to}"
+        if !first.contains(key) {
+            first.insert(key, i)
+            continue
+        }
+        let k = first.lookup(key) ?? 0
+        if !e.label.is_empty() {
+            g.edges[k].label = if g.edges[k].label.is_empty() { e.label.clone() } else { "${g.edges[k].label} / ${e.label}" }
+            g.edges[i].label = ""
+        }
+    }
+    let ranks = ranks_of(g)
+    let max_rank: u64 = 0
+    for r in ranks { max_rank = std.num.max<u64>(max_rank, r) }
+    let by_rank: Vec<Vec<u64>> = []
+    for _ in 0..max_rank + 1 { by_rank.push([]) }
+    for i in 0..n { by_rank[ranks[i]].push(i) }
+    order_ranks(mut by_rank, g.edges, ranks)
+
+    // The ends of lane edges go last in their rank, else what is beyond them sits in the lane's way.
+    let vertical = g.dir == .Down || g.dir == .Up
+    let in_lane = Vec.filled<bool>(n, false)
+    for e in g.edges {
+        if vertical && adjacent_back(ranks, e) { continue }
+        if e.from != e.to && ranks[e.to] != ranks[e.from] + 1 {
+            in_lane[e.from] = true
+            in_lane[e.to] = true
+        }
+    }
+    for r in 0..by_rank.len() {
+        let row: Vec<u64> = []
+        for v in by_rank[r] { if !in_lane[v] { row.push(v) } }
+        for v in by_rank[r] { if in_lane[v] { row.push(v) } }
+        by_rank[r] = row
+    }
+
+    let wrapped: Vec<Vec<str>> = []
+    for node in g.nodes { wrapped.push(wrap_label(node.label, WRAP_WIDTH, MAX_LINES)) }
+    let box_w: Vec<i64> = []
+    let box_h: Vec<i64> = []
+    for i in 0..n {
+        match extras[i] {
+            .Frame { sub } => {
+                box_w.push(hi(sub.w + 2, wide(fit_label(g.nodes[i].label, WRAP_WIDTH)) + 4))
+                box_h.push(sub.h + 2)
+            }
+            .Compartments { sections } => {
+                let w: i64 = 1
+                let rows: i64 = 0
+                let used: i64 = 0
+                for s in sections {
+                    if s.len() > 0 {
+                        w = hi(w, widest(s))
+                        used += 1
+                    }
+                    rows += s.len().to_i64()
+                }
+                box_w.push(w + 2 * PAD + 2)
+                box_h.push(rows + sat(used, 1) + 2)
+            }
+            .Plain => {
+                box_w.push(widest(wrapped[i]) + 2 * PAD + 2)
+                box_h.push(wrapped[i].len().to_i64() + 2)
+            }
+        }
+    }
+    // A self edge needs two rows under its box, and room beside them for its label.
+    let extra_h = Vec.filled<i64>(n, 0)
+    let self_w = Vec.filled<i64>(n, 0)
+    for e in g.edges {
+        if e.from != e.to { continue }
+        extra_h[e.from] = 2
+        let text = edge_text(e)
+        if !text.is_empty() { self_w[e.from] = hi(self_w[e.from], capped(text)) }
+    }
+    let lay_w: Vec<i64> = []
+    let lay_h: Vec<i64> = []
+    for i in 0..n {
+        if extra_h[i] > 0 { box_w[i] = hi(box_w[i], 7) }
+        lay_w.push(box_w[i] + (if self_w[i] > 0 { 2 * (self_w[i] + 3) } else { 0 }))
+        lay_h.push(box_h[i] + extra_h[i])
+    }
+    let sizes = Sizes { box_w, box_h, lay_w, lay_h, extra_h, self_w }
+    let placed: Vec<Placed> = []
+    for _ in 0..n { placed.push(Placed {}) }
+    let plan = if vertical { place_td(ranks, max_rank, by_rank, sizes, g, mut placed) } else { place_lr(ranks, max_rank, by_rank, sizes, g, mut placed) }
+    let c = canvas(plan.w, plan.h) ?? return .None
+    for i in 0..n {
+        c.use_mark(Mark { classes: std.text.join(g.nodes[i].classes, " "), link: g.nodes[i].link.clone() })
+        // `BT` mirrors the finished canvas, so rows of text go in upside down.
+        let mirrored = g.dir == .Up
+        match extras[i] {
+            .Frame { sub } => draw_frame(mut c, placed[i], g.nodes[i].label, sub, mirrored),
+            .Compartments { sections } => draw_compartments(mut c, placed[i], sections, mirrored),
+            .Plain => draw_box(mut c, placed[i], wrapped[i], g.nodes[i].shape, mirrored),
+        }
+    }
+    c.mark = 0
+
+    let lane_labels: Vec<LaneLabel> = []
+    for i in 0..g.edges.len() {
+        let e = g.edges[i].clone()
+        c.style = if e.line == .Dotted { DOT } else if e.line == .Thick { THICK } else { SOLID }
+        if e.from == e.to {
+            route_self(mut c, placed[e.from], e)
+            continue
+        }
+        let from = placed[e.from]
+        let to = placed[e.to]
+        let adjacent = to.rank == from.rank + 1
+        let back = from.rank == to.rank + 1
+        let bus = plan.band_end[if back { to.rank } else { from.rank }] + plan.edge_bus[i]
+        let lane = plan.lane_base + plan.edge_lane[i]
+        if vertical {
+            if adjacent { route_forward(mut c, from, to, e, bus, plan.fwd_entry[e.to], plan.label_left[i]) }
+            else if back { route_back_adjacent(mut c, from, to, e, bus) }
+            else if to.rank > from.rank { route_skip(mut c, from, to, e, lane, plan.entry_x[i], bus, plan.approach[to.rank], plan.straight[i], plan.label_left[i]) }
+            else { route_back(mut c, from, to, e, lane) }
+        } else if adjacent {
+            route_forward_lr(mut c, from, to, e, bus)
+        } else if to.rank > from.rank && plan.straight[i] {
+            route_skip_lr(mut c, from, to, e, bus)
+        } else {
+            route_back_lr(mut c, from, to, e, lane, mut lane_labels)
+        }
+    }
+    place_lane_labels(mut c, lane_labels)
+    c.finalize()
+    .Some(c)
+}
+
+fn orient(mut c: Canvas, dir: Dir) { if dir == .Up { c.flip_down() } else if dir == .Left { c.flip_across() } }
+
+/// Boxes divided into title, attribute and method rows when `compartments`, else plain ones.
+fn layout_graph(mut g: Graph, compartments: bool) -> Option<Canvas> {
+    let extras: Vec<Extra> = []
+    for node in g.nodes {
+        if !compartments {
+            extras.push(.Plain)
+            continue
+        }
+        let sections = node.sections.clone()
+        if sections.len() == 0 { sections = [[node.label.clone()]] }
+        extras.push(.Compartments { sections })
+    }
+    let dir = g.dir
+    let c = layout(mut g, extras) ?? return .None
+    orient(mut c, dir)
+    .Some(c)
+}
+
+// ---- groups ----
+
+/// What an edge or a scope holds: a node, or a subgraph.
+struct Item { group: bool, i: u64 }
+
+struct Scoped { scope: i64, from: Item, to: Item, edge: u64 }
+
+fn chain(g: Graph, group: i64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let cur = group
+    while cur >= 0 {
+        out.push(cur.to_u64())
+        cur = g.groups[cur.to_u64()].parent
+    }
+    out.reverse()
+    out
+}
+
+/// A flowchart with subgraphs: each is a framed box around its own layout; an edge is drawn in the innermost
+/// scope that holds both ends.
+fn layout_grouped(g: Graph) -> Option<Canvas> {
+    // A node with a subgraph's id stands for the subgraph.
+    let proxy = Vec.filled<i64>(g.nodes.len(), -1)
+    for gi in 0..g.groups.len() { if g.index.lookup(g.groups[gi].id) is .Some(ni) { proxy[ni] = gi.to_i64() } }
+    let scoped: Vec<Scoped> = []
+    let referenced = Vec.filled<bool>(g.groups.len(), false)
+    for ei in 0..g.edges.len() {
+        let e = g.edges[ei].clone()
+        let ends: Vec<Item> = []
+        let chains: Vec<Vec<u64>> = []
+        for n in [e.from, e.to] {
+            if proxy[n] < 0 {
+                ends.push(Item { group: false, i: n })
+                chains.push(chain(g, g.node_group[n]))
+            }
+            else {
+                ends.push(Item { group: true, i: proxy[n].to_u64() })
+                chains.push(chain(g, g.groups[proxy[n].to_u64()].parent))
+            }
+        }
+        let k: u64 = 0
+        while k < chains[0].len() && k < chains[1].len() && chains[0][k] == chains[1][k] { k += 1 }
+        for side in 0..2u64 {
+            if chains[side].len() > k { ends[side] = Item { group: true, i: chains[side][k] } }
+            if ends[side].group { referenced[ends[side].i] = true }
+        }
+        let scope: i64 = if k == 0 { -1 } else { chains[0][k - 1].to_i64() }
+        scoped.push(Scoped { scope, from: ends[0], to: ends[1], edge: ei })
+    }
+    // Empty subgraphs go, unless an edge holds on to them.
+    let keep = Vec.filled<bool>(g.groups.len(), false)
+    for gi in 0..g.groups.len() { if g.groups[gi].parent < 0 { let _ = keep_group(g, gi, proxy, referenced, mut keep) } }
+    let c = build_scope(g, -1, scoped, proxy, keep) ?? return .None
+    orient(mut c, g.dir)
+    .Some(c)
+}
+
+fn keep_group(g: Graph, gi: u64, proxy: Vec<i64>, referenced: Vec<bool>, mut keep: Vec<bool>) -> bool {
+    let kept = referenced[gi]
+    for n in 0..g.nodes.len() { if proxy[n] < 0 && g.node_group[n] == gi.to_i64() { kept = true } }
+    for c in 0..g.groups.len() { if g.groups[c].parent == gi.to_i64() && keep_group(g, c, proxy, referenced, mut keep) { kept = true } }
+    keep[gi] = kept
+    kept
+}
+
+fn build_scope(g: Graph, scope: i64, scoped: Vec<Scoped>, proxy: Vec<i64>, keep: Vec<bool>) -> Option<Canvas> {
+    let items: Vec<Item> = []
+    for n in 0..g.nodes.len() { if proxy[n] < 0 && g.node_group[n] == scope { items.push(Item { group: false, i: n }) } }
+    for gi in 0..g.groups.len() { if g.groups[gi].parent == scope && keep[gi] { items.push(Item { group: true, i: gi }) } }
+    if items.len() == 0 { return canvas(1, 1) }
+    let synth = Graph { dir: g.dir }
+    let extras: Vec<Extra> = []
+    let node_at = Vec.filled<i64>(g.nodes.len(), -1)
+    let group_at = Vec.filled<i64>(g.groups.len(), -1)
+    for item in items {
+        let at = synth.nodes.len().to_i64()
+        if !item.group {
+            node_at[item.i] = at
+            synth.nodes.push(g.nodes[item.i].clone())
+            extras.push(.Plain)
+        } else {
+            group_at[item.i] = at
+            let sub = build_scope(g, item.i.to_i64(), scoped, proxy, keep) ?? return .None
+            synth.nodes.push(Node { label: g.groups[item.i].label.clone(), shape: .Rect })
+            extras.push(.Frame { sub })
+        }
+    }
+    for s in scoped {
+        if s.scope != scope { continue }
+        let f = if s.from.group { group_at[s.from.i] } else { node_at[s.from.i] }
+        let t = if s.to.group { group_at[s.to.i] } else { node_at[s.to.i] }
+        if f < 0 || t < 0 { continue }
+        let e = g.edges[s.edge].clone()
+        e.from = f.to_u64()
+        e.to = t.to_u64()
+        e.card_from = ""
+        e.card_to = ""
+        synth.edges.push(e)
+    }
+    layout(mut synth, extras)
+}
+
+// ---- drawing ----
+
+fn draw_box(mut c: Canvas, p: Placed, lines: Vec<str>, shape: Shape, mirrored: bool) {
+    let right = p.x + p.w - 1
+    let bottom = p.y + p.h - 1
+    let corners = if shape == .Diamond { "╔ ╗ ╚ ╝" } else if shape == .Round { "╭ ╮ ╰ ╯" } else { "┌ ┐ └ ┘" }.split(" ")
+    c.set(p.x, p.y, corners[0], .Border)
+    c.set(right, p.y, corners[1], .Border)
+    c.set(p.x, bottom, corners[2], .Border)
+    c.set(right, bottom, corners[3], .Border)
+    let x = p.x + 1
+    while x < right {
+        if shape == .Diamond {
+            c.set(x, p.y, "═", .Border)
+            c.set(x, bottom, "═", .Border)
+        }
+        else {
+            c.bits(x, p.y, LEFT | RIGHT, .Border)
+            c.bits(x, bottom, LEFT | RIGHT, .Border)
+        }
+        x += 1
+    }
+    let y = p.y + 1
+    while y < bottom {
+        if shape == .Diamond {
+            c.set(p.x, y, "║", .Border)
+            c.set(right, y, "║", .Border)
+        }
+        else {
+            c.bits(p.x, y, UP | DOWN, .Border)
+            c.bits(right, y, UP | DOWN, .Border)
+        }
+        y += 1
+    }
+    y = p.y
+    while y <= bottom {
+        x = p.x
+        while x <= right {
+            if c.has(x, y) {
+                let i = c.at(x, y)
+                c.cells[i].taken = true
+                if c.mark != 0 { c.cells[i].mark = c.mark }
+            }
+            x += 1
+        }
+        y += 1
+    }
+    let inner = hi(1, sat(p.w, 2 * PAD + 2))
+    let count = lines.len()
+    for li in 0..count {
+        let text = fit_label(lines[if mirrored { count - 1 - li } else { li }], inner)
+        draw_text(mut c, text, p.x + 1 + PAD + sat(inner, wide(text)) / 2, p.y + 1 + li.to_i64(), .Text)
+    }
+}
+
+/// A class or ER box: sections between rules, the title centred.
+fn draw_compartments(mut c: Canvas, p: Placed, sections: Vec<Vec<str>>, mirrored: bool) {
+    draw_box(mut c, p, [], .Rect, false)
+    let inner = hi(1, sat(p.w, 2 * PAD + 2))
+    // A rule is a row without text.
+    let rows: Vec<(bool, str, bool)> = []
+    for si in 0..sections.len() {
+        if sections[si].len() == 0 { continue }
+        if rows.len() > 0 { rows.push((true, "", false)) }
+        for line in sections[si] { rows.push((false, fit_label(line, inner), si == 0)) }
+    }
+    if mirrored { rows.reverse() }
+    for ri in 0..rows.len() {
+        let (rule, text, centre) = rows[ri].clone()
+        let row = p.y + 1 + ri.to_i64()
+        if rule {
+            c.set(p.x, row, "├", .Border)
+            let x = p.x + 1
+            while x < p.x + p.w - 1 {
+                c.set(x, row, "─", .Border)
+                x += 1
+            }
+            c.set(p.x + p.w - 1, row, "┤", .Border)
+        } else {
+            draw_over(mut c, text, if centre { p.x + 1 + PAD + sat(inner, wide(text)) / 2 } else { p.x + 1 + PAD }, row, .Text)
+        }
+    }
+}
+
+fn draw_frame(mut c: Canvas, p: Placed, title: str, sub: Canvas, mirrored: bool) {
+    draw_box(mut c, p, [], .Rect, false)
+    if !title.is_empty() {
+        draw_over(mut c, " ${fit_label(title, sat(p.w, 4))} ", p.x + 1, if mirrored { p.y + p.h - 1 } else { p.y }, .Text)
+    }
+    c.stamp(sub, p.x + 1 + (p.w - 2 - sub.w) / 2, p.y + 1 + (p.h - 2 - sub.h) / 2)
+}
+
+// ---- routing ----
+
+const TRIANGLES: [(u32, u32); 4] = [('▼', '▽'), ('▲', '△'), ('◄', '◁'), ('▶', '▷')]
+
+/// Draws the head of an edge. `arrow` is the plain one, which shows the direction.
+fn draw_head(mut c: Canvas, x: i64, y: i64, head: Head, arrow: u32) {
+    let glyph: u32 = match head {
+        .Circle => 'o',
+        .Cross => '×',
+        .FilledDiamond => '◆',
+        .OpenDiamond => '◇',
+        .Triangle => mapped(TRIANGLES, arrow),
+        _ => arrow,
+    }
+    c.put(x, y, glyph, .Edge)
+}
+
+/// Writes an edge label up to the first cell that is taken.
+fn place_label(mut c: Canvas, label: str, row: i64, start: i64) {
+    if row >= c.h || row < 0 { return }
+    let x = start
+    for one in clusters(fit_label(label, MAX_LABEL)) {
+        let cw = one.width
+        if cw == 0 { continue }
+        if x + cw > c.w || x < 0 { break }
+        let blocked = false
+        for k in 0..cw.to_u64() {
+            let i = c.at(x + k.to_i64(), row)
+            if c.cells[i].glyph != BLANK || c.cells[i].mask != 0 || c.cells[i].taken { blocked = true }
+        }
+        if blocked { break }
+        c.set(x, row, one.text, .EdgeLabel)
+        for k in 1..cw.to_u64() { c.put(x + k.to_i64(), row, REST, .EdgeLabel) }
+        x += cw
+    }
+}
+
+/// Top-down to the next rank: drop, jog on the bus row, drop into the head.
+fn route_forward(mut c: Canvas, from: Placed, to: Placed, e: Edge, bus: i64, entry: i64, label_left: bool) {
+    let tx = if entry == -1 { to.cx } else { entry }
+    // A jog of one column reads as a kink.
+    let bx = if from.cx - tx <= 1 && tx - from.cx <= 1 { tx } else { from.cx }
+    let by = from.y + from.h - 1
+    let row = to.y - 1
+    c.junction(bx, by, DOWN)
+    c.seg_v(bx, by, bus)
+    if bx == tx {
+        c.seg_v(bx, bus, row)
+    } else {
+        c.seg_h(bus, bx, tx)
+        c.seg_v(tx, bus, row)
+    }
+    if e.head_to == .None { c.bits(tx, row, UP) } else { draw_head(mut c, tx, row, e.head_to, '▼') }
+    if e.head_from != .None { draw_head(mut c, bx, by, e.head_from, '▲') }
+    if e.card_from.is_empty() && e.card_to.is_empty() {
+        if !e.label.is_empty() { place_label(mut c, e.label, row, if label_left { sat(tx, capped(e.label)) } else { tx + 1 }) }
+        return
+    }
+    let src = by + 1
+    if !e.card_from.is_empty() { place_label(mut c, e.card_from, src, bx + 1) }
+    if !e.card_to.is_empty() { place_label(mut c, e.card_to, row, tx + 1) }
+    if !e.label.is_empty() {
+        let mid = row - 1
+        if mid > src { place_label(mut c, e.label, mid, (if mid > bus { tx } else { bx }) + 1) }
+        else { place_label(mut c, e.label, row, tx + 1 + (if e.card_to.is_empty() { 0 } else { wide(e.card_to) + 1 })) }
+    }
+}
+
+/// Top-down to the rank above: up out of the source, along the band, into the target's bottom.
+fn route_back_adjacent(mut c: Canvas, from: Placed, to: Placed, e: Edge, bus: i64) {
+    let tx = lo(to.x + to.w - 2, to.cx + 2)
+    let bx0 = lo(from.x + from.w - 2, from.cx + 2)
+    let bx = if bx0 - tx <= 1 && tx - bx0 <= 1 { tx } else { bx0 }
+    let fy = from.y
+    let row = to.y + to.h
+    c.junction(bx, fy, UP)
+    if bx == tx {
+        c.seg_v(bx, row, fy)
+    } else {
+        c.seg_v(bx, bus, fy)
+        c.seg_h(bus, bx, tx)
+        c.seg_v(tx, row, bus)
+    }
+    if e.head_to == .None { c.bits(tx, row, DOWN) } else { draw_head(mut c, tx, row, e.head_to, '▲') }
+    if e.head_from != .None { draw_head(mut c, bx, fy, e.head_from, '▼') }
+    let text = edge_text(e)
+    if !text.is_empty() { place_label(mut c, text, row, tx + 1) }
+}
+
+fn route_self(mut c: Canvas, p: Placed, e: Edge) {
+    let bottom = p.y + p.h - 1
+    let exit = p.cx + 1
+    let back = p.x + p.w - 2
+    if back <= exit || bottom + 2 >= c.h { return }
+    let parts = if e.line == .Dotted { "╎ ╌ ╰ ╯" } else if e.line == .Thick { "┃ ━ ┗ ┛" } else { "│ ─ ╰ ╯" }.split(" ")
+    c.junction(exit, bottom, DOWN)
+    c.set(exit, bottom + 1, parts[0], .Edge)
+    c.set(exit, bottom + 2, parts[2], .Edge)
+    let x = exit + 1
+    while x < back {
+        c.set(x, bottom + 2, parts[1], .Edge)
+        x += 1
+    }
+    c.set(back, bottom + 2, parts[3], .Edge)
+    draw_head(mut c, back, bottom + 1, e.head_to, '▲')
+    let text = edge_text(e)
+    if !text.is_empty() { place_label(mut c, text, bottom + 1, p.x + p.w + 1) }
+}
+
+/// Top-down over ranks: down a free column into the target's top, or around through a lane.
+fn route_skip(mut c: Canvas, from: Placed, to: Placed, e: Edge, lane: i64, entry: i64, bus: i64, approach: i64, straight: bool, label_left: bool) {
+    let bx = from.cx
+    let bottom = from.y + from.h - 1
+    c.junction(bx, bottom, DOWN)
+    c.seg_v(bx, bottom, bus)
+    if straight {
+        c.seg_h(bus, bx, entry)
+        c.seg_v(entry, bus, to.y - 1)
+    } else {
+        c.seg_h(bus, bx, lane)
+        c.seg_v(lane, bus, approach)
+        c.seg_h(approach, entry, lane)
+        c.seg_v(entry, approach, to.y - 1)
+    }
+    if e.head_to == .None { c.bits(entry, to.y - 1, DOWN) } else { draw_head(mut c, entry, to.y - 1, e.head_to, '▼') }
+    if e.head_from != .None { draw_head(mut c, bx, bottom, e.head_from, '▲') }
+    let text = edge_text(e)
+    if !text.is_empty() { place_label(mut c, text, to.y - 1, if label_left { sat(entry, capped(text)) } else { entry + 1 }) }
+}
+
+/// Top-down back over ranks: out the right side, up a lane, in through the target's right side.
+fn route_back(mut c: Canvas, from: Placed, to: Placed, e: Edge, lane: i64) {
+    let sx = from.x + from.w - 1
+    let sy = from.cy
+    let text = edge_text(e)
+    c.junction(sx, sy, RIGHT)
+    c.seg_h(sy, sx, lane)
+    if e.head_from != .None { draw_head(mut c, sx, sy, e.head_from, '◄') }
+    let tx = to.x + to.w - 1
+    let ty = to.cy
+    c.seg_v(lane, sy, ty)
+    c.seg_h(ty, tx + 1, lane)
+    if e.head_to == .None { c.bits(tx + 1, ty, RIGHT) } else { draw_head(mut c, tx + 1, ty, e.head_to, '◄') }
+    if !text.is_empty() { place_label(mut c, text, sat(ty, 1), sat(lane, wide(text) + 1)) }
+}
+
+fn route_forward_lr(mut c: Canvas, from: Placed, to: Placed, e: Edge, bus: i64) {
+    let rx = from.x + from.w - 1
+    let ry = from.cy
+    let ly = to.cy
+    let col = to.x - 1
+    c.junction(rx, ry, RIGHT)
+    c.seg_h(ry, rx, bus)
+    if ry == ly {
+        c.seg_h(ry, bus, col)
+    } else {
+        c.seg_v(bus, ry, ly)
+        c.seg_h(ly, bus, col)
+    }
+    if e.head_to == .None { c.bits(col, ly, RIGHT) } else { draw_head(mut c, col, ly, e.head_to, '▶') }
+    if e.head_from != .None { draw_head(mut c, rx, ry, e.head_from, '◄') }
+    if !e.label.is_empty() { place_label(mut c, e.label, sat(ly, 1), bus + 1) }
+    if !e.card_from.is_empty() { place_label(mut c, e.card_from, sat(ry, 1), rx + 1) }
+    if !e.card_to.is_empty() { place_label(mut c, e.card_to, sat(ly, 1), sat(col, wide(e.card_to))) }
+}
+
+/// Left-to-right over columns whose row on the way is free.
+fn route_skip_lr(mut c: Canvas, from: Placed, to: Placed, e: Edge, bus: i64) {
+    let ry = from.cy
+    let ty = to.cy
+    let rx = from.x + from.w - 1
+    let col = to.x - 1
+    c.junction(rx, ry, RIGHT)
+    c.seg_h(ry, rx, bus)
+    if ry != ty { c.seg_v(bus, ry, ty) }
+    c.seg_h(ty, bus, col)
+    if e.head_to == .None { c.bits(col, ty, RIGHT) } else { draw_head(mut c, col, ty, e.head_to, '▶') }
+    if e.head_from != .None { draw_head(mut c, rx, ry, e.head_from, '◄') }
+    let text = edge_text(e)
+    if !text.is_empty() { place_label(mut c, text, sat(ty, 1), bus + 1) }
+}
+
+fn route_back_lr(mut c: Canvas, from: Placed, to: Placed, e: Edge, lane: i64, mut labels: Vec<LaneLabel>) {
+    let sx = from.cx
+    let sy = from.y + from.h - 1
+    let tx = to.cx
+    let ty = to.y + to.h - 1
+    c.junction(sx, sy, DOWN)
+    c.seg_v(sx, sy, lane)
+    c.seg_h(lane, sx, tx)
+    c.seg_v(tx, lane, ty + 1)
+    if e.head_to == .None { c.bits(tx, ty + 1, DOWN) } else { draw_head(mut c, tx, ty + 1, e.head_to, '▲') }
+    if e.head_from != .None { draw_head(mut c, sx, sy, e.head_from, '▲') }
+    let text = edge_text(e)
+    if !text.is_empty() { labels.push(LaneLabel { text: " ${fit_label(text, MAX_LABEL)} ", y: lane, lo: lo(sx, tx), hi: hi(sx, tx) }) }
+}
+
+fn clear_run(c: Canvas, start: i64, width: i64, y: i64) -> bool {
+    for k in 0..width.to_u64() {
+        let x = start + k.to_i64()
+        if !c.has(x, y) { return false }
+        let i = c.at(x, y)
+        if c.cells[i].taken || (c.cells[i].mask & (UP | DOWN)) != 0 || c.cells[i].glyph != BLANK { return false }
+    }
+    true
+}
+
+/// Each lane label goes on its own row, centred or slid to the nearest free stretch.
+fn place_lane_labels(mut c: Canvas, labels: Vec<LaneLabel>) {
+    for l in labels {
+        let tw = wide(l.text)
+        let last = l.hi - 1 - tw
+        if last < l.lo + 1 || l.y >= c.h { continue }
+        let mid = lo(hi((l.lo + l.hi) / 2 - tw / 2, l.lo + 1), last)
+        let at = mid
+        let d: i64 = 0
+        loop {
+            let left = mid - d
+            let right = mid + d
+            if left < l.lo + 1 && right > last { break }
+            if left >= l.lo + 1 && clear_run(c, left, tw, l.y) {
+                at = left
+                break
+            }
+            if right <= last && clear_run(c, right, tw, l.y) {
+                at = right
+                break
+            }
+            d += 1
+        }
+        draw_over(mut c, l.text, at, l.y, .EdgeLabel)
+    }
+}

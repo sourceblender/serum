@@ -21,6 +21,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- Mermaid code blocks are drawn as diagrams in the chat, also while the reply comes in. `markdown.mermaid` in `settings.json` or
+  "Mermaid diagrams" in `/settings` turns that off, or has it wait for the whole reply.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.

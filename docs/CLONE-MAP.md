@@ -1718,8 +1718,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
   The other languages are checked with highlight.js's own samples, 188 of them.
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
-  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
-    diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
+  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are links to
+    files (T274), redrawing only what changed (T277) and what extensions change (T278).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
@@ -1803,7 +1803,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
     each time, where pi draws only its changed blocks.
   - Not there yet: changes to a theme file without `/reload`, themes of packages and of the `themes` setting,
-    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+    `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+- 2027-01-01 · `packages/mermaid`, and `packages/markdown/code_blocks.blood`: **Mermaid diagrams** (C380, T273), from pi's
+  `packages/coding-agent/src/modes/interactive/components/mermaid.ts`, `settings-manager.ts` and `settings-selector.ts` at
+  `65caf26a5a`, and the package that pi draws with, `lovely-mermaid` 0.3.3. Adapted from the `mermaid*.blood` files of
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`, and corrected with lovely-mermaid's source where the two differed.
+  Blood's own `mermaid` package makes SVG only. `test_data/` has 366 sources with what lovely-mermaid draws and 323 messages with
+  what pi's Markdown shows; `scripts/drawings.mjs` makes them. All come out the same. Compared locally as well: 22,304 random
+  and damaged diagrams and 6,531 messages, all the same.
+  - Different: columns are counted as everywhere in Serum and in pi-tui. lovely-mermaid has its own table, which disagrees
+    for 1,088 characters on their own, such as the vowel signs of Indic scripts, Yijing signs and lone flag letters. Its boxes
+    are crooked there, and Serum's are straight. The files above have none of these.
+  - Different: "Mermaid diagrams" is the last row in `/settings`. In pi it's between two rows that Serum doesn't have.
+  - Not there yet: pi draws diagrams in summaries of the conversation too. Serum's chat doesn't show summaries (T292).
 - 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
   `components/settings-selector.ts` at `65caf26a5a`.
   - Different: `/settings` covers the chat in Serum, so the menu shows a few sample lines in the theme under the cursor.
