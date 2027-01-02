@@ -1,0 +1,474 @@
+"""Side by side: Pi and Serum in small scenarios, for rows of docs/parity that had no evidence yet."""
+import argparse,traceback
+import http.server,json,os,subprocess,tempfile,threading,time,re,signal
+from pathlib import Path
+PI=SERUM=""
+def tool(name,args,id='call_1',i=0): return {"tool_calls":[{"index":i,"id":id,"type":"function","function":{"name":name,"arguments":json.dumps(args)}}]}
+class Lab:
+    """reply(body)-> list of (delta,finish) | ('status',code,body) ; delay via ('sleep',s)"""
+    def __init__(s,kind,reply,settings=None,models=None,files=None,agentfiles=None,home=None):
+        s.kind=kind; s.reply=reply; s.requests=[]; s.tmp=tempfile.TemporaryDirectory(); s.root=Path(s.tmp.name).resolve()
+        s.agent=s.root/'agent'; s.agent.mkdir(); s.cwd=s.root/'work'; s.cwd.mkdir()
+        lab=s
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*a): pass
+            def do_GET(self): self.send_error(404)
+            def do_POST(self):
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length']))); body['_headers']=dict(self.headers); body['_path']=self.path
+                lab.requests.append(body); out=lab.reply(body,len(lab.requests)-1)
+                if isinstance(out,tuple) and out[0]=='status':
+                    self.send_response(out[1]); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(json.dumps({"error":{"message":out[2]}}).encode()); return
+                self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
+                try:
+                    n=0
+                    for step in out:
+                        if step[0]=='sleep': time.sleep(step[1]); continue
+                        d,f=step; n+=1
+                        c={"id":"x","object":"chat.completion.chunk","created":1,"model":body['model'],"choices":[{"index":0,"delta":d,"finish_reason":f}]}
+                        if f: c['usage']={"prompt_tokens":100,"completion_tokens":n,"total_tokens":100+n}
+                        self.wfile.write(('data: '+json.dumps(c)+'\n\n').encode()); self.wfile.flush()
+                    self.wfile.write(b'data: [DONE]\n\n')
+                except Exception: pass
+        s.server=http.server.ThreadingHTTPServer(('127.0.0.1',0),H); s.server.daemon_threads=True
+        threading.Thread(target=s.server.serve_forever,daemon=True).start()
+        m={"providers":{"fx":{"baseUrl":f"http://127.0.0.1:{s.server.server_port}/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m","reasoning":True,"contextWindow":128000,"maxTokens":8192,"cost":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}}]}}}
+        if models: models(m)
+        (s.agent/'models.json').write_text(json.dumps(m))
+        if settings is not None: (s.agent/'settings.json').write_text(json.dumps(settings) if not isinstance(settings,str) else settings)
+        for p,t in (files or {}).items(): q=s.cwd/p; q.parent.mkdir(parents=True,exist_ok=True); q.write_text(t)
+        for p,t in (agentfiles or {}).items(): q=s.agent/p; q.parent.mkdir(parents=True,exist_ok=True); q.write_text(t)
+        s.env={"PATH":os.environ['PATH'],"HOME":str(s.root),"TERM":"xterm-256color","LANG":"C.UTF-8","PI_CODING_AGENT_DIR":str(s.agent),"SERUM_CODING_AGENT_DIR":str(s.agent),"PI_OFFLINE":"1","SERUM_OFFLINE":"1"}
+        s.bin=PI if kind=='pi' else SERUM
+    def run(s,*a,stdin=None,timeout=40,env=None,cwd=None,model=True,wait=None):
+        cmd=[s.bin]+(['--model','fx/m'] if model else [])+list(a)
+        p=subprocess.Popen(cmd,cwd=cwd or s.cwd,env={**s.env,**(env or {})},stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        if wait: wait(p)
+        try: o,e=p.communicate(stdin.encode() if stdin else None,timeout)
+        except subprocess.TimeoutExpired: p.kill(); o,e=p.communicate(); return 'TIMEOUT',o.decode(errors='replace'),e.decode(errors='replace')
+        return p.returncode,o.decode(errors='replace'),e.decode(errors='replace')
+    def sessions(s): return sorted(s.agent.glob('sessions/**/*.jsonl'))
+    def close(s): s.server.shutdown(); s.tmp.cleanup()
+def text(t): return [({"content":t},None),({},"stop")]
+def last(body):
+    c=body['messages'][-1].get('content'); return c if isinstance(c,str) else ' '.join(x.get('text','') for x in c or [])
+OUT={}
+def sc(f): SC.append(f); return f
+SC=[]
+def types(o): 
+    r=[]
+    for l in o.split('\n'):
+        if l.strip():
+            try: r.append(json.loads(l))
+            except Exception: r.append({'type':'NOTJSON','l':l[:120]})
+    return r
+def short(x,n=400): x=x if isinstance(x,str) else json.dumps(x,ensure_ascii=False); return x[:n]
+EXT='.ts'
+@sc
+def c182_text_final(k):
+    def r(b,i): return [({"content":"FIRST words"},None),(tool('bash',{"command":"echo hi"}),None),({},"tool_calls")] if i==0 else text('FINAL')
+    L=Lab(k,r); x=L.run('-p','hi'); L.close(); return x
+@sc
+def c183_error(k):
+    L=Lab(k,lambda b,i:('status',400,'nope')); x=L.run('-p','hi'); y=L.run('--mode','json','hi'); L.close(); return x,y[0],[e['type'] for e in types(y[1])][-3:],y[2][:200]
+@sc
+def c183_length(k):
+    L=Lab(k,lambda b,i:[({"content":"cut"},None),({},"length")]); x=L.run('-p','hi'); L.close(); return x
+@sc
+def c183_signal(k):
+    res=[]
+    for sig in (signal.SIGTERM,signal.SIGHUP):
+      for mode in (['-p'],['--mode','json']):
+        L=Lab(k,lambda b,i:[({"content":"a"},None),('sleep',8),({},"stop")],agentfiles={'extensions/s.ts':'import fs from "node:fs"; export default (pi:any)=>{pi.on("session_shutdown",(e:any)=>fs.writeFileSync(process.env.HOME+"/bye",JSON.stringify(e)));pi.on("session_start",(e:any)=>fs.writeFileSync(process.env.HOME+"/hey",JSON.stringify(e)))}'})
+        def w(p):
+            t=time.time()
+            while not L.requests and time.time()-t<15: time.sleep(.05)
+            time.sleep(.5); p.send_signal(sig)
+        t=time.time(); x=L.run(*mode,'hi',wait=w); b=L.root/'bye'; h=L.root/'hey'
+        res.append((x[0],b.read_text() if b.exists() else None,h.read_text() if h.exists() else None, [ (e.get('type'),e.get('aborted')) for e in types(x[1]) if e.get('type') in('agent_settled','agent_end')] if len(mode)==2 else x[1:]))
+        L.close()
+    return res
+@sc
+def c185_c186_json(k):
+    L=Lab(k,lambda b,i:text('a\u2028b')); x=L.run('--mode','json','one','two'); ev=types(x[1]); L.close()
+    return x[0],ev[0],'u2028 raw' if '\u2028' in x[1] else 'escaped',[e['type'] for e in ev],[e['message'].get('role') for e in ev if e['type']=='message_start'],[e for e in ev if e['type']=='agent_settled'],x[2]
+@sc
+def c187_help(k):
+    L=Lab(k,lambda b,i:text('a')); a=L.run('--mode','json','--help'); b=L.run('--help'); L.close(); return (a[0],len(a[1]),len(a[2])),(b[0],len(b[1]),len(b[2]))
+@sc
+def c188_throw(k):
+    L=Lab(k,lambda b,i:text('a')); a=L.run('--mode','json','@nofile','hi'); b=L.run('--mode','json','--session','nope123','hi'); L.close(); return a[0],a[1][:200],a[2][:200],b[0],b[1][:200],b[2][:200]
+@sc
+def c190_append(k):
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'export default (pi:any)=>{pi.on("session_start",()=>{pi.appendEntry("note",{a:1});pi.sendMessage({customType:"c",content:"hello",display:true,details:{z:1}})})}'})
+    x=L.run('--mode','json','hi'); L.close(); return [ (e['type'],short(e,260) if e['type'] in('entry_appended','session','message_start') else '') for e in types(x[1])][:9],x[2], [ (m['role'],short(m.get('content'),80)) for m in L.requests[0]['messages']][1:]
+@sc
+def c74(k):
+    L=Lab(k,lambda b,i:text('a'),files={'x.txt':'not a session\n'}); x=L.run('-p','--session',str(L.cwd/'x.txt'),'hi'); t=(L.cwd/'x.txt').read_text(); y=L.run('-p','--session-id','abc-1','--help'); s=[p.name for p in L.sessions()]; z=L.run('--session-id','abc-1','--list-models'); s2=[p.name for p in L.sessions()]; L.close(); return x,t,y[0],s,z[0],s2
+@sc
+def c327_bom(k):
+    L=Lab(k,lambda b,i:text('a')); 
+    for n in ('models.json',): p=L.agent/n; p.write_text('\ufeff'+p.read_text())
+    (L.agent/'settings.json').write_text('\ufeff'+json.dumps({"defaultTools":["read"]})); (L.agent/'auth.json').write_text('\ufeff'+json.dumps({"fx":{"type":"api_key","key":"fromauth"}})); (L.agent/'mcp.json').write_text('\ufeff'+json.dumps({"mcpServers":{}}))
+    (L.agent/'trust.json').write_text('\ufeff'+json.dumps({str(L.cwd):True}))
+    x=L.run('-p','hi'); q=L.requests[-1] if L.requests else {}; L.close(); return x,[t['function']['name'] for t in q.get('tools',[])],q.get('_headers',{}).get('Authorization')or q.get('_headers',{}).get('authorization')
+@sc
+def c328_legacy(k):
+    L=Lab(k,lambda b,i:text('a'),settings={"queueMode":"all","showCacheMissNotices":True,"skills":{"enableSkillCommands":False,"customDirectories":["/tmp/x"]},"websockets":True,"retry":{"maxDelayMs":5000}})
+    x=L.run('-p','hi'); s=(L.agent/'settings.json').read_text(); y=L.run('install','/tmp',model=False); s2=(L.agent/'settings.json').read_text(); L.close(); return x,s,y,s2
+@sc
+def tools_default(k):
+    L=Lab(k,lambda b,i:text('a')); L.run('-p','hi'); a=[t['function']['name'] for t in L.requests[-1].get('tools',[])]; L.run('-p','--tools','+codemode','hi'); b=[t['function']['name'] for t in L.requests[-1].get('tools',[])]
+    (L.agent/'settings.json').write_text(json.dumps({"defaultTools":["+codemode"]})); L.run('-p','hi'); c=[t['function']['name'] for t in L.requests[-1].get('tools',[])]
+    L.run('-p','--tools','+grep,+find,+ls,+tool_search','hi'); d=[t['function']['name'] for t in L.requests[-1].get('tools',[])]; L.close(); return a,b,c,d
+@sc
+def codemode(k):
+    def r(b,i): return [(tool('codemode',{"code":"const r = await tools.bash({command:'echo inner'}); console.log('noise'); return String(r.content?.[0]?.text ?? r).trim()+'!';"}),None),({},"tool_calls")] if i==0 else text('FINAL')
+    L=Lab(k,r); x=L.run('-p','--tools','+codemode','hi'); m=L.requests[-1]['messages'][-1]; L.close(); return x,m
+@sc
+def w72_paths(k):
+    res=[]
+    for p in ('rel.txt','~/home.txt','file://ABS/rel.txt','./rel.txt'):
+        def r(b,i,p=p): return [(tool('read',{"path":p.replace('ABS',str(L.cwd))}),None),({},"tool_calls")] if i==0 else text('F')
+        L=Lab(k,r,files={'rel.txt':'REL'}); (L.root/'home.txt').write_text('HOME'); L.run('-p','hi'); res.append(last(L.requests[-1])); L.close()
+    return res
+@sc
+def w73_mac(k):
+    res=[]
+    names={'Shot 3\u202fPM.png.txt':'Shot 3 PM.png.txt','cafe\u0301.txt':'café.txt','it\u2019s.txt':"it's.txt"}
+    for real,asked in names.items():
+      for t,a in (('read',{"path":asked}),('edit',{"path":asked,"edits":[{"oldText":"CONTENT","newText":"X"}]}),('grep',{"path":asked,"pattern":"CONTENT"}),('find',{"path":asked+'.d',"pattern":"*"}),('ls',{"path":asked+'.d'})):
+        L=Lab(k,lambda b,i:[(tool(t,a),None),({},"tool_calls")] if i==0 else text('F'),files={real:'CONTENT\n',real+'.d/in':'x'}); L.run('-p','--tools','read,edit,grep,find,ls','hi'); res.append((t,last(L.requests[-1])[:70])); L.close()
+    return res
+@sc
+def w373_coerce(k):
+    L=Lab(k,lambda b,i:[(tool('num',{"n":"5","b":"true","l":"x"}),None),({},"tool_calls")] if i==0 else text('F'),agentfiles={'extensions/s.ts':'import {Type} from "typebox"; export default (pi:any)=>{pi.registerTool({name:"num",label:"n",description:"d",parameters:Type.Object({n:Type.Number(),b:Type.Boolean(),l:Type.Optional(Type.String())}),async execute(_:any,p:any){return {content:[{type:"text",text:JSON.stringify(p)}],details:{}}}})}'})
+    x=L.run('-p','hi'); m=last(L.requests[-1]); L.close(); return x,m
+@sc
+def w269_imports(k):
+    res=[]
+    for mod,name in (("@earendil-works/pi-ai","Type"),("@earendil-works/pi-coding-agent","isToolCallEventType"),("@earendil-works/pi-tui","Text"),("@earendil-works/pi-agent-core",""),("typebox","Type"),("@sinclair/typebox","Type"),("@mariozechner/pi-ai","Type"),("@mariozechner/pi-coding-agent","isToolCallEventType"),("@mariozechner/pi-tui","Text"),("@mariozechner/pi-agent-core","")):
+        L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'import * as M from "%s"; export default (pi:any)=>{pi.on("session_start",()=>console.error("GOT "+Object.keys(M).length+" "+typeof (M as any)["%s"]))}'%(mod,name)}); x=L.run('-p','hi'); res.append((mod,x[0],x[2].strip()[:160])); L.close()
+    return res
+@sc
+def w262_pkg(k):
+    f={'extensions/one/package.json':json.dumps({"name":"one","pi":{"extensions":["./src/main.ts"]}}),'extensions/one/src/main.ts':'import {v} from "dep"; export default (pi:any)=>{console.error("ONE loaded "+v)}','extensions/one/node_modules/dep/package.json':json.dumps({"name":"dep","main":"i.js"}),'extensions/one/node_modules/dep/i.js':'exports.v="DEP"','extensions/two/index.ts':'export default (pi:any)=>{console.error("TWO loaded")}','extensions/three.js':'export default (pi)=>{console.error("THREE loaded")}'}
+    L=Lab(k,lambda b,i:text('a'),agentfiles=f); x=L.run('-p','hi'); L.close(); return x
+@sc
+def w270_async(k):
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'export default async (pi:any)=>{await new Promise(r=>setTimeout(r,700)); pi.registerProvider("late",{baseUrl:"http://127.0.0.1:1/v1",apiKey:"x",api:"openai-completions",models:[{id:"zz",name:"ZZ",reasoning:false,input:["text"],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:1000,maxTokens:100}]}); pi.on("session_start",()=>console.error("STARTED after"))}'})
+    x=L.run('--list-models','zz',model=False); y=L.run('-p','hi'); L.close(); return x,y
+@sc
+def w302_context(k):
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'export default (pi:any)=>{pi.on("context_with_system",(e:any)=>{console.error("ROLES "+e.messages.map((m:any)=>m.role)); return {messages:e.messages.map((m:any)=>m.role==="system"?{...m,content:"REPLACED"}:m)}})}'})
+    x=L.run('-p','hi'); m=[(a['role'],short(a['content'],60)) for a in L.requests[-1]['messages']] if L.requests else None
+    (L.agent/'extensions/s.ts').write_text('export default (pi:any)=>{pi.on("context_with_system",(e:any)=>({messages:e.messages.filter((m:any)=>m.role!=="system")}))}')
+    y=L.run('-p','hi'); n=[(a['role'],short(a['content'],60)) for a in L.requests[-1]['messages']]; L.close(); return x,m,y,n
+@sc
+def w379_override(k):
+    L=Lab(k,lambda b,i:[(tool('read',{"path":"a"}),None),({},"tool_calls")] if i==0 else text('F'),agentfiles={'extensions/s.ts':'export default (pi:any)=>{pi.registerTool({name:"read",label:"r",description:"MINE",parameters:{type:"object",properties:{path:{type:"string"}}},async execute(){return {content:[{type:"text",text:"OVER"}],details:{}}}})}'})
+    L.run('-p','hi'); q=L.requests[-1]; r=(last(q),[t['function']['description'] for t in q['tools'] if t['function']['name']=='read']); L.close(); return r
+@sc
+def w317_mode(k):
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'import fs from "node:fs"; export default (pi:any)=>{pi.on("session_start",(_:any,c:any)=>fs.appendFileSync(process.env.HOME+"/m",c.mode+" "+c.hasUI+"\\n"))}'})
+    L.run('-p','hi'); L.run('--mode','json','hi'); L.run('--mode','rpc',stdin='{"id":1,"type":"get_state"}\n'); t=(L.root/'m').read_text(); L.close(); return t
+@sc
+def w163_symlink(k):
+    L=Lab(k,lambda b,i:text('a')); L.run('-p','hi'); d=next((L.agent/'sessions').iterdir()); real=L.root/'elsewhere'; d.rename(real); d.symlink_to(real); n=len(L.sessions()); x=L.run('-p','-c','again'); r=[m['role'] for m in L.requests[-1]['messages']]; sid=json.loads(next(real.glob('*.jsonl')).read_text().splitlines()[0])['id']; y=L.run('-p','--session',sid,'by id'); r2=[m['role'] for m in L.requests[-1]['messages']]; L.close(); return x[0],r,y[0],r2
+@sc
+def usage_session(k):
+    def r(b,i): return [({"reasoning_content":"th"},None),({"content":"t"},None),(tool('bash',{"command":"echo hi"}),None),({},"tool_calls")] if i==0 else text('F')
+    L=Lab(k,r); L.run('-p','hi'); e=[json.loads(l) for l in L.sessions()[0].read_text().splitlines()]; L.close()
+    def shape(v): return {a:shape(b) for a,b in v.items()} if isinstance(v,dict) else [shape(a) for a in v][:4] if isinstance(v,list) else type(v).__name__
+    return [(x['type'],shape(x.get('message',x))) for x in e]
+@sc
+def c485_alias(k):
+    L=Lab(k,lambda b,i:[(tool('bash',{"command":"greet"}),None),({},"tool_calls")] if i==0 else text('F')); (L.root/'al').write_text("alias greet='echo ALIASED'\n"); (L.agent/'settings.json').write_text(json.dumps({"shellCommandPrefix":f"shopt -s expand_aliases\nsource {L.root}/al"})); L.run('-p','hi'); m=last(L.requests[-1]); L.close(); return m
+@sc
+def w126_shutdown_tool(k):
+    L=Lab(k,lambda b,i:[(tool('bash',{"command":"echo start; sleep 20"}),None),({},"tool_calls")] if i==0 else text('F'))
+    def w(p):
+        t=time.time()
+        while not L.requests and time.time()-t<15: time.sleep(.05)
+        time.sleep(1.2); p.send_signal(signal.SIGTERM)
+    x=L.run('-p','hi',wait=w); e=[json.loads(l) for s in L.sessions() for l in s.read_text().splitlines()]; L.close(); return x,[(a['type'],a.get('message',{}).get('role'),a.get('message',{}).get('stopReason'),short(a.get('message',{}).get('content',''),120)) for a in e]
+@sc
+def c85_mcp(k):
+    srv='''import sys,json
+for l in sys.stdin:
+    m=json.loads(l)
+    if 'id' not in m: continue
+    r={"initialize":{"protocolVersion":m.get('params',{}).get('protocolVersion','2025-06-18'),"capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"s","version":"1"}},"tools/list":{"tools":[{"name":"alpha","description":"A","inputSchema":{"type":"object","properties":{}}},{"name":"beta","description":"B","inputSchema":{"type":"object","properties":{}}}]},"resources/list":{"resources":[{"uri":"x://a","name":"a"}]},"resources/templates/list":{"resourceTemplates":[]}}.get(m['method'],{})
+    print(json.dumps({"jsonrpc":"2.0","id":m['id'],"result":r}),flush=True)
+'''
+    res=[]
+    for a in (['read'],['read,mcp__s__alpha'],['+grep'],['read,mcp__*']):
+        L=Lab(k,lambda b,i:text('a'),files={'s.py':srv}); (L.agent/'mcp.json').write_text(json.dumps({"mcpServers":{"s":{"command":"python3","args":[str(L.cwd/'s.py')],"exposure":"direct"}}})); x=L.run('-p','--tools',a[0],'hi'); res.append((a,[t['function']['name'] for t in L.requests[-1].get('tools',[])] if L.requests else x)); L.close()
+    return res
+@sc
+def w76_unicode(k):
+    L=Lab(k,lambda b,i:[(tool('bash',{"command":"python3 -c \"print('😀'*60000)\""}),None),({},"tool_calls")] if i==0 else text('F')); L.run('-p','hi'); m=last(L.requests[-1]); L.close(); return ('\ufffd' in m), m[:3],m[-180:]
+@sc
+def c467_missing_pkg(k):
+    L=Lab(k,lambda b,i:text('a'),settings={"packages":["npm:this-package-does-not-exist-zz9"]}); x=L.run('-p','hi',env={"PI_OFFLINE":"","SERUM_OFFLINE":"","npm_config_registry":"http://127.0.0.1:1"},timeout=90); y=L.run('-p','hi',env={"PI_OFFLINE":"","SERUM_OFFLINE":"","npm_config_registry":"http://127.0.0.1:1"},timeout=90); L.close(); return x,y
+@sc
+def c418_project_settings(k):
+    d='.pi' if k=='pi' else '.serum'
+    L=Lab(k,lambda b,i:text('a')); L.run('-p','hi'); a=(L.cwd/d).exists(); (L.cwd/'pk').mkdir(); y=L.run('install','-l','./pk',model=False); z=L.run('install','-l','--approve','./pk',model=False); f=L.cwd/d/'settings.json'; r=(a,y[0],z,f.read_text() if f.exists() else None); L.close(); return r
+# ---- more without a screen
+@sc
+def w371_branch_state(k):
+    ext='''export default (pi:any)=>{let n=0; pi.on("session_start",(_:any,c:any)=>{for(const e of c.sessionManager.getBranch()) if(e.type==="message"&&e.message.role==="toolResult"&&e.message.toolName==="count") n=e.message.details.n}); pi.registerTool({name:"count",label:"c",description:"d",parameters:{type:"object",properties:{}},async execute(){n++;return {content:[{type:"text",text:"n="+n}],details:{n}}}})}'''
+    L=Lab(k,lambda b,i:text('F') if b['messages'][-1]['role']=='tool' else [(tool('count',{}),None),({},"tool_calls")],agentfiles={'extensions/s.ts':ext})
+    r=[]
+    for a in ([],['-c'],['-c']): L.run('-p',*a,'hi'); r.append(last(L.requests[-1]))
+    L.close(); return r
+@sc
+def w257_sources(k):
+    ext='''export default (pi:any)=>{pi.on("session_start",()=>{console.error("SRC "+JSON.stringify(pi.getCommands().map((c:any)=>[c.name,c.source,c.sourceInfo.source,c.sourceInfo.scope,c.sourceInfo.origin]).filter((c:any)=>/^(mine|up|pp|kp|skill:s|tt)/.test(c[0])).sort()))});pi.registerCommand("mine",{description:"x",handler:async()=>{}})}'''
+    d='.pi' if k=='pi' else '.serum'; sk='---\nname: %s\ndescription: d\n---\nbody'
+    L=Lab(k,lambda b,i:text('F'),agentfiles={'extensions/s.ts':ext,'prompts/up.md':'u','skills/su/SKILL.md':sk%'su'},files={d+'/prompts/pp.md':'p',d+'/skills/sp/SKILL.md':sk%'sp','pk/package.json':json.dumps({"name":"pk","pi":{"prompts":["./prompts"],"skills":["./skills"]}}),'pk/prompts/kp.md':'k','pk/skills/sk/SKILL.md':sk%'sk','tmp/tt.md':'t'})
+    L.run('install','./pk',model=False); x=L.run('-p','--approve','--prompt-template','tmp/tt.md','hi'); L.close(); return x
+@sc
+def w282_m379_servers(k):
+    srv='''import sys,json
+for l in sys.stdin:
+    m=json.loads(l)
+    if 'id' not in m: continue
+    r={"initialize":{"protocolVersion":m.get('params',{}).get('protocolVersion','2025-06-18'),"capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}},"tools/list":{"tools":[{"name":sys.argv[1],"description":"A","inputSchema":{"type":"object","properties":{}}}]}}.get(m['method'],{})
+    print(json.dumps({"jsonrpc":"2.0","id":m['id'],"result":r}),flush=True)
+'''
+    ext='''export default (pi:any)=>{const say=(w:string,e:any)=>console.error(w+" "+JSON.stringify((e.servers??[]).map((s:any)=>[s.name,s.source??null,s.state??null])));pi.on("mcp_servers_change",(e:any)=>say("CHANGE",e));pi.on("session_start",()=>{pi.registerMcpServer("own",{command:"python3",args:["SRV","mine"],exposure:"direct"});pi.registerMcpServer("both",{command:"python3",args:["SRV","ext"],exposure:"direct"})})}'''
+    L=Lab(k,lambda b,i:text('F'),files={'s.py':srv}); f=str(L.cwd/'s.py'); (L.agent/'extensions').mkdir(); (L.agent/'extensions/s.ts').write_text(ext.replace('SRV',f)); (L.agent/'mcp.json').write_text(json.dumps({"mcpServers":{"both":{"command":"python3","args":[f,"file"],"exposure":"direct"}}}))
+    x=L.run('-p','hi'); r=(x,sorted(t['function']['name'] for t in L.requests[-1].get('tools',[]))); L.close(); return r
+@sc
+def m360_description(k):
+    srv='''import sys,json
+for l in sys.stdin:
+    m=json.loads(l)
+    if 'id' not in m: continue
+    r={"initialize":{"protocolVersion":m.get('params',{}).get('protocolVersion','2025-06-18'),"capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"},"instructions":"FROMSERVER"},"tools/list":{"tools":[{"name":"alpha","description":"A","inputSchema":{"type":"object","properties":{}}}]}}.get(m['method'],{})
+    print(json.dumps({"jsonrpc":"2.0","id":m['id'],"result":r}),flush=True)
+'''
+    r=[]
+    for how in ('codemode','deferred'):
+        def rep(b,i): 
+            if b['messages'][-1]['role']=='tool': return text('F')
+            return [(tool('codemode',{"code":"return JSON.stringify(await describeNamespace('s'))"}) if how=='codemode' else tool('tool_search',{"query":"MYSUMMARY"}),None),({},"tool_calls")]
+        L=Lab(k,rep,files={'s.py':srv}); (L.agent/'mcp.json').write_text(json.dumps({"mcpServers":{"s":{"command":"python3","args":[str(L.cwd/'s.py')],"exposure":how,"description":"MYSUMMARY of it"}}})); L.run('-p','hi'); s=json.dumps(L.requests[0]); r.append((how,s.count('MYSUMMARY'),s.count('FROMSERVER'),last(L.requests[-1])[:300])); L.close()
+    return r
+def rpc(L,steps,env=None,args=()):
+    """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',)"""
+    p=subprocess.Popen([L.bin,'--model','fx/m','--mode','rpc',*args],cwd=L.cwd,env={**L.env,**(env or {})},stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    got=[]; 
+    def rd():
+        for l in p.stdout:
+            try: got.append(json.loads(l))
+            except Exception: got.append({'type':'NOTJSON','l':repr(l)})
+    th=threading.Thread(target=rd,daemon=True); th.start(); t0=None
+    for s in steps:
+        if s[0]=='send': p.stdin.write((json.dumps(s[1](got) if callable(s[1]) else s[1])+'\n').encode()); p.stdin.flush()
+        elif s[0]=='until':
+            t=time.time()
+            while time.time()-t<s[2] and not any(s[1](e) for e in list(got)): time.sleep(.03)
+        elif s[0]=='sleep': time.sleep(s[1])
+        elif s[0]=='sig': p.send_signal(s[1]); t0=t0 or time.time()
+        elif s[0]=='eof': p.stdin.close(); t0=t0 or time.time()
+    try: code=p.wait(15)
+    except subprocess.TimeoutExpired: p.kill(); code='HUNG'
+    th.join(2); return code,round(time.time()-(t0 or time.time()),1),got,p.stderr.read().decode()[:300]
+is_=lambda **kw:(lambda e:all(e.get(a)==b for a,b in kw.items()))
+@sc
+def c243_rpc_signals(k):
+    r=[]
+    hang='import fs from "node:fs";export default (pi:any)=>{pi.on("session_shutdown",async()=>{fs.appendFileSync(process.env.HOME+"/bye","x");await new Promise(r=>setTimeout(r,DELAY))})}'
+    for sig in (signal.SIGTERM,signal.SIGHUP):
+        for name,delay,more in (('one',0,[]),('one+eof',0,[('eof',)]),('two',6000,[('sleep',.6),('sig',sig)])):
+            L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':hang.replace('DELAY',str(delay))})
+            c=rpc(L,[('send',{"id":"1","type":"get_state"}),('until',is_(id="1"),15),('sig',sig),*more]); b=L.root/'bye'; r.append((sig.name,name,c[0],'fast' if c[1]<3 else 'slow',b.read_text() if b.exists() else None)); L.close()
+    return r
+@sc
+def c119_repeat_print(k):
+    r=[]
+    for mode in ('-p','json'):
+        L=Lab(k,lambda b,i:[({"content":"a"},None),('sleep',9),({},"stop")],agentfiles={'extensions/s.ts':'import fs from "node:fs";export default (pi:any)=>{pi.on("session_shutdown",async()=>{fs.appendFileSync(process.env.HOME+"/bye","x");await new Promise(r=>setTimeout(r,6000));fs.appendFileSync(process.env.HOME+"/bye","done")})}'}); T=[]
+        def w(p):
+            t=time.time()
+            while not L.requests and time.time()-t<15: time.sleep(.05)
+            time.sleep(.5); p.send_signal(signal.SIGTERM); time.sleep(.8); T.append(time.time()); p.send_signal(signal.SIGTERM)
+        x=L.run(*(['-p'] if mode=='-p' else ['--mode','json']),'hi',wait=w); b=L.root/'bye'; r.append((mode,x[0],'fast' if time.time()-T[0]<2.5 else 'slow',b.read_text() if b.exists() else None)); L.close()
+    return r
+@sc
+def c193_rpc_abort(k):
+    L=Lab(k,lambda b,i:[(tool('bash',{"command":"echo go; sleep 15"}),None),({},"tool_calls")] if i==0 else text('b'))
+    c=rpc(L,[('send',{"id":"1","type":"prompt","message":"hi"}),('until',is_(type="tool_execution_update"),15),('send',{"id":"2","type":"abort"}),('until',is_(type="agent_settled"),15),('send',{"id":"3","type":"get_messages"}),('until',is_(id="3"),10),('eof',)])
+    m=[e for e in c[2] if e.get('id')=='3']; L.close()
+    return [e for e in c[2] if e['type']=='agent_settled'],[(a['role'],a.get('stopReason'),short(a['content'],140)) for a in m[0]['data']['messages']][1:] if m else None
+@sc
+def w172_fork_in_memory(k):
+    L=Lab(k,lambda b,i:[(tool('bash',{"command":"echo go; sleep 8"}),None),({},"tool_calls")] if i==1 else text('b'))
+    uid=lambda got:[e for e in got if e.get('id')=='f'][0]['data']['messages'][-1]['entryId']
+    c=rpc(L,[('send',{"id":"0","type":"prompt","message":"one"}),('until',is_(type="agent_settled"),15),('send',{"id":"f","type":"get_fork_messages"}),('until',is_(id="f"),8),('send',{"id":"1","type":"prompt","message":"two"}),('until',is_(type="tool_execution_update"),15),('send',lambda g:{"id":"2","type":"clone"}),('until',is_(id="2"),15),('sleep',1),('send',{"id":"3","type":"get_messages"}),('until',is_(id="3"),10),('eof',)],args=('--no-session',))
+    m=[e for e in c[2] if e.get('id')=='3']; L.close(); return [e for e in c[2] if e.get('id')=='2'],[(a['role'],a.get('stopReason'),short(a['content'],90)) for a in m[0]['data']['messages']][1:] if m and m[0].get('data') else m
+@sc
+def w221_compaction_usage(k):
+    L=Lab(k,lambda b,i:text('word '*60 if i<3 else 'SUMMARY'),settings={"compaction":{"keepRecentTokens":20}})
+    st=[]
+    for n in range(3): st+=[('send',{"id":"p%d"%n,"type":"prompt","message":"q%d "%n+'x '*100}),('until',(lambda n:(lambda e,c=[0]:False))(n),0),('sleep',1.5)]
+    c=rpc(L,st+[('send',{"id":"a","type":"get_session_stats"}),('until',is_(id="a"),8),('send',{"id":"c","type":"compact"}),('until',is_(id="c"),15),('send',{"id":"b","type":"get_session_stats"}),('until',is_(id="b"),8),('eof',)])
+    g=lambda i:[e.get('data') for e in c[2] if e.get('id')==i]; e=[json.loads(l) for s in L.sessions() for l in s.read_text().splitlines()]; L.close()
+    return [(x and x[0] and (x[0].get('tokens'),x[0].get('cost'))) for x in (g('a'),g('b'))],[{a:b for a,b in x.items() if a in('type','usage','tokensBefore')} for x in e if x['type']=='compaction']
+@sc
+def w272_module_cache(k):
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':'import fs from "node:fs";const put=(s:string)=>fs.appendFileSync(process.env.HOME+"/n",s);put("M");export default (pi:any)=>{put("F")}'})
+    c=rpc(L,[('send',{"id":"1","type":"get_state"}),('until',is_(id="1"),15),('send',{"id":"2","type":"new_session"}),('until',is_(id="2"),15),('send',{"id":"3","type":"new_session"}),('until',is_(id="3"),15),('eof',)]); t=(L.root/'n').read_text(); L.close(); return t
+@sc
+def c231_c232_w193_messages(k):
+    ext='export default (pi:any)=>{pi.registerCommand("add",{description:"x",handler:async()=>{pi.sendMessage({customType:"c",content:"CUSTOMTEXT",display:false,details:{secret:"DETAIL"}})}})}'
+    L=Lab(k,lambda b,i:text('SUMMARYTEXT' if 'ummar' in json.dumps(b['messages'][-1]) else 'word '*60),settings={"compaction":{"keepRecentTokens":20}},agentfiles={'extensions/s.ts':ext})
+    c=rpc(L,[('send',{"id":"0","type":"prompt","message":"/add"}),('until',is_(id="0"),15),('sleep',.5),('send',{"id":"1","type":"prompt","message":"one"}),('until',is_(type="agent_settled"),15),('sleep',.5),('send',{"id":"2","type":"prompt","message":"two"}),('sleep',1.5),('send',{"id":"c","type":"compact"}),('until',is_(id="c"),15),('send',{"id":"m","type":"get_messages"}),('until',is_(id="m"),8),('send',{"id":"3","type":"prompt","message":"three"}),('sleep',1.5),('eof',)])
+    m=[e for e in c[2] if e.get('id')=='m']; r0=[(a['role'],short(a['content'],120)) for a in L.requests[0]['messages']][1:]; rl=[(a['role'],short(a['content'],160)) for a in L.requests[-1]['messages']][1:]; d='DETAIL' in json.dumps(L.requests); L.close()
+    return r0,d,[{a:short(b,80) for a,b in x.items() if a not in('timestamp','sections','toolsAdded','usage')} for x in m[0]['data']['messages']][1:3] if m else None,rl
+@sc
+def w185_sections(k):
+    ext='export default (pi:any)=>{let n=0;pi.on("before_agent_start",(e:any)=>{n++;return n===1?undefined:undefined});pi.registerCommand("fewer",{description:"x",handler:async()=>{pi.setActiveTools(["read"])}})}'
+    L=Lab(k,lambda b,i:text('a'),agentfiles={'extensions/s.ts':ext})
+    c=rpc(L,[('send',{"id":"1","type":"prompt","message":"one"}),('until',is_(type="agent_settled"),15),('send',{"id":"2","type":"prompt","message":"/fewer"}),('until',is_(id="2"),15),('sleep',.5),('send',{"id":"3","type":"prompt","message":"two"}),('sleep',2),('eof',)])
+    e=[json.loads(l) for s in L.sessions() for l in s.read_text().splitlines()]; n=[sorted(t['function']['name'] for t in r.get('tools',[])) for r in L.requests]; L.close()
+    return [{a:(sorted(b) if a=='sections' else [t if isinstance(t,str) else t['name'] for t in b] if a.startswith('tools') else short(b,60)) for a,b in x['message'].items() if a!='timestamp'} for x in e if x['type']=='message' and x['message']['role']=='system'],n
+# ---- in a terminal: tmux is the screen
+import shlex
+CH=[]
+def ch(f): CH.append(f); return f
+class Chat:
+    n=0
+    def __init__(s,L,*args,w=100,h=40,sleep=3):
+        Chat.n+=1; s.L=L; s.name='a%d_%d'%(os.getpid(),Chat.n); s.sock='audit%d'%os.getpid()
+        env=' '.join(f'{a}={shlex.quote(b)}' for a,b in L.env.items())
+        cmd=f'cd {shlex.quote(str(L.cwd))} && env -i {env} {shlex.quote(L.bin)} --model fx/m '+' '.join(map(shlex.quote,args))+'; echo EXIT=$?; sleep 60'
+        s.t('new-session','-d','-s',s.name,'-x',str(w),'-y',str(h),cmd); s.until(lambda x:'fx/m' in x or 'm' in x and len(x.strip())>40,12); time.sleep(sleep)
+    def t(s,*a): return subprocess.run(['tmux','-L',s.sock,'-f','/dev/null',*a],capture_output=True,text=True).stdout
+    def key(s,*k,wait=.5):
+        for x in k: s.t('send-keys','-t',s.name,x); time.sleep(.12)
+        time.sleep(wait)
+    def type(s,x,enter=True,wait=1.2):
+        s.t('send-keys','-t',s.name,'-l',x); time.sleep(.4)
+        if enter: s.key('Enter',wait=0)
+        time.sleep(wait)
+    def see(s,ansi=False): return '\n'.join(l.rstrip() for l in s.t('capture-pane','-p',*(['-e'] if ansi else []),'-t',s.name).split('\n')).strip('\n')
+    def until(s,f,secs=10):
+        t=time.time()
+        while time.time()-t<secs:
+            x=s.see()
+            if f(x): return x
+            time.sleep(.1)
+        return s.see()
+    def pid(s):
+        p=s.t('display-message','-p','-t',s.name,'#{pane_pid}').strip(); return p
+    def end(s): s.t('kill-session','-t',s.name)
+def squeeze(x): return re.sub(r'\n{2,}','\n',x)
+def one(k,reply,**kw): return Lab(k,reply,**kw)
+@ch
+def c8_start(k):
+    L=one(k,lambda b,i:text('Hello there')); c=Chat(L); a=c.see(); c.type('hi',wait=2); b=c.see(); c.end(); L.close(); return [a,b]
+@ch
+def t237_files(k):
+    L=one(k,lambda b,i:text('ok'),files={'src/deep/inner.txt':'x','src/app.ts':'x','we(ird).txt':'x','.hidden.cfg':'x','.git/config':'x','zsrc.txt':'x'}); (L.root/'out').mkdir(); (L.root/'out/linked.txt').write_text('x'); (L.cwd/'link').symlink_to(L.root/'out'); r=[]; c=Chat(L)
+    for q in ('@','@src','@we(','@hidden','@linked','@config','@inner'):
+        c.type(q,enter=False,wait=1.3); r.append((q,squeeze(c.see())[-900:])); c.key('Escape',wait=.3); c.key('C-u',wait=.3)
+        if k=='serum' and 'EXIT=' in c.see(): c=Chat(L)
+    c.type('@sr',enter=False,wait=1.2); c.key('Tab',wait=1.2); r.append(('@sr Tab',squeeze(c.see())[-700:])); c.key('Tab',wait=1); r.append(('again Tab',squeeze(c.see())[-700:])); c.key('C-u'); c.type('see ./sr',enter=False,wait=.5); c.key('Tab',wait=1); r.append(('./sr Tab',squeeze(c.see())[-500:])); c.end(); L.close(); return r
+@ch
+def c14_expand(k):
+    L=one(k,lambda b,i:[(tool('bash',{"command":"seq 1 60"}),None),({},"tool_calls")] if i==0 else text('DONE')); c=Chat(L,h=60); c.type('hi',wait=3); a=c.see(); c.key('C-o',wait=1); b=c.see(); c.key('C-o',wait=1); d=c.see(); c.end(); L.close(); return [a,b,a==d]
+@ch
+def t285_bash_live(k):
+    L=one(k,lambda b,i:[(tool('bash',{"command":"for i in 1 2 3 4; do echo tick$i; sleep 1; done"}),None),({},"tool_calls")] if i==0 else text('DONE')); c=Chat(L); c.type('hi',wait=2.3); a=c.see(); time.sleep(4); b=c.see(); c.end(); L.close(); return [a,b]
+@ch
+def t268_ansi(k):
+    L=one(k,lambda b,i:[(tool('bash',{"command":"printf 'A\\033[3'; sleep 0.4; printf '1mRED\\033]0;ttl\\007\\033[0mB\\033[2J\\n'"}),None),({},"tool_calls")] if i==0 else text('DONE')); c=Chat(L); c.type('hi',wait=3); a=squeeze(c.see()); m=last(L.requests[-1]); c.end(); L.close(); return [a,repr(m)]
+@ch
+def t287_edit(k):
+    L=one(k,lambda b,i:[(tool('edit',{"path":"a.txt","edits":[{"oldText":"two words","newText":"two birds"}]}),None),('sleep',2),({},"tool_calls")] if i==0 else text('DONE'),files={'a.txt':'one\ntwo words\nthree\n'}); c=Chat(L); c.type('hi',wait=1.3); a=squeeze(c.see()); time.sleep(3); b=squeeze(c.see(True)); c.end(); L.close(); return [a,b]
+REND='''import {Text} from "@earendil-works/pi-tui"; export default (pi:any)=>{
+ const t=(name:string,more:any)=>pi.registerTool({name,label:name,description:"d",parameters:{type:"object",properties:{}},async execute(){return {content:[{type:"text",text:"RESULT-"+name}],details:{}}},...more});
+ t("bad",{renderCall(){throw new Error("no")},renderResult(){throw new Error("no")}}); t("plain",{}); t("own",{renderCall:()=>new Text("OWNCALL",0,0),renderResult:()=>new Text("OWNRESULT",0,0)});
+ pi.registerToolRenderer?.((n:any,next:any)=>{const name=typeof n==="string"?n:n?.name??n?.toolName;return name==="plain"?{renderCall:()=>new Text("RESOLVED1",0,0)}:next?.()});
+ pi.registerMessageRenderer("c",(m:any)=>new Text("MSGDRAWN "+m.content,0,0)); pi.registerEntryRenderer?.("e",(e:any)=>new Text("ENTRYDRAWN "+JSON.stringify(e.data),0,0));
+ pi.registerCommand("say",{description:"x",handler:async()=>{pi.sendMessage({customType:"c",content:"HEY",display:true});pi.sendMessage({customType:"plainone",content:"PLAINMSG",display:true});pi.sendMessage({customType:"c",content:"INVISIBLE",display:false});pi.appendEntry("e",{v:1})}})}'''
+@ch
+def w351_renderers(k):
+    def r(b,i): return [(tool('bad',{},'x1',0),None),(tool('plain',{},'x2',1),None),(tool('own',{},'x3',2),None),({},"tool_calls")] if b['messages'][-1]['role']=='user' else text('DONE')
+    L=one(k,r,agentfiles={'extensions/s.ts':REND}); c=Chat(L,h=60); c.type('hi',wait=3); a=squeeze(c.see()); c.type('/say',wait=2); b=squeeze(c.see()); c.end(); L.close(); return [a,b]
+@ch
+def w167_tree(k):
+    L=one(k,lambda b,i:text('ANSWER%d'%i)); c=Chat(L); c.type('first question',wait=2); c.type('second question',wait=2); c.type('/tree',wait=1.5); a=squeeze(c.see()); c.key('Up',wait=.4); b=squeeze(c.see()); c.key('Enter',wait=1.2); d=squeeze(c.see()); c.key('Enter',wait=1.5); e=squeeze(c.see()); c.end(); L.close(); return [a,b,d,e]
+@ch
+def w178_tree_cancel(k):
+    def r(b,i): return [('sleep',6),({"content":"SUMM"},None),({},"stop")] if i>=2 else text('ANSWER%d'%i)
+    L=one(k,r); c=Chat(L); c.type('first question',wait=2); c.type('second question',wait=2); n0=next(iter(L.sessions())).read_text().count('\n'); c.type('/tree',wait=1.5); c.key('Up','Up','Up',wait=.4); a=squeeze(c.see()); c.key('Enter',wait=1); c.key('Down','Enter',wait=1.5); b=squeeze(c.see()); c.key('Escape',wait=1.5); d=squeeze(c.see()); c.key('Escape',wait=1); e=squeeze(c.see()); f=L.sessions()[0].read_text().count('\n'); c.end(); L.close(); return [a,b,d,e,len(L.requests),n0,f]
+@ch
+def w219_compact_cancel(k):
+    def r(b,i): return [('sleep',6),({"content":"SUMM"},None),({},"stop")] if i==2 else text('word '*80)
+    L=one(k,r,settings={"compaction":{"keepRecentTokens":20}}); c=Chat(L); c.type('first '*30,wait=2); c.type('second '*30,wait=2); c.type('/compact',wait=1.5); a=squeeze(c.see())[-900:]; c.key('Escape',wait=1.5); b=squeeze(c.see())[-900:]; c.type('third',wait=2.5); d=squeeze(c.see())[-500:]; t=[json.loads(l)['type'] for l in L.sessions()[0].read_text().splitlines()]; c.end(); L.close(); return [a,b,d,t]
+@ch
+def w219_auto_cancel(k):
+    def r(b,i): return [('sleep',6),({"content":"SUMM"},None),({},"stop")] if i==1 else text('word '*80)
+    L=one(k,r,settings={"compaction":{"keepRecentTokens":20,"reserveTokens":127950}}); c=Chat(L); c.type('first '*30,wait=3); a=squeeze(c.see())[-900:]; c.key('Escape',wait=1.5); b=squeeze(c.see())[-900:]; t=[json.loads(l)['type'] for l in L.sessions()[0].read_text().splitlines()]; n=len(L.requests); c.end(); L.close(); return [a,b,t,n]
+@ch
+def w234_w245_slash(k):
+    af={'skills/su/SKILL.md':'---\nname: su\ndescription: SKILLDESC\n---\nSKILLBODY','prompts/rev.md':'---\ndescription: Look\nargument-hint: <file>\n---\nRev $1','extensions/s.ts':'export default (pi:any)=>{pi.on("session_start",()=>{pi.registerCommand("zlate",{description:"LATE",handler:async()=>{pi.registerCommand("zlater",{description:"LATER",handler:async()=>{}})}})})}'}
+    r=[]
+    for st in (None,{"enableSkillCommands":False}):
+        L=one(k,lambda b,i:text('ok'),agentfiles=af,settings=st); c=Chat(L)
+        for q in ('/su','/rev','/zlat'): c.type(q,enter=False,wait=1); r.append((st,q,squeeze(c.see())[-500:])); c.key('C-u',wait=.3)
+        if st: c.type('/skill:su now',wait=2); r.append(('sent',last(L.requests[-1])[:200] if L.requests else squeeze(c.see())[-400:]))
+        else: c.type('/zlate',wait=1.2); c.type('/zlat',enter=False,wait=1); r.append(('after',squeeze(c.see())[-500:]))
+        c.end(); L.close()
+    return r
+@ch
+def t304_branch(k):
+    L=one(k,lambda b,i:text('ok')); g=lambda *a:subprocess.run(['git','-c','user.name=a','-c','user.email=a@b',*a],cwd=L.cwd,capture_output=True); g('init','-q','-b','trunk'); g('commit','-q','--allow-empty','-m','x'); c=Chat(L); a=squeeze(c.see())[-260:]; g('checkout','-q','-b','newbranch'); time.sleep(4); b=squeeze(c.see())[-260:]
+    c.end(); g('worktree','add','-q','../wt','-b','wtb'); L.cwd=L.root/'wt'; c=Chat(L); d=squeeze(c.see())[-260:]; g2=subprocess.run(['git','checkout','-q','-b','wt2'],cwd=L.cwd); time.sleep(4); e=squeeze(c.see())[-260:]; c.end(); L.close(); return [a,b,d,e]
+@ch
+def t307_notes(k):
+    L=one(k,lambda b,i:text('ok')); c=Chat(L); c.key('BTab','BTab','BTab',wait=1); a=squeeze(c.see()); c.end(); L.close(); return [a]
+@ch
+def w400_dialogs(k):
+    ext='import fs from "node:fs";export default (pi:any)=>{const put=(s:any)=>fs.appendFileSync(process.env.HOME+"/d",JSON.stringify(s)+"\\n");pi.registerCommand("ask",{description:"x",handler:async(_:any,c:any)=>{const ac=new AbortController();const a=c.ui.select("FIRSTQ",["a1","a2"]);const b=c.ui.select("SECONDQ",["b1","b2"],{signal:ac.signal});const d=c.ui.input("THIRDQ");setTimeout(()=>{},1);globalThis.setTimeout(()=>ac.abort(),2500);put(await Promise.all([a.then((v:any)=>{put(["a",v]);return v??null}),b.then((v:any)=>{put(["b",v??null]);return v??null}),d.then((v:any)=>{put(["d",v]);return v??null})]))}})}'
+    L=one(k,lambda b,i:text('ok'),agentfiles={'extensions/s.ts':ext}); c=Chat(L); c.type('/ask',wait=1); a=squeeze(c.see())[-500:]; c.type('xyz',wait=.6); b=squeeze(c.see())[-500:]; time.sleep(2.5); d=squeeze(c.see())[-500:]; c.key('Enter',wait=1.5); f=L.root/'d'; r=f.read_text() if f.exists() else None; c.end(); L.close(); return [a,b,d,r]
+@ch
+def t263_resize(k):
+    L=one(k,lambda b,i:text('\n\n'.join('paragraph %d '%n+'lorem ipsum dolor '*6 for n in range(6)))); c=Chat(L); c.type('hi',wait=2.5); a=c.see(); c.t('resize-window','-t',c.name,'-x','60','-y','30'); time.sleep(1.5); b=c.see(); c.t('resize-window','-t',c.name,'-x','100','-y','40'); time.sleep(1.5); d=c.see(); c.end(); L.close(); return [a==d,b,d]
+@ch
+def t262_shrink(k):
+    L=one(k,lambda b,i:text('ok')); c=Chat(L); a=c.see(); c.type('/',enter=False,wait=1); b=c.see(); c.key('BSpace',wait=1); d=c.see(); c.end(); L.close(); return [a==d,a!=b,d if a!=d else '']
+@ch
+def t253_login(k):
+    L=one(k,lambda b,i:text('ok')); (L.agent/'auth.json').write_text(json.dumps({"groq":{"type":"api_key","key":"x"}})); L.env['MISTRAL_API_KEY']='zz'; c=Chat(L); c.type('/login',wait=1.5); a=squeeze(c.see()); c.key('Down','Enter',wait=1.5); b=squeeze(c.see()); c.end(); c=Chat(L); c.type('/login mis',enter=False,wait=1); d=squeeze(c.see())[-400:]; c.key('C-u'); c.type('/model fx',enter=False,wait=1); e=squeeze(c.see())[-400:]; c.key('C-u'); c.type('/model m fx',enter=False,wait=1); f=squeeze(c.see())[-400:]; c.end(); L.close(); return [a,b,d,e,f]
+@ch
+def w143_order(k):
+    L=one(k,lambda b,i:text('ok')); L.run('-p','OLDER talk'); time.sleep(1.2); L.run('-p','NEWER talk'); old=[p for p in L.sessions() if 'OLDER' in p.read_text()][0]; os.utime(old,(time.time()+500,)*2); c=Chat(L); c.type('/resume',wait=1.5); a=squeeze(c.see()); c.key('Enter',wait=1.5); b=squeeze(c.see()); c.end(); L.close(); return [a,b]
+@ch
+def c119_chat_signal(k):
+    r=[]
+    for sig in ('TERM','HUP'):
+        L=one(k,lambda b,i:[(tool('bash',{"command":"echo go; sleep 20"}),None),({},"tool_calls")],agentfiles={'extensions/s.ts':'import fs from "node:fs";export default (pi:any)=>{pi.on("session_shutdown",(e:any)=>fs.appendFileSync(process.env.HOME+"/bye",JSON.stringify(e)))}'}); c=Chat(L); c.type('hi',wait=2.5)
+        kids=subprocess.run(['pgrep','-P',c.pid()],capture_output=True,text=True).stdout.split(); target=None
+        for p in kids: target=p
+        subprocess.run(['kill','-'+sig,target or c.pid()]); time.sleep(3); b=L.root/'bye'; e=[json.loads(l) for l in L.sessions()[0].read_text().splitlines()] if L.sessions() else []
+        r.append((sig,b.read_text() if b.exists() else None,re.findall(r'EXIT=\d+',c.see()),[(x['message']['role'],x['message'].get('stopReason')) for x in e if x['type']=='message'])); c.end(); L.close()
+    return r
+@ch
+def w91_abort(k):
+    L=one(k,lambda b,i:[(tool('bash',{"command":"echo go; sleep 20"}),None),({},"tool_calls")] if i==0 else text('AFTER')); c=Chat(L); c.type('hi',wait=2.5); c.key('Escape',wait=1.5); a=squeeze(c.see()); c.type('more',wait=2); b=squeeze(c.see()); e=[json.loads(l) for l in L.sessions()[0].read_text().splitlines()]; c.end(); L.close(); return [a,b,[(x['message']['role'],x['message'].get('stopReason'),short(x['message']['content'],70)) for x in e if x['type']=='message'][1:]]
+if __name__=='__main__':
+    ap=argparse.ArgumentParser(); ap.add_argument('--pi',required=True); ap.add_argument('--serum',required=True); ap.add_argument('--output',default='.'); ap.add_argument('names',nargs='*'); a=ap.parse_args()
+    PI=str(Path(a.pi).absolute()); SERUM=str(Path(a.serum).resolve()); out=Path(a.output); out.mkdir(parents=True,exist_ok=True)
+    for f in SC+CH:
+        if a.names and f.__name__ not in a.names: continue
+        for k in ('pi','serum'):
+            try: r=f(k)
+            except Exception: r=['EXC '+traceback.format_exc()[-600:]]
+            s=re.sub(r'(/private)?(/var/folders/\S+?|/tmp)/tmp\w+','ROOT',json.dumps(r,ensure_ascii=False,indent=1))
+            (out/f'{f.__name__}.{k}.json').write_text(s)
+        subprocess.run(['tmux','-L','audit%d'%os.getpid(),'kill-server'],capture_output=True); print(f.__name__,flush=True)
