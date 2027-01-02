@@ -1670,8 +1670,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a `Blob` holds its bytes in memory, also one made of a large file. `stream()` gives them in one piece.
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
-  Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
   - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
+- 2027-01-02 · `packages/extensions/intl.blood` and `intl_data.blood`, **`Intl`** for extensions, because QuickJS has none: `Collator`,
+  `DateTimeFormat`, `NumberFormat`, `PluralRules`, `ListFormat`, `RelativeTimeFormat`, `DurationFormat`, `DisplayNames`, `Locale` and
+  `Segmenter`, and `localeCompare` and the `toLocale…String`s on top of them. The code is ours. The names and the order of
+  characters are the Unicode CLDR's, asked from Node 24 by `vendor/scripts/intl_data.mjs`. Time zones are read from the system's files.
+  It starts when somebody first asks for it.
+  - `fixtures/node_intl.txt` is what Node 24 answers to 604 uses, and Serum's is the same. With random texts and options, splitting,
+    lists, plurals and times from now were the same in 20,000 tries each, and sorting in all but 33. All of Node's time zones agreed at
+    1,041 moments between 1972 and 2045, except Havana, where macOS and Node have different rules for 2026.
+  - Different: everything is in English (`en-US`, `en-GB`, `en-CA`), and `sv-SE` for dates, since many use it to get `2027-01-02 15:05`.
+    Another language gives `en-US`, and `resolvedOptions().locale` says so. Node knows words in Chinese, Japanese and Thai from a
+    dictionary, and here each character is one. Chinese is sorted by character code. Unusual sets of fields, such as a year and a day
+    without a month, can come in another order. Names of time zones are today's, also for dates long ago.
 - 2027-01-02 · `packages/extensions/node_more.blood`, `events.blood` and `node_parts.blood`, **Node's streams, `events`, `util`, `assert`
   and more**, for npm packages in extensions. Streams, `util.inspect`, `util.parseArgs` and `url.parse` are Node's own code, from the
   packages in `vendor/scripts/bundle_node.ts` (all MIT), changed where Node 24 is newer. The rest is ours, written after Node 24's
@@ -1681,8 +1692,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `EventTarget`, and a program's `stdin`, `stdout` and `stderr` are streams.
   - `fixtures/node_streams.txt`, `node_events.txt`, `node_rest.txt` and `node_edges.txt` are what Node 24 answers to about 330 small uses,
     and Serum's is the same.
-  - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 83 give the same. It was 41 before. The
-    others need `Intl`, `zlib`, an `http` client or `AsyncLocalStorage`.
+  - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 90 give the same. It was 41 before. The
+    others need `zlib`, an `http` client or `AsyncLocalStorage`.
   - `NODE_NAMES` lists what Node 24 has in each module. A name that isn't here yet can be imported and says so when it's used. What Node
     doesn't have either is `undefined`, since packages look around for that.
   - Different: `process.stdin` gives nothing, because the keys are the chat's. `process.exit` and `chdir` aren't there. An open file's
