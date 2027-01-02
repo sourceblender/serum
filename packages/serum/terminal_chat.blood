@@ -70,6 +70,8 @@ enum ChatCommand {
     ReportBug(str),
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
+    /// One of [[SESSION_COMMANDS]], with what was typed after it.
+    Session(str),
     /// Names the conversation that is open.
     Rename(str),
     /// Asks the extensions about going on with the session in that file.
@@ -107,6 +109,9 @@ enum ChatEvent {
     Extras(serum.extensions.Shown),
     /// A finished renderer snapshot. Older snapshots are ignored after a resize or tool update.
     Rendered { version: u64, ids: Vec<str>, rows: Vec<serum.extensions.Drawn> },
+    /// Which kinds of Markdown extensions rewrite, and what they made of some of it: its place, its number and the text.
+    Rewrites(Vec<str>),
+    Reworded(Vec<(u64, u64, str)>),
     /// A frame is out, and the pictures in it are to follow.
     Pictures,
     /// What Ctrl+V found.
@@ -147,6 +152,9 @@ struct RenderJob {
     look: serum.extensions.Look,
     /// The colors, when they changed. See [[serum.ChatTheme.for_extensions]].
     themes: Option<str> = .None,
+    /// Markdown to rewrite. Sometimes there is nothing else to do.
+    texts: Vec<TextAsk> = [],
+    has_rows: bool = true,
 }
 
 layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show needs { terminal.TermWakeSys, std.sys.Clock } {
@@ -492,6 +500,7 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.pictures.begin(view.width().to_u64(), view.height().to_u64())
+    screen.own_cursor.chosen = screen.extras.stage.scene.shows_cursor
     let _ = view.swap_theme(screen.look.screen_colors(view.color_depth()))
     if screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some() {
         screen.selection = TranscriptSelection {}
@@ -595,6 +604,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     for at in 0..screen.transcript.rows.len() {
         let row = screen.transcript.rows[at]
         starts.push(lines.len())
+        let from = TextFrom { entry: screen.transcript.entries.lookup(at) }
         match row {
             TranscriptRow.Entry(_) => {
                 if rendered_tool(screen, screen.row_id(at)) is .Lines(rows) {
@@ -611,18 +621,18 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                         .Plain { text } => text.clone(),
                         .Blocks { blocks } => serum.ai.user_block_text(blocks),
                     }
-                    screen.append_custom(mut lines, mut painted, custom_kind(user) ?? "", text, width)
+                    screen.append_custom(mut lines, mut painted, custom_kind(user) ?? "", text, width, from)
                 }
             },
             TranscriptRow.Message(serum.ai.Message.User(user)) if is_hidden(user) => (),
             TranscriptRow.Message(serum.ai.Message.User(user)) => {
                 match user.content {
-                    .Plain { text } => screen.append_prompt(mut lines, text, width),
-                    .Blocks { blocks } => screen.append_prompt(mut lines, serum.ai.user_block_text(blocks), width),
+                    .Plain { text } => screen.append_prompt(mut lines, text, width, from),
+                    .Blocks { blocks } => screen.append_prompt(mut lines, serum.ai.user_block_text(blocks), width, from),
                 }
             },
             TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
-                screen.append_reply(mut lines, mut painted, assistant, width)
+                screen.append_reply(mut lines, mut painted, assistant, width, from)
             },
             TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
                 append_chat_lines(mut lines, serum.tools.tool_display_text(result.content), width)
@@ -673,14 +683,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             TranscriptRow.Warning(text) => paint_lines(mut lines, mut painted, text, width, screen.look.style(.Warning)),
             TranscriptRow.News(text) => {
                 append_gap(mut lines)
-                screen.append_markdown(mut lines, text, false, width)
+                screen.append_markdown(mut lines, text, false, width, false, TextFrom { kind: "changelog" })
             },
             _ => (),
         }
     }
     starts.push(lines.len())
     if screen.transcript.preview() is .Some(assistant) {
-        screen.append_reply(mut lines, mut painted, assistant, width)
+        screen.append_reply(mut lines, mut painted, assistant, width, TextFrom { streaming: true })
     }
     screen.drawn.kept.truncate(screen.drawn.starts.len())
 
@@ -883,6 +893,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     if text == "/settings" { screen.open_preferences(); return }
     let tree = text == "/tree"
     let about = text == "/session"
+    let session = is_session_command(text)
     let thinking = text == "/thinking" || text.starts_with("/thinking ")
     let trust = text == "/trust"
     let scope = text == "/scoped-models"
@@ -892,7 +903,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if session { ChatCommand.Session(text.clone()) } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if typed { screen.draft_number += 1 }
         if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
@@ -902,7 +913,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.markers.clear()
             screen.pastes.clear()
             let built_in = ["/compact", "/export", "/reload"].to_vec().any { name => text == name || text.starts_with("$name ") }
-            if !model && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
+            if !model && !session && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
         screen.last_editor_interrupt = .None
@@ -910,7 +921,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.lines_back = 0
         screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree && !scope && !model && !about && !account && !servers && !bug && !trust && !thinking
+        screen.transcript.running = !tree && !scope && !model && !session && !about && !account && !servers && !bug && !trust && !thinking
         screen.queue.answering = screen.transcript.running
     }
 }
@@ -1043,7 +1054,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
             }
         },
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
-        TalkEvent.RetryStart { retry, .. } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
+        TalkEvent.RetryStart { retry } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
         TalkEvent.ShorteningStart { .. } | TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
         TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
@@ -1091,6 +1102,8 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.prompt_press = .None
     screen.transcript = ChatTranscript.from_history(messages)
     screen.rendered = []
+    // A clone of a session has the same entries, and extensions may say something else about them there.
+    screen.drawn.kept.clear()
     screen.transcripts += 1
     // What is drawn for the old rows has nothing to do with these.
     screen.render_version += 1
@@ -1109,7 +1122,7 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
 }
 
 /// What the user does with the keys and the mouse.
-fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, folders: serum.sessions.Folders, extended: bool) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, folders: serum.sessions.Folders) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
     if screen.pictures.hear(event, input) { screen.render_dirty = true; return tui.Action.Redraw }
     if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
@@ -1140,7 +1153,7 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     }
     if screen.editing && screen.resume.is_some() {
         let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
-        return screen.pictures.leave(if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action })
+        return screen.pictures.leave(ask_to_switch(mut screen, action, prompt_sink, active))
     }
     if screen.editing && screen.tree.is_some() {
         return tree_chat_key(mut screen, event, input, prompt_sink, active)
@@ -1282,8 +1295,12 @@ fn ChatScreen.place_cursor(mut screen: ChatScreen) needs { std.sys.Stdio } {
     send_to_terminal(screen.cursor_codes())
 }
 
-/// Nothing while an extension's component gets the keys or is drawn over the cursor's place.
+/// While an extension's component gets the keys the cursor is where that wants it. It isn't shown where one is drawn over it.
 fn ChatScreen.cursor_codes(mut screen: ChatScreen) -> str {
+    if screen.their_cursor() is .Some(at) {
+        screen.own_cursor.at = .Some(at)
+        return screen.own_cursor.place(0)
+    }
     let top = screen.completion_top + screen.completion_rows + 1
     if screen.own_cursor.at is .Some((row, col)) && !screen.asks_itself() {
         if screen.extras.stage.scene.has_keys || screen.extras.stage.covers(top + row, col) { return "" }
@@ -1300,6 +1317,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             for at in 0..std.num.min<u64>(ids.len(), rows.len()) {
                 screen.rendered.push((ids[at].clone(), rows[at].clone()))
             }
+        },
+        ChatEvent.Rewrites(kinds) => screen.rewrite(kinds),
+        ChatEvent.Reworded(texts) => {
+            for (at, number, text) in texts { screen.reword(at, number, text) }
         },
         ChatEvent.Tick(at_ns) => {
             let was_visible = screen.bar.visible(screen.now_ns)
@@ -1355,9 +1376,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.Pasted(text)) => screen.paste_prompt(text),
         ChatEvent.Clipboard { draft, found } => screen.paste_found(draft, found),
         ChatEvent.Extras(.Quit) => screen.quits = true,
-        ChatEvent.Undressed => screen.dressed = .None,
+        ChatEvent.Undressed => { screen.dressed = .None; screen.drawn.is_new_to_them = true },
         ChatEvent.Themes(library) => screen.restock(library),
-        ChatEvent.Extras(.Redraw(_)) => screen.render_dirty = true,
+        // Without an ID, an extension wants to rewrite Markdown from now on. That is asked along with the colors.
+        ChatEvent.Extras(.Redraw(id)) => { if id.is_empty() { screen.dressed = .None } else { screen.render_dirty = true } },
         ChatEvent.Extras(.TimeLeft { id, seconds }) => screen.questions.time_left(id, seconds),
         ChatEvent.Extras(.Expanded(all)) => { if screen.expand_scripts != all { let _ = screen.toggle_tools() } },
         ChatEvent.Extras(shown) => screen.extras.keep(shown),
@@ -1639,6 +1661,12 @@ fn picker_shortcut(mut screen: ChatScreen, event: terminal.Event, folders: serum
         }
         return true
     }
+    for (key, command) in [("app.session.new", "/new"), ("app.session.fork", "/fork")] {
+        if keys.matches(key, event) {
+            if start_chat_command(.Session(command.clone()), prompts, active) { screen.editing = false }
+            return true
+        }
+    }
     if keys.matches("app.session.resume", event) {
         open_resume(mut screen, folders, "")
         return true
@@ -1873,11 +1901,28 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
         if gone.is_cancelled() || over.is_cancelled() { return }
         let latest: Option<RenderJob> = .None
         let themes: Option<str> = .None
+        let texts: Vec<TextAsk> = []
         while drawings.try_recv() is .Ok(job) {
             if job.themes is .Some(now) { themes = .Some(now.clone()) }
-            latest = .Some(job)
+            texts.append_cloned(job.texts)
+            if job.has_rows { latest = .Some(job) }
         }
-        if themes is .Some(now) { extensions.dress(now) }
+        if themes is .Some(now) {
+            extensions.dress(now)
+            send_chat_event(.Rewrites(extensions.text_kinds()), output, waker)
+        }
+        if !texts.is_empty() {
+            let drawn = extensions.draw(texts.map { ask => serum.extensions.Row.Text(ask.row.clone()) }, serum.extensions.Look { width: 0 })
+            let now: Vec<(u64, u64, str)> = []
+            for at in 0..texts.len() {
+                let text = match drawn[at] {
+                    .Lines(lines) => lines[0].clone(),
+                    _ => texts[at].row.text.clone(),
+                }
+                now.push((texts[at].at, texts[at].number, text))
+            }
+            if !gone.is_cancelled() && !over.is_cancelled() { send_chat_event(.Reworded(now), output, waker) }
+        }
         if latest is .Some(job) {
             let rows = extensions.draw(job.rows, job.look)
             if !gone.is_cancelled() && !over.is_cancelled() {
@@ -1932,7 +1977,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             let themes = talk.themes.paths.len()
             if came is .Some(change) {
                 if change.guest is .Some(guest) && change.failed.is_none() { talk.fill(guest.left, mut interrupt) }
-                let notice = if change.failed is .Some(why) { if change.reason == "reload" { "Reload failed: $why" } else { "" } } else if change.saved_trust { "${moved_notice(change.reason)}; saved project trust" } else { moved_notice(change.reason) }
+                let notice = if change.failed is .Some(why) { if change.reason == "reload" { "Reload failed: $why" } else { "" } } else if change.saved_trust { "${moved_notice(change.reason)}; saved project trust" } else { change.notice.clone() ?? moved_notice(change.reason) }
                 // With what the command put there, and before the extensions say something of their own.
                 Show.show(TalkEvent.Moved { messages: talk.shown(), text: change.text.clone(), notice })
                 talk.begin(change.previous, mut interrupt, change.reason)
@@ -1948,9 +1993,15 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             }
             if goes.is_none() { reopen_prompt(.Begun, talk.extensions, open, output, waker) }
         } else if prompt is .Switch(file) {
-            let free = talk.may_switch(file, mut interrupt)
-            let event = if interrupt.stopped { ChatEvent.Stays("Cancelled") } else if free { ChatEvent.MaySwitch(file.clone()) } else { ChatEvent.Stays("An extension keeps this conversation open") }
-            reopen_prompt(event, talk.extensions, open, output, waker)
+            match talk.resume_step(file, mut interrupt) {
+                .Goes(change) => goes = .Some(change),
+                .Says(event) => reopen_prompt(event, talk.extensions, open, output, waker),
+            }
+        } else if prompt is .Session(text) {
+            match talk.session_command(text, mut interrupt) {
+                .Goes(change) => goes = .Some(change),
+                .Says(event) => reopen_prompt(event, talk.extensions, open, output, waker),
+            }
         } else if prompt is .Prompt(text) {
             goes = talk.submit(text, mut interrupt)
         } else if prompt is .Export { text, colors } {
@@ -2124,6 +2175,8 @@ struct ChatFinished {
     theme: Option<str> = .None,
     /// Why it wasn't opened.
     why: str = "",
+    /// The folder of the session is gone, so the user is asked first.
+    gone: Option<GoneFolder> = .None,
     /// What was on the screen, to print when this was the last conversation.
     goodbye: str = "",
 }
@@ -2165,6 +2218,17 @@ pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { se
     loop {
         let finished = chat_once(next, opened, came_from, came, mut trust_answers, mut resuming, mut told, mut known, mut free, given) catch {
             error => return say_failure(error, std.sys.Fs.resolve(".") ?? ""),
+        }
+        if came_from.is_none() && finished.gone is .Some(gone) {
+            let here = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+            let .Some(choice) = pick_folder(gone.cwd, here.cwd) else { return 0 }
+            opened = .Some(open_gone(gone.file, choice, args.options().session, here) catch {
+                NoSession { message, code, .. } => {
+                    std.sys.Stdio.eprintln("serum: $message")
+                    return code
+                },
+            })
+            continue
         }
         given = serum.tools.GivenFiles {}
         if finished.code != 0 && !finished.opened && restore is .Some(one) {
@@ -2224,9 +2288,9 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     options.known_settings = known.clone()
     if came_from.is_some() { options.extension_options = options.extension_options.for_another() }
     let talk = open_talk(options.going_to(came), opened) catch {
-        NoTalk { message, code } => {
-            std.sys.Stdio.eprintln(message)
-            return ChatFinished { code, why: message }
+        NoTalk { message, code, gone } => {
+            if gone.is_none() || came_from.is_some() { std.sys.Stdio.eprintln(message) }
+            return ChatFinished { code, why: message, gone }
         },
         error => fail error,
     }
@@ -2396,8 +2460,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     }
                     scrolling.with_mutex { fast => fast = screen.selection.edge != 0 || (!screen.editing && screen.extras.moves()) }
                     // The frame is sent after this, and the message is read after that.
-                    if screen.own_cursor.wanted && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
+                if screen.own_cursor.shows() && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
                     let pending = std.mem.replace(mut screen.render_job, .None)
+                if !screen.drawn.asks.is_empty() {
+                    let job = pending ?? RenderJob { version: 0, ids: [], rows: [], look: serum.extensions.Look { width: 0 }, has_rows: false }
+                    job.texts = std.mem.take(mut screen.drawn.asks)
+                    pending = .Some(job)
+                }
                     if pending is .Some(job) { let _ = draw_sink.try_send(job) }
                     screen.pictures.ask()
                     if screen.pictures.wants_update() { let _ = inbox_sink.try_send(ChatEvent.Pictures); let _ = waker.wake() }
@@ -2414,7 +2483,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         let action = tui.Action.Redraw
                         for event in screen.given_back(codes) {
                             let input = std.bytes.of_str(codes)
-                            action = chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders, extended)
+                        action = chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders)
                             if action is .Quit { break }
                         }
                         screen.extras.stage.came_back = false
@@ -2458,7 +2527,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 { mut screen, event, input =>
                     let event = usual_key(event)
                     if key_protocol.hear(event) is .Some(mode) { mode.turn_on() }
-                    chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders, extended)
+                chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders)
                 },
             )
             let .Some(errand) = std.mem.take(mut state.errand) else { break }

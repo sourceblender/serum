@@ -1,0 +1,225 @@
+/// The commands that change the session in a chat, with the cases of pi's `interactive-mode-clone-command.test.ts`,
+/// `interactive-mode-import-command.test.ts` and `interactive-mode-resume-missing-cwd.test.ts`.
+namespace serum
+
+const SAID: str = "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"first\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":\"second\\nline\",\"timestamp\":2}}\n"
+
+fn session_head(id: str, cwd: str) -> str {
+    "{\"type\":\"session\",\"version\":3,\"id\":\"$id\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":${json_string(cwd)}}\n"
+}
+
+/// Runs `text` in a conversation that is saved in `saved` of a new home folder. Returns what it came to, what was wrong, and the
+/// files in the sessions' folder. `{home}` in `text` and in the results stands for the home folder.
+fn ran_command(text: str, replies: Vec<serum.extensions.Reply>, extension: str = "", resumes: bool = false, lines: str = SAID) -> (str, str, Vec<str>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk, serum.sessions.SessionError } {
+    let made = std.r#test.TempDir.with_prefix("serum-chat-sessions")?
+    defer { let _ = try made.close() }
+    let home = std.sys.Fs.resolve(made.path())?
+    for folder in ["work", "saved", "other"] { std.sys.Fs.make_dir_all("$home/$folder")? }
+    std.sys.Fs.make_dir_all("$home/.serum/agent")?
+    std.sys.write_text("$home/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+    std.sys.write_text("$home/saved/now.jsonl", "${session_head("now", "$home/work")}$lines")?
+    std.sys.write_text("$home/other/it's.jsonl", "${session_head("quoted", "$home/work")}$SAID")?
+    std.sys.write_text("$home/other/two words.jsonl", "${session_head("spaced", "$home/work")}$SAID")?
+    std.sys.write_text("$home/other/now.jsonl", "${session_head("same-name", "$home/work")}$SAID")?
+    std.sys.write_text("$home/other/orphan.jsonl", "${session_head("orphan", "$home/gone")}$SAID")?
+    std.sys.write_text("$home/other/bad.jsonl", "{\"no\":1}\n")?
+    let heard = std.sync.Shared.new_mutex<Vec<TalkEvent>>([])
+    defer std.sync.Shared.release_mutex(move heard)
+    let left = std.sync.Shared.new_mutex<Vec<serum.extensions.Reply>>(replies.map { one => if one is .Chosen(said) { serum.extensions.Reply.Chosen(said.replace("~", home)) } else { one.clone() } })
+    defer std.sync.Shared.release_mutex(move left)
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let before = std.sys.Fs.read_text("$home/other/orphan.jsonl")?
+    let came = provide { std.sys.Env.Fixed(routers_env(home)?), std.sys.Stdio.Capture, std.sys.Signals.Test, Config.Env, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Show.Kept(heard), Inquiry.Told(asked, left) } {
+        let folders = serum.sessions.Folders { cwd: "$home/work", agent: "$home/.serum/agent", custom: .Some("$home/saved") }
+        let options = RunOptions { overrides: LiteLLMConfig { model: "p/m" }, no_mcp: true, settings: .Some(Settings {}), extensions: if extension.is_empty() { [] } else { ["packages/extensions/fixtures/$extension"] } }
+        let talk = open_talk(options, .Some(serum.sessions.open_session("$home/saved/now.jsonl", folders, .None)?))?
+        let interrupt = Interrupt.for_token(cancel.token())
+        let typed = text.replace("{home}", home)
+        let step = if resumes { talk.resume_step(typed, mut interrupt) } else { talk.session_command(typed, mut interrupt) }
+        let _ = interrupt.close()?
+        let said = match step {
+            .Goes(change) => {
+                let words = change.session.all().filter { one => one.kind == "message" }.len()
+                "${change.reason} ${change.session.cwd} $words${if change.text is .Some(said) { " [$said]" } else { "" }} | ${(change.notice ?? "").replace("session ${change.session.id} in", "session ID in")} | parent ${filled(.Some(saved_text(change.session.header(), "parentSession"))) ?? "-"}"
+            },
+            .Says(.Told(said)) => "told $said",
+            .Says(.Stays(said)) => "stays $said",
+            .Says(.MaySwitch(file)) => "opens $file",
+            _ => "something else",
+        }
+        let told = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).lines().filter { line => line.starts_with("@ ") }.map { line => line[2..].clone() }
+        if told.is_empty() { said } else { "${std.text.join(told, ", ")} | $said" }
+    }
+    assert std.sys.Fs.read_text("$home/other/orphan.jsonl")? == before
+    let wrong: Vec<str> = []
+    let events = heard.with_mutex { all => all.clone() }
+    for event in events {
+        if event is .Trouble { message } { wrong.push(message.clone()) }
+    }
+    let files = std.sys.Fs.list("$home/saved")?.map { one => one.name.clone() }
+    if extension == "races.ts" { assert std.sys.Fs.read_text("$home/saved/$RACED")? == "someone else's\n" }
+    files.sort()
+    let questions = asked.with_mutex { all => std.text.join(all.clone(), "; ") }
+    ("${if questions.is_empty() { "" } else { "$questions -> " }}$came".replace(home, "~"), std.text.join(wrong, "; ").replace(home, "~"), files)
+}
+
+/// Answers questions with `replies`, one after the other, and notes what was asked.
+layer Inquiry.Told(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>, replies: std.sync.Shared<std.sync.Mutex<Vec<serum.extensions.Reply>>>): Inquiry {
+    fn ask(what: serum.extensions.Ask, _hidden: bool, mut _interrupt: Interrupt) -> serum.extensions.Reply {
+        let text = match what {
+            .Confirm { title, message } => "$title: $message",
+            .Choose { title, options } => "${title.split("\n")[0]}: ${std.text.join(options, " / ")}",
+            _ => "?",
+        }
+        asked.with_mutex { all => all.push(text) }
+        replies.with_mutex { left => (try left.remove(0)).ok() ?? serum.extensions.Reply.Cancelled }
+    }
+}
+
+const ORPHAN: str = "Session cwd does not exist: ~/gone: Continue in ~/work (asks again next time) / Fork into ~/work (new session ID, original kept) / Cancel"
+
+test "session commands in the chat: /new, /clone, /fork and /name, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let fork = "Fork from Message: 1/2  first / 2/2  second line"
+        let none: Vec<serum.extensions.Reply> = []
+        for (typed, replies, lines, want) in [
+            ("/new", none.clone(), SAID, "new ~/work 0 | ✓ New session started | parent -"),
+            ("/clone", none.clone(), SAID, "fork ~/work 2 | Cloned to new session | parent ~/saved/now.jsonl"),
+            ("/clone", none.clone(), "", "stays Nothing to clone yet"),
+            ("/fork", none.clone(), "", "stays No messages to fork from"),
+            ("/fork", [serum.extensions.Reply.Chosen("2/2  second line")], SAID, "$fork -> fork ~/work 1 [second\nline] | Forked to new session | parent ~/saved/now.jsonl"),
+            ("/fork", [serum.extensions.Reply.Chosen("1/2  first")], SAID, "$fork -> fork ~/work 0 [first] | Forked to new session | parent ~/saved/now.jsonl"),
+            ("/fork", none.clone(), SAID, "$fork -> stays "),
+            ("/name", none.clone(), SAID, "stays Usage: /name <name>"),
+            ("/name  my talk ", none.clone(), SAID, "told Session name set: my talk"),
+            ("/name a\nb", none.clone(), SAID, "told Session name was normalized from \"a\\nb\" to \"a b\"\nSession name set: a b"),
+        ] {
+            let (came, wrong, files) = ran_command(typed, replies, "", false, lines)?
+            std.test.assert_eq_str(typed, came, want)
+            assert wrong.is_empty() && !files.is_empty()
+        }
+    }
+}
+
+test "session commands in the chat: /import copies a session in, and never over another" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let sure = [serum.extensions.Reply.Yes].to_vec()
+        for (typed, shown, files) in [
+            ("/import {home}/other/it's.jsonl", "~/other/it's.jsonl", "it's.jsonl now.jsonl"),
+            ("/import \"{home}/other/two words.jsonl\"", "~/other/two words.jsonl", "now.jsonl two words.jsonl"),
+            ("/import '../other/now.jsonl' more", "../other/now.jsonl", "now-1.jsonl now.jsonl"),
+            ("/import {home}/saved/now.jsonl", "~/saved/now.jsonl", "now.jsonl"),
+        ] {
+            let (came, wrong, left) = ran_command(typed, sure)?
+            std.test.assert_eq_str(typed, came, "Import session: Replace current session with $shown? -> resume ~/work 2 | Session imported from: $shown | parent -")
+            std.test.assert_eq_str("files", std.text.join(left, " "), files)
+            assert wrong.is_empty()
+        }
+        for (typed, replies, came, wrong) in [
+            ("/import", sure.clone(), "stays ", "Usage: /import <path.jsonl>"),
+            ("/import \"open", sure.clone(), "stays ", "Usage: /import <path.jsonl>"),
+            ("/import /no/such.jsonl", sure.clone(), "Import session: Replace current session with /no/such.jsonl? -> stays ", "Failed to import session: File not found: /no/such.jsonl"),
+            ("/import {home}/other/now.jsonl", [serum.extensions.Reply.No], "Import session: Replace current session with ~/other/now.jsonl? -> stays Import cancelled", ""),
+            ("/import {home}/other/bad.jsonl", sure.clone(), "Import session: Replace current session with ~/other/bad.jsonl? -> stays ", "Failed to import session: Session file is not a valid serum session: ~/saved/bad.jsonl"),
+        ] {
+            let (said, trouble, left) = ran_command(typed, replies)?
+            std.test.assert_eq_str(typed, "$said # $trouble # ${std.text.join(left, " ")}", "$came # $wrong # now.jsonl")
+        }
+    }
+}
+
+test "session commands in the chat: a session whose folder is gone goes on here, or as a copy, or not at all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let options = folder_options("~/work")
+        for (resumes, typed, sure, file) in [(true, "{home}/other/orphan.jsonl", "", "~/other/orphan.jsonl"), (false, "/import {home}/other/orphan.jsonl", "Import session: Replace current session with ~/other/orphan.jsonl?; ", "")] {
+            for at in 0..3u64 {
+                let replies: Vec<serum.extensions.Reply> = if resumes { [] } else { [.Yes] }
+                replies.push(.Chosen(options[at].clone()))
+                let (came, wrong, files) = ran_command(typed, replies, "", resumes)?
+                let want = match at {
+                    0 => if resumes { "resume ~/work 2 | Resumed session in ~/work | parent -" } else { "resume ~/work 2 | Session imported from: ~/other/orphan.jsonl | parent -" },
+                    1 => "resume ~/work 2 | Forked into new session ID in ~/work | parent ~/other/orphan.jsonl",
+                    _ => if resumes { "stays Resume cancelled" } else { "stays Import cancelled" },
+                }
+                std.test.assert_eq_str("$typed $at", came, "$sure$ORPHAN -> $want")
+                let copies = files.filter { name => name != "now.jsonl" }
+                assert wrong.is_empty() && copies.len() == (if at == 1 || at == 0 && !resumes { 1u64 } else { 0 })
+            }
+        }
+        let (fine, _, _) = ran_command("{home}/other/now.jsonl", [], "", true)?
+        std.test.assert_eq_str("there", fine, "opens ~/other/now.jsonl")
+    }
+}
+
+test "session commands in the chat: an extension can keep the conversation open, and then no copy is left" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let here = serum.extensions.Reply.Chosen(folder_options("~/work")[1].clone())
+        for (typed, resumes, replies, want) in [
+            ("/new", false, [serum.extensions.Reply.Yes], "switch new - | stays $KEPT_OPEN"),
+            ("/clone", false, [serum.extensions.Reply.Yes], "fork m2 at | stays $KEPT_OPEN"),
+            ("/fork", false, [serum.extensions.Reply.Chosen("1/2  first")], "fork m1 before | stays $KEPT_OPEN"),
+            ("/import {home}/other/orphan.jsonl", false, [serum.extensions.Reply.Yes], "switch resume to a file | stays Import cancelled"),
+            ("{home}/other/now.jsonl", true, [here], "switch resume to a file | stays $KEPT_OPEN"),
+        ] {
+            let (came, wrong, files) = ran_command(typed, replies.to_vec(), "stays.ts", resumes)?
+            let parts = came.split(" -> ")
+            std.test.assert_eq_str(typed, parts[parts.len() - 1], want)
+            assert wrong.is_empty() && files == ["now.jsonl"].to_vec()
+        }
+    }
+}
+
+test "a chat that starts with a session whose folder is gone asks on a screen of its own" {
+    for (downs, last, want) in [
+        (0u64, terminal.KEY_ENTER, Option.Some(FolderChoice.Continues)),
+        (1, terminal.KEY_ENTER, .Some(FolderChoice.Forks)),
+        (2, terminal.KEY_ENTER, .None),
+        (0, terminal.KEY_ESCAPE, .None),
+    ] {
+        let pick = FolderPick.new("/gone", "/here")
+        let app = tui.TestApp.new<ChatEvent>(80, 24)
+        app.draw { mut view => draw_chat(mut pick.screen, mut view) }
+        std.test.assert_msg(app.contains("Session cwd does not exist: /gone") && app.contains("› Continue in /here (asks again next time)") && app.contains("Fork into /here"), app.text())
+        for _ in 0..downs { assert pick.key(terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, []) is .Redraw }
+        assert pick.key(terminal.Event.Key { code: last, mods: 0, kind: terminal.KEY_PRESS }, []) is .Quit
+        assert pick.choice == want
+    }
+}
+
+test "the session opens here or as a copy, with its --name, and its file keeps the old folder" {
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(routers_env("/home/me")?), std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work")?
+        let text = "${session_head("orphan", "/gone")}$SAID"
+        std.sys.write_text("/orphan.jsonl", text)?
+        let here = serum.tools.Place { cwd: "/work", home: "/home/me" }
+        let ask = SessionAsk { open: .Some("/orphan.jsonl") }
+        let gone: Option<GoneFolder> = try {
+            let _ = pick_session(ask, here)?
+            .None
+        } catch {
+            NoSession { gone, .. } => gone,
+            std.sys.IoError { .. } => .None,
+        }
+        assert gone == .Some(GoneFolder { file: "/orphan.jsonl", cwd: "/gone" })
+        let now = open_gone("/orphan.jsonl", .Continues, ask, here)?
+        assert now.cwd == "/work" && now.id == "orphan" && now.all().len() == 2
+        assert std.sys.Fs.read_text("/orphan.jsonl")? == text
+        let copy = open_gone("/orphan.jsonl", .Forks, SessionAsk { name: .Some("kept"), ..ask }, here)?
+        assert copy.cwd == "/work" && copy.id != "orphan" && copy.name == Option.Some("kept")
+        assert std.sys.Fs.read_text("/orphan.jsonl")? == text
+    }
+}
+
+const RACED: str = "orphan.jsonl"
+
+test "session commands in the chat: /import leaves a file alone that another program makes while extensions are asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (came, wrong, files) = ran_command("/import {home}/other/$RACED", [.Yes], "races.ts")?
+        std.test.assert_eq_str("came", came, "Import session: Replace current session with ~/other/$RACED? -> stays ")
+        std.test.assert_eq_str("wrong", wrong, "Failed to import session: ~/saved/$RACED was made by another program meanwhile. Try again")
+        assert files == ["now.jsonl", RACED.clone()].to_vec()
+    }
+}

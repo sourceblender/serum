@@ -455,8 +455,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
   - Blood words network errors in its own way, so a lost connection is reported as `Connection error: …`.
     A certificate that isn't trusted is final. pi asks again.
-  - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
-    Serum shows a reply as it arrives; the new one starts on its own line.
+  - In text mode the wait is told on stderr.
   - Not here yet: the `retry` settings, `serum chat`, and a request's own retries with
     `Retry-After`.
 
@@ -996,8 +995,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   schema is made from pi's own by a script. 73 files were given to pi, and Serum takes and refuses the same ones for the
   same settings (`test_data/pi_models_files.jsonl`). Different on purpose:
   - The complaints are in our schema checker's words, name every missing setting, and don't stop after eight.
-  - A new provider without an `apiKey` is a mistake. In pi its models are missing until someone types a key into `/login`,
-    which Serum doesn't have yet.
+  - Who asks for a model of a provider that has no key is told so after "not found". pi opens the chat with that model,
+    and says it when the first message is sent. Only a provider that can be meant is named, and none to
+    whoever brings a key with `--api-key`.
   - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
   - A model that says no `cost` has an unknown one, not none.
   - 2027-01-01 · `rank` and `label` of a model come from extensions alone, as in pi: in `models.json` they do nothing. A
@@ -1483,6 +1483,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     only when it looks different: folded, in other colors, or with another `outputPad`. Two extensions with 11 tools and 9 kinds of
     messages and entries ran in the terminal of pi 1.12.0 and of Serum: live, unfolded and in a conversation that was opened again.
     What the extensions drew was the same, and so were the tools in the exported page. Serum's own tools have words of their own.
+- 2027-01-01 · `packages/extensions/drawing.blood` and `packages/serum/chat_rows.blood`, **extensions rewrite Markdown before it's
+  shown**, from pi's `modes/interactive/components/markdown-transform.ts` and `registerMarkdownTransformer` in
+  `core/extensions/loader.ts` at `65caf26a5a`. Two extensions ran in the terminal of pi 1.12.0 and of Serum: with a reply that comes in
+  word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
+  again. The screen was the same, and so was all that they were told about each text.
+  - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
+  - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -1859,8 +1866,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
   - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
     the messages and exit status 2 of Blood's `cli`.
-  - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
-  - Different: in print mode the messages after one that failed aren't sent. pi sends them.
+  - As text only the last reply is printed, when all is done. In JSON mode a failed reply is an event, the messages after it
+    are sent, and the exit status is 0. Both as in pi 1.12.0, side by side.
+  - Different: as text the messages after one that failed aren't sent. pi sends them.
+  - Different: a cut-off reply that was taken back to make room is still an error with status 1. pi ends without a word.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
   - Not there yet: `--tui-mode`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
