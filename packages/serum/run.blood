@@ -118,13 +118,10 @@ layer Stream.Chosen(extensions: serum.extensions.Extensions, patience: serum.ai.
         options: serum.agent.StreamOptions,
         events: std.sync.Sink<serum.ai.AssistantEvent>,
     ) -> serum.ai.AssistantMessage {
-        let config = chosen.with_mutex { mut choices =>
-            choices.began = false
-            choices.sent.config.clone()
-        }
+        let config = chosen.with_mutex { choices => choices.sent.config.clone() }
         // They hear of the message before they hear of its request.
         if config.own_stream { catch_up(asks, answers) }
-        let reply = ask_model(extensions, OwnSeen.All, patience, Models.sign(config, options.signal), keys, model, context, stream_request(config, model, options), events)
+        let reply = ask_model(extensions, OwnSeen.All, patience, Models.sign(config, options.signal), keys, model, context, serum.ai.RequestOptions { marks: extensions.hears("provider_stream_event"), ..stream_request(config, model, options) }, events)
         for message in reply.troubles {
             let _ = asks.try_send(LoopAsk.Failed { failure: message.clone() })
         }
@@ -206,6 +203,7 @@ fn send_to_chat_model(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mute
         thread: if session.is_empty() { .None } else { .Some(taken.clone()) },
         api_key: filled.key,
         key_is_token: config.key_is_token,
+        client: serum.ai.client_name(VERSION),
         thinking_budgets: config.thinking_budgets,
         allow_http: config.allow_http,
         allow_private_ips: config.allow_private_ips,
@@ -324,6 +322,14 @@ fn run_across(options: RunOptions, mut talk: Talk, left: Vec<(str, Vec<serum.ai.
     }
 }
 
+/// Whether each prompt is about MCP servers, which needs no model. One that was asked for has to be there all the same.
+fn RunOptions.only_servers(options: RunOptions) -> bool {
+    if options.no_mcp || !options.files.is_empty() { return false }
+    let all = options.later.clone()
+    all.push(options.prompt.clone())
+    options.overrides.model.is_empty() && options.provider.is_empty() && !all.any({ text => text != "/mcp" && !text.starts_with("/mcp ") })
+}
+
 /// Answers the prompts that are `left`, until one fails as text or a command goes to another session.
 fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<serum.ai.UserBlock>)>, json_mode: bool, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> (Answer, str) needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
@@ -338,6 +344,7 @@ fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<se
             let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
             let judging = fork { answer_extensions(theirs, no_images, gone) }
             let said = Answer {}
+            let only_servers = came.is_none()
             talk.start()
             if came is .Some(change) {
                 if change.guest is .Some(guest) && change.failed.is_none() { talk.fill(guest.left, mut interrupt) }
@@ -346,10 +353,22 @@ fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<se
             } else { talk.begin(.None, mut interrupt) }
             while said.moves.is_none() && !interrupt.stopped && said.refused.is_none() && (json_mode || (!said.truncated && first_error(said.finished).is_none())) {
                 let (prompt, images) = left.remove(0) catch { std.NotFound => break }
+                if talk.servers.asked_in(prompt, talk.extensions) is .Some(asked) {
+                    let told = talk.servers.act_alone(talk.extensions, asked, mut interrupt)
+                    if told.kind != "info" { said.refused = .Some(told.text) }
+                    else if json_mode { std.sys.Stdio.eprintln(told.text) }
+                    else if (try write_out("${told.text}\n")) is .Err(error) { lost.with_mutex { first => first = .Some(error) } }
+                    continue
+                }
+                only_servers = false
+                if talk.lacks_model is .Some(why) && !talk.extensions.knows_command(prompt) {
+                    said.refused = .Some(why.clone())
+                    break
+                }
                 said = talk.say(prompt, mut interrupt, false, "interactive", images)
             }
             if interrupt.stopped { said.moves = .None }
-            let last = if !json_mode && said.moves.is_none() { closing_reply(talk) } else { "" }
+            let last = if !json_mode && said.moves.is_none() && !only_servers { closing_reply(talk) } else { "" }
             if said.moves is .Some(next) {
                 let change = next.clone()
                 talk.leave(mut change, mut interrupt)
@@ -376,7 +395,7 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
         return 2
     }
 
-    let (given, talk) = try { (read_given(options.files)?, open_talk(options)?) } catch {
+    let (given, talk) = try { (read_given(options.files)?, open_talk(RunOptions { may_lack_model: options.only_servers(), ..options.clone() })?) } catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
             return code

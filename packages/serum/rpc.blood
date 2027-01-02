@@ -210,11 +210,21 @@ const RPC_MAX_LINE: u64 = 16 * 1024 * 1024
 
 service RpcInput {
     fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError };
+    /// Shows the user of this machine a page, if there is one.
+    fn open_page(url: str);
+    /// Signs in, and sends what the client has to do for that.
+    fn sign_in(target: SignIn, stop: std.tasks.CancelToken, errands: std.sync.Channel<serum.mcp.Errand>, typed: std.sync.Channel<str>) -> Outcome;
 }
 
-layer RpcInput.Host: RpcInput needs { std.os.Libc } {
+layer RpcInput.Host: RpcInput needs { serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
         std.sys.read_fd_within(0, "stdin", mut bytes, LOOK_NS, false)?
+    }
+
+    fn open_page(url: str) { open_web_page(url) }
+
+    fn sign_in(target: SignIn, stop: std.tasks.CancelToken, errands: std.sync.Channel<serum.mcp.Errand>, typed: std.sync.Channel<str>) -> Outcome {
+        provide { serum.mcp.Person.Elsewhere(errands, typed) } { run_sign_in(target, ACCOUNT_SECONDS, stop) }
     }
 }
 
@@ -518,6 +528,14 @@ struct RpcDesk {
     running: u64 = 0,
     is_closed: bool = false,
     is_done: bool = false,
+    /// The IDs of the questions that Serum itself asked the client, and what it said to them: nothing when it gave up. Nobody
+    /// waits for the `forgotten` ones any more.
+    asking: Vec<str> = [],
+    forgotten: Vec<str> = [],
+    replies: Vec<(str, Option<str>)> = [],
+    dialogs: u64 = 0,
+    /// The client sends nothing any more.
+    is_alone: bool = false,
 }
 
 fn RpcDesk.is_free(d: RpcDesk) -> bool {
@@ -681,7 +699,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
     let leaving = std.tasks.CancelSource.new()
     defer leaving.close()
     let token = leaving.token()
-    let extensions = talk.extensions.clone()
+    let (extensions, servers) = (talk.extensions.clone(), talk.servers.clone())
     extensions.expect_commands(true)
     let place = input.place.clone()
     let env = std.sys.Env.snapshot()
@@ -718,6 +736,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
                     }
                     if input.eof {
                         extensions.lose_client()
+                        desk.with_mutex { d => d.is_alone = true }
                         std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => break }
                     } else {
                         input.more() catch { error => { read_error = .Some(error); break } }
@@ -732,7 +751,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
                 }
             }
             if request.command == "extension_ui_response" {
-                extensions.answer_client(request.value.encode())
+                if !desk.with_mutex({ d => d.take_reply(request.value) }) { extensions.answer_client(request.value.encode()) }
                 continue
             }
             // What comes after it is for the conversation that the client has then.
@@ -791,7 +810,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
                     continue
                 }
                 let message = serum.ai.field_text(request.value, "message") ?? ""
-                if extensions.knows_command(message) {
+                if extensions.knows_command(message) || servers.asked_in(message, extensions).is_some() {
                     desk.with_mutex { d =>
                         d.commands += 1
                         d.asked.push(request.clone())
@@ -801,7 +820,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
                     rpc_tell(gate, reply, lost)
                 }
             } else if RPC_QUEUE.to_vec().contains(request.command) {
-                if rpc_queue_problem(request, extensions) is .Some(why) {
+                if rpc_queue_problem(request, extensions, servers) is .Some(why) {
                     rpc_tell(gate, rpc_error(request.id, request.command, why), lost)
                     continue
                 }
@@ -814,7 +833,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: V
             // For both kinds, as a loop can only have one fork.
             if is_beside {
                 commands.push(fork {
-                    if !rpc_ask_move(extensions, desk, mail, bell, gate, lost, token) && !rpc_bash(extensions, shell, folder, shells, desk, mail, bell, gate, lost, token) { rpc_run_command(extensions, desk, mail, bell, gate, lost, token) }
+                    if !rpc_ask_move(extensions, desk, mail, bell, gate, lost, token) && !rpc_bash(extensions, shell, folder, shells, desk, mail, bell, gate, lost, token) { rpc_run_command(extensions, servers, desk, mail, bell, gate, lost, token) }
                 })
             }
             let _ = bell.try_send(())
@@ -1059,11 +1078,11 @@ fn rpc_stopped(aborts: Vec<RpcRequest>, gate: view std.sync.Shared<std.sync.Mute
 /// What a client asks of the queue.
 const RPC_QUEUE: [str; 3] = ["steer", "follow_up", "clear_queue"]
 
-fn rpc_queue_problem(request: RpcRequest, extensions: serum.extensions.Extensions) -> Option<str> needs { serum.extensions.Engine } {
+fn rpc_queue_problem(request: RpcRequest, extensions: serum.extensions.Extensions, servers: TalkServers) -> Option<str> needs { serum.extensions.Engine } {
     if request.command == "clear_queue" { return .None }
     if rpc_prompt_problem(request) is .Some(why) { return .Some(why) }
     let message = serum.ai.field_text(request.value, "message") ?? ""
-    if !extensions.knows_command(message) { return .None }
+    if !extensions.knows_command(message) && servers.asked_in(message, extensions).is_none() { return .None }
     let name = message.split(" ")[0]
     .Some("Extension command \"$name\" cannot be queued. Use prompt() or execute the command when not streaming.")
 }

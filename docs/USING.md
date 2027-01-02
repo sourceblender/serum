@@ -258,6 +258,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
+| `outputPad` | `0` lets the conversation begin in the first column, `1` leaves one free on both sides | `1` |
+| `markdown.codeBlockIndent` | what stands before every line of a code block | two spaces |
+| `markdown.showLinkUrls` | `true` shows where a link leads, even if you can click it | `false` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
@@ -976,6 +979,11 @@ if the server doesn't take it, `serum auth login litellm` saves another one.
 in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
 it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
 project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
+
+`serum -p /mcp` prints the same list, and `serum -p "/mcp reconnect tickets"` or `"/mcp logout tickets"` does that. signing in
+from a script's side is `serum mcp login tickets`. over RPC, send `/mcp`, `/mcp login` and the others as a `prompt`. the
+answer comes as a `notify`. a sign-in also sends an `input`: answer it with the address the browser ended up at, or
+just let the browser finish.
 
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold

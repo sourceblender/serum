@@ -228,6 +228,8 @@ then `serum run --model house/Qwen/Qwen3.6-35B "hi"`.
 
 - it's the format of Pi's `models.json`, so yours works here. `//` comments and a comma too many are fine.
 - a server that wants no key still gets an `apiKey`. any word will do.
+- every request says that it comes from Serum: a user agent with the version, and a few more headers for OpenRouter, NVIDIA and
+  OpenCode. yours go first, so `"User-Agent": ""` says nothing about Serum.
 - `apiKey` and the values of `headers` may be a plain value, `$NAME` or `${NAME}` from the environment, or
   `!command`, which runs for every request: `"!op read op://vault/house/key"`. `$$` is a dollar and `$!` is a `!`.
 - `authHeader: true` sends the key as `Authorization: Bearer` too, for protocols that have another place for it.
