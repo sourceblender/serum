@@ -34,6 +34,10 @@ export default function (pi: any) {
 	pi.registerMessageRenderer("card", (message: any, { expanded, outputPad }: any, theme: any) => new Text(theme.fg("accent", `${message.content} ${message.details?.n} ${expanded}`), outputPad, 0));
 	pi.registerMessageRenderer("nothing", () => undefined);
 	pi.registerMessageRenderer("breaks", () => { throw new Error("no"); });
+	const counted = (what: string) => { let n = 0; return () => { n++; return { render: (width: number) => [`${what} ${n} at ${width}`], invalidate() {} }; }; };
+	pi.registerMessageRenderer("counted", counted("message"));
+	pi.registerEntryRenderer("counted", counted("entry"));
+	pi.registerToolRenderer((name: string, next: any) => name.startsWith("filled_") ? next() ?? { renderCall: () => new Text(`filled ${name}`, 0, 0) } : next());
 	pi.registerEntryRenderer("note", (entry: any, { expanded }: any, theme: any) => new Text(theme.fg("dim", `${entry.data.text} ${expanded}`), 0, 0));
 	pi.registerEntryRenderer("nothing", () => undefined);
 	pi.registerEntryRenderer("breaks", () => { throw new Error("broken on purpose"); });
