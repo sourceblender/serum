@@ -203,6 +203,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Up and Down remember the prompt column across short lines and wrapped rows.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- The prompt borders follow the current thinking level and switch to the shell color for `!` commands.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
