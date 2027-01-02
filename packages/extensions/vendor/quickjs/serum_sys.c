@@ -513,6 +513,14 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("signals")) return numbers_of(ctx, 0);
     if (IS("usage")) return usage(ctx);
     if (IS("person")) return person(ctx);
+    if (IS("groups")) {
+        gid_t all[256];
+        const int count = getgroups(256, all);
+        if (count < 0) return refuse(ctx, errno);
+        JSValue out = JS_NewArray(ctx);
+        for (int i = 0; i < count; i++) JS_SetPropertyUint32(ctx, out, (uint32_t)i, JS_NewInt64(ctx, all[i]));
+        return out;
+    }
     if (IS("processors")) return processors(ctx);
     if (IS("interfaces")) return interfaces(ctx);
     if (IS("clock")) {

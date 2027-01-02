@@ -12,7 +12,7 @@ try {
 	const installed = Bun.spawnSync(["npm", "install", "--ignore-scripts", "--silent", ...WANTED], { cwd: work });
 	if (!installed.success) throw new Error(installed.stderr.toString());
 	writeFileSync(join(work, "entry.js"), `module.exports = {
-	stream: require("./node_modules/readable-stream/lib/ours/browser.js"),
+	stream: require("./node_modules/readable-stream/lib/stream.js"),
 	inspect: require("./node_modules/node-inspect-extracted"),
 	parseArgs: require("./node_modules/@pkgjs/parseargs").parseArgs,
 };`);
