@@ -52,7 +52,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `/mcp reconnect` do that without the menu.
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
-- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- `/mcp` and `/mcp login`, `/mcp logout` and `/mcp reconnect` work over RPC too, where the client gets the address to sign in
+  at. `serum -p /mcp` prints how your servers are doing, and logs out and reconnects.
 - Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - `/reload` reads settings, keys, extensions, skills, prompts, themes and context files again without leaving the
   conversation. Extensions have it as `ctx.reload()`.
@@ -70,6 +71,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Clearing the active model’s override restores the default immediately.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Save the active theme in `<agent-dir>/themes/<name>.json` to see new colors in the chat. If a save is incomplete,
+  the last working colors stay in place.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
@@ -158,6 +161,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 - The chat starts with a list of the instructions, skills, prompt files and extensions it loaded, and the models to choose between.
   Ctrl+O or `--verbose` shows every path. `"quietStartup": true` or `"header"` in the settings hides it.
+- `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
+  lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
+- Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
 
 ### Fixed
 
@@ -173,6 +179,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
 - When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer follows Git branch changes while the chat is idle, including in linked worktrees and reftable repositories.
 - The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
   dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
   can still differ from Pi for some characters.
