@@ -72,6 +72,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+REGULAR = {"on": False}
+
+
 def run(command, terminal, steps, settings, variables):
     """What the chat writes at its start and after each step. A step is keys, or the columns of a new size."""
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -91,7 +94,7 @@ def run(command, terminal, steps, settings, variables):
         if pid == 0:
             os.chdir(work)
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 1000, 560))
-            os.execve(command[0], [*command, "--model", "fixture/fixture-model"], env)
+            os.execve(command[0], [*command, "--model", "fixture/fixture-model", *(["--tui-mode", "regular"] if REGULAR["on"] else [])], env)
 
         def read(seconds):
             got, end = b"", time.monotonic() + seconds
@@ -193,6 +196,16 @@ def main():
     check("nothing but a line of text", commands(pi[1]) == commands(serum[1]) == [] and label in serum[1])
     pi, serum = both("terminal.showImages is false", "kitty", [LOOK], {"showImages": False})
     check("nothing but a line of text", sent(pi[1]) == sent(serum[1]) == [] and label in serum[1])
+    # In regular mode iTerm2 has them between the text, from the first of their rows.
+    REGULAR["on"] = True
+    pi, serum = both("regular mode: one picture, a long answer, a new size, then leaving", "iterm2", [LOOK, b"long 30\r", 80, QUIT])
+    check("the same picture", sent(pi[1]) == sent(serum[1]) != [] and label not in serum[1])
+    check("as far up", all(re.search(rb"\x1b\[14A[^A]{0,12}\x1b\]1337;", part[1]) for part in (pi, serum)))
+    check("not again while the text goes on or when it's left", all(sent(part[at]) == [] for part in (pi, serum) for at in (2, 4)))
+    check("sent again for a new size", sent(pi[3]) == sent(serum[3]) != [])
+    pi, serum = both("regular mode: a JPEG", "iterm2", [b"look b.jpg\r"])
+    check("sent as it is", sent(pi[1]) == sent(serum[1]) != [])
+    REGULAR["on"] = False
     # The protocol the user chose, and the setting before the variable.
     for terminal, setting, variable, protocol in (
         ("plain", "kitty", None, "kitty"), ("plain", "iterm2", None, "iterm2"), ("kitty", False, None, None), ("kitty", "auto", None, "kitty"),
