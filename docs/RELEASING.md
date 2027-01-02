@@ -5,8 +5,9 @@ nothing goes out by itself. a release is a pull request, a workflow and a button
 1. In a pull request, set `VERSION` in [`packages/serum/update.blood`](../packages/serum/update.blood), the app version in
    `packages/serum/package.blood`, the extension export in `packages/extensions/exports.blood`, and `CLIENT_VERSION` in
    `packages/mcp/connection.blood`. Give the version a dated section in [CHANGELOG.md](../CHANGELOG.md); it becomes the
-   release notes. Run `python3 scripts/check_release_version.py` to catch a missed site. CI and the release packaging script
-   run the same check.
+   release notes. In [USING.md](USING.md#just-type-it), take out the paragraph on what the release before doesn't know yet,
+   or start it anew with what is on `main` and not in this one. Run `python3 scripts/check_release_version.py` to catch a
+   missed site. CI and the release packaging script run the same check.
 2. Merge it, then run the [Release workflow](https://github.com/sourceblender/serum/actions/workflows/release.yml) on `main`. It
    builds Serum for macOS on Apple Silicon and Linux on x64 and arm64, installs and updates each one in a temporary home,
    and drafts the release with its archives and `SHA256SUMS`.
