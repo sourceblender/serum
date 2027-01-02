@@ -40,6 +40,7 @@ export default function (pi: any) {
 	});
 	command("prompt", (_: string, ctx: any) => {
 		ctx.ui.setTitle("my title");
+		process.stdout.write("\x1b]777;notify;a;b\x07");
 		ctx.ui.setWorkingMessage("Thinking hard");
 		ctx.ui.setEditorText("old");
 		ctx.ui.setEditorText("dear ");
