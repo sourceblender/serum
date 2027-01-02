@@ -1507,7 +1507,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     unattended `serum run` such a tool waits until Ctrl+C. `pi -p` ends at once, without an answer.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
-  - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
+  - `getSettings()` has old names in their new form, as in pi.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
 - 2027-01-01, `packages/ai/responses.blood` and `gpt.blood`: **what changes in a conversation, told to OpenAI in its place**, from
   pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
@@ -2232,3 +2232,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
     xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
     `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
+- 2027-01-02 · **No warning about paid Anthropic usage.** pi warns once that a Claude plan's login is billed per token
+  (`maybeWarnAboutAnthropicSubscriptionAuth` in `interactive-mode.ts` at `65caf26a5a`), and `warnings.anthropicExtraUsage` turns
+  that off.
+  - Different: Serum refuses a plan's tokens before anything is sent. So there is nothing to warn about, no such setting, and no
+    "Warnings" in `/settings`.
