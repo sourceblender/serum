@@ -115,3 +115,58 @@ test "bedrock: what can't be sent or isn't whole is an error" {
         std.test.assert_eq_str("picture", odd.message.error_message ?? "", "Unknown image type: image/tiff")
     }
 }
+
+/// Answers each request with the next of `answers`, with its headers, as `Wire.Live` does.
+layer Wire.Headed(answers: std.sync.Shared<std.sync.Mutex<Vec<std.json.Value>>>): Wire {
+    fn send(_request: WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let next = answers.with_mutex { left => try { left.remove(0)? } catch { std.NotFound { .. } => std.json.Value.Null } }
+        let answer = next
+        if answer.is_null() { return WireOutcome { failure: Option.Some("Connection error: closed"), unreached: true } }
+        let status = litellm_u64_field(answer, "status").to_u16()
+        on_head(WireHead { status, headers: litellm_list_items(inside(answer, "headers")).map { pair => ((pair.at(0) ?? std.json.Value.Null).as_str() ?? "", (pair.at(1) ?? std.json.Value.Null).as_str() ?? "") } })
+        if status != 200 { return WireOutcome { status, failure: Option.Some(refusal(status, litellm_string_field(answer, "body"))) } }
+        let frames = AwsFrames {}
+        frames.push((std.enc.base64_decode_vec(litellm_string_field(answer, "frames"), std.enc.Base64.Standard) ?? []).view_of())
+        loop {
+            let next = frames.next() catch { BadFrame { why } => return WireOutcome { status, failure: Option.Some(why) } }
+            let .Some(event) = next else { break () }
+            if !on_event(event) { break () }
+        }
+        WireOutcome { status }
+    }
+}
+
+/// What a reply notes about its failure after `answers`, one for each request.
+fn failure_note(answers: Vec<std.json.Value>, options: RequestOptions = RequestOptions { api_key: "k" }) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    let left = std.sync.Shared.new_mutex(answers.clone())
+    defer std.sync.Shared.release_mutex(move left)
+    let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    let model = Model { api: "bedrock-converse-stream", provider: "amazon-bedrock", id: "m", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", bedrock_compat: BedrockCompat { strict_tools: true } }
+    let tool = Tool { name: "look", description: "d", parameters: object_of([("type", std.json.Value.Str { value: "object" })]), strict: StrictWish.Prefer }
+    let message = provide { Wire.Headed(left) } { stream_bedrock(model, asking(tool), options, sink) }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move channel)
+    for note in message.diagnostics {
+        if note.kind == "bedrock_response_failure" { return note.details.encode() }
+    }
+    "null"
+}
+
+test "bedrock: a failure keeps Amazon's status, code and request ID, as with pi and Amazon's own library" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_bedrock_failures.jsonl")?.lines() {
+            if line.is_empty() { continue }
+            let case = std.json.Value.parse(line)?
+            std.test.assert_eq_str(case_text(case, "name"), failure_note([case.clone()]), inside(case, "want").encode())
+            count += 1
+        }
+        assert count == 29
+        // What Amazon said to the first request says nothing about the second, which it never answered.
+        let refusal = std.json.Value.parse(r#"{"status":400,"headers":[["x-amzn-requestid","first"]],"body":"Too many strict tools (21). The maximum is 20."}"#)?
+        std.test.assert_eq_str("second", failure_note([refusal]), "null")
+        // Without an answer there is nothing to keep.
+        std.test.assert_eq_str("unreached", failure_note([]), "null")
+    }
+}

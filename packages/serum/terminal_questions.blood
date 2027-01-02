@@ -1,5 +1,13 @@
-/// The questions an extension asks in the terminal chat. Only the first one takes keys.
+/// The questions an extension asks in the terminal chat. Only the newest one is shown and takes keys. Once it's
+/// answered, the one before is there again as the user left it (pi `pushExtensionDialog` in `interactive-mode.ts`).
 namespace serum
+
+/// What the user did with a question before another one covered it.
+struct CoveredQuestion {
+    cursor: u64,
+    scroll: u64,
+    line: tui.TextInputState,
+}
 
 struct QuestionPanel {
     // The worker waits for one native inquiry at a time. Extension questions
@@ -7,7 +15,10 @@ struct QuestionPanel {
     provider_id: str = "",
     provider: Option<ProviderPicker> = .None,
     mouse: QuestionMouse = QuestionMouse {},
+    /// The newest is the last.
     waiting: Vec<serum.extensions.Question> = [],
+    /// For each of them but the last.
+    covered: Vec<CoveredQuestion> = [],
     cursor: u64 = 0,
     per_page: u64 = 5,
     scroll: u64 = 0,
@@ -19,19 +30,23 @@ struct QuestionPanel {
 }
 
 fn QuestionPanel.current(panel: QuestionPanel) -> Option<serum.extensions.Question> {
-    if panel.waiting.is_empty() { .None } else { .Some(panel.waiting[0].clone()) }
+    if panel.waiting.is_empty() { .None } else { .Some(panel.waiting[panel.waiting.len() - 1].clone()) }
 }
 
 fn QuestionPanel.ask(mut panel: QuestionPanel, asked: serum.extensions.Question, rows: Vec<PickerRow> = []) {
     for waiting in panel.waiting {
         if waiting.id == asked.id { return }
     }
+    if !panel.waiting.is_empty() {
+        let line = std.mem.replace(mut panel.line, tui.TextInputState.multiline())
+        panel.covered.push(CoveredQuestion { cursor: panel.cursor, scroll: panel.scroll, line })
+    }
     if !rows.is_empty() && asked.ask is .Choose { title, options } {
         panel.provider_id = asked.id.clone()
         panel.provider = .Some(provider_picker(title, options, rows))
     }
     panel.waiting.push(asked.clone())
-    if panel.waiting.len() == 1 { panel.reset() }
+    panel.reset()
 }
 
 fn QuestionPanel.reset(mut panel: QuestionPanel) {
@@ -45,21 +60,47 @@ fn QuestionPanel.reset(mut panel: QuestionPanel) {
     if panel.current() is .Some(next) && next.ask is .Lines { text, .. } { panel.line.set_text(text) }
 }
 
+/// Takes the newest one away and shows the one before.
+fn QuestionPanel.uncover(mut panel: QuestionPanel) -> Option<serum.extensions.Question> {
+    let gone = panel.waiting.pop() catch { std.NotFound => return .None }
+    panel.reset()
+    let before = panel.covered.pop() catch { std.NotFound => return .Some(gone) }
+    panel.cursor = before.cursor
+    panel.scroll = before.scroll
+    panel.line = before.line
+    .Some(gone)
+}
+
 fn QuestionPanel.withdraw(mut panel: QuestionPanel, id: str) {
     for at in 0..panel.waiting.len() {
         if panel.waiting[at].id != id { continue }
-        let _ = panel.waiting.remove(at) catch { std.NotFound => return }
         if id == panel.provider_id { panel.provider = .None; panel.provider_id = "" }
-        if at == 0 { panel.reset() }
+        if at + 1 == panel.waiting.len() {
+            let _ = panel.uncover()
+            return
+        }
+        let _ = panel.waiting.remove(at) catch { std.NotFound => return }
+        let _ = panel.covered.remove(at) catch { std.NotFound => return }
         return
     }
 }
 
 fn QuestionPanel.answer(mut panel: QuestionPanel, reply: serum.extensions.Reply) -> Option<(str, serum.extensions.Reply)> {
-    let asked = panel.waiting.remove(0) catch { std.NotFound => return .None }
+    let .Some(asked) = panel.uncover() else { return .None }
     if asked.id == panel.provider_id { panel.provider = .None; panel.provider_id = "" }
-    panel.reset()
     .Some((asked.id, reply.clone()))
+}
+
+/// What an extension still gives the user to answer the question, in seconds.
+fn QuestionPanel.time_left(mut panel: QuestionPanel, id: str, seconds: u64) {
+    for at in 0..panel.waiting.len() {
+        if panel.waiting[at].id == id { panel.waiting[at].seconds = .Some(seconds) }
+    }
+}
+
+/// With the time that's left behind it, as in pi.
+fn timed_title(asked: serum.extensions.Question, title: str) -> str {
+    if asked.seconds is .Some(left) { "$title (${left}s)" } else { title.clone() }
 }
 
 fn question_key(mut panel: QuestionPanel, event: terminal.Event, input: [u8], keys: EditorBindings = EditorBindings {}) -> Option<(str, serum.extensions.Reply)> {
@@ -153,7 +194,7 @@ fn question_key(mut panel: QuestionPanel, event: terminal.Event, input: [u8], ke
     .None
 }
 
-test "extension questions keep their order and a withdrawal never answers" {
+test "the newest extension question comes first and a withdrawal never answers" {
     let panel = QuestionPanel {}
     panel.ask(serum.extensions.Question { id: "one", extension: "first", ask: .Choose { title: "Pick", options: ["alpha", "beta"] } })
     panel.ask(serum.extensions.Question { id: "two", extension: "second", ask: .Confirm { title: "Sure?", message: "Do it" } })
@@ -162,14 +203,48 @@ test "extension questions keep their order and a withdrawal never answers" {
     assert panel.waiting.len() == 3
     panel.withdraw("two")
     panel.withdraw("unknown")
+    assert panel.current().map { move one => one.id } == .Some("three")
+    assert question_key(mut panel, terminal.Event.Key { code: 'A', mods: 0, kind: terminal.KEY_PRESS }, []).is_none()
     let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }
     let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    assert question_key(mut panel, enter, []) is .Some(("three", .Line("A")))
+    assert panel.current().map { move one => one.id } == .Some("one")
+    assert panel.cursor == 0 && panel.line.text().is_empty() && panel.covered.is_empty()
     let _ = question_key(mut panel, down, [])
-    let chosen = question_key(mut panel, enter, [])
-    assert chosen is .Some(("one", .Chosen("beta")))
-    assert panel.current().map { move one => one.id } == .Some("three")
-    assert panel.cursor == 0
-    assert panel.line.text().is_empty()
+    assert question_key(mut panel, enter, []) is .Some(("one", .Chosen("beta")))
+}
+
+test "a covered question comes back as the user left it" {
+    let panel = QuestionPanel {}
+    let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    let escape = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }
+    panel.ask(serum.extensions.Question { id: "pick", extension: "", ask: .Choose { title: "Pick", options: ["a", "b", "c"] } })
+    let _ = question_key(mut panel, down, [])
+    panel.ask(serum.extensions.Question { id: "why", extension: "", ask: .Line { title: "Why?", placeholder: "" } })
+    let _ = question_key(mut panel, terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }, [])
+    panel.ask(serum.extensions.Question { id: "sure", extension: "", ask: .Confirm { title: "Sure?", message: "" } })
+    panel.ask(serum.extensions.Question { id: "late", extension: "", ask: .Confirm { title: "Late?", message: "" } })
+    // One in the middle goes without a trace, and one on top uncovers what is below.
+    panel.withdraw("sure")
+    assert panel.current().map { move one => one.id } == .Some("late") && panel.covered.len() == 2
+    panel.withdraw("late")
+    assert panel.line.text() == "x"
+    assert question_key(mut panel, escape, []) is .Some(("why", .Cancelled))
+    assert panel.cursor == 1
+    assert question_key(mut panel, enter, []) is .Some(("pick", .Chosen("b")))
+    assert panel.waiting.is_empty() && panel.covered.is_empty()
+}
+
+test "the title of a question counts down" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question { id: "1", extension: "gate", ask: .Confirm { title: "Deploy?", message: "now" }, seconds: .Some(3) })
+    for left in [3u64, 2].to_vec() {
+        screen.questions.time_left("1", left)
+        let app = tui.TestApp.new<ChatEvent>(40, 14)
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        std.test.assert_msg(app.contains("Deploy? (${left}s)"), app.text())
+    }
 }
 
 test "extension question cancellation dismisses only the active question" {
@@ -177,12 +252,12 @@ test "extension question cancellation dismisses only the active question" {
     panel.ask(serum.extensions.Question { id: "confirm", extension: "guard", ask: .Confirm { title: "Continue?", message: "Check first" } })
     panel.ask(serum.extensions.Question { id: "line", extension: "notes", ask: .Line { title: "Why?", placeholder: "" } })
     let ctrl_c = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
-    assert question_key(mut panel, ctrl_c, []) is .Some(("confirm", .Cancelled))
     assert panel.current().map { move one => one.id } == .Some("line")
     let paste = terminal.Event.Paste { span: .{ off: 0, len: 7 } }
     let _ = question_key(mut panel, paste, std.bytes.of_str("one\ntwo").view_of())
     let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
     assert question_key(mut panel, enter, []) is .Some(("line", .Line("one two")))
+    assert question_key(mut panel, ctrl_c, []) is .Some(("confirm", .Cancelled))
     assert panel.waiting.is_empty()
 }
 
