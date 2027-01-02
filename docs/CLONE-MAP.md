@@ -1870,10 +1870,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
   tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
-  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
-    each time, where pi draws only its changed blocks.
-  - Not there yet: changes to a theme file without `/reload`, themes of packages and of the `themes` setting,
-    `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+  - What was drawn stays until its text, the width or the theme changes.
 - 2027-01-01 · `packages/mermaid`, and `packages/markdown/code_blocks.blood`: **Mermaid diagrams** (C380, T273), from pi's
   `packages/coding-agent/src/modes/interactive/components/mermaid.ts`, `settings-manager.ts` and `settings-selector.ts` at
   `65caf26a5a`, and the package that pi draws with, `lovely-mermaid` 0.3.3. Adapted from the `mermaid*.blood` files of
