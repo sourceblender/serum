@@ -1690,9 +1690,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `statfs`, the rest of `os` and `process`, `timers/promises`, `stream/consumers`, `querystring`, `perf_hooks`,
   `diagnostics_channel`, the cursor's part of `readline`, and the web's `WritableStream` and `TransformStream`. `AbortSignal` is an
   `EventTarget`, and a program's `stdin`, `stdout` and `stderr` are streams.
-  - `fixtures/node_streams.txt`, `node_events.txt` and `node_rest.txt` are what Node 24 answers to 291 small uses, and Serum's is the same.
+  - `fixtures/node_streams.txt`, `node_events.txt`, `node_rest.txt` and `node_edges.txt` are what Node 24 answers to about 330 small uses,
+    and Serum's is the same.
   - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 83 give the same. It was 41 before. The
-    others need `Intl`, `zlib`, an `http` client or `AsyncLocalStorage`, and one needs more memory than an extension gets.
+    others need `Intl`, `zlib`, an `http` client or `AsyncLocalStorage`.
   - `NODE_NAMES` lists what Node 24 has in each module. A name that isn't here yet can be imported and says so when it's used. What Node
     doesn't have either is `undefined`, since packages look around for that.
   - Different: `process.stdin` gives nothing, because the keys are the chat's. `process.exit` and `chdir` aren't there. An open file's

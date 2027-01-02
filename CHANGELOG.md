@@ -95,6 +95,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions have `Intl`, in English: `localeCompare`, `toLocaleString`, dates with time zones, numbers, lists, plurals and `Segmenter`
   give what they give in Node. `yargs`, `ora`, `luxon` and `string-width` are some of the packages that needed it.
 - In extensions, `localeCompare()` sorts as in Node and no longer by character codes, and dates are written `1/2/2027`, not `01/02/2027`.
+- In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.
 - In extensions, `fs.open` with a callback gives the number of the open file, as in Node, and not a `FileHandle`.
 - Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again without a
   value, and one that a `static {}` block sets, came out differently. `??` next to `yield`, minified modules and names in quotes

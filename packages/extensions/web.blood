@@ -14,7 +14,7 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 
 	// --- bodies
 	// Of our own sources: hears what somebody has read.
-	const taken = Symbol("taken");
+	const taken = Symbol("taken"), hungry = Symbol("hungry");
 	class ReadableStream {
 		#queue = [];
 		#wanted = [];
@@ -22,63 +22,82 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 		#error;
 		#source;
 		#reader = null;
-		#starting;
+		#isReady = false;
 		#pulling = false;
-		constructor(source = {}) {
+		#again = false;
+		// How much may wait here, and how much does.
+		#most;
+		#held = 0;
+		#closed = Promise.withResolvers();
+		constructor(source = {}, strategy) {
 			this.#source = source;
-			const stream = this;
+			this.#most = strategy?.highWaterMark === undefined ? source?.type === "bytes" ? 0 : 1 : Number(strategy.highWaterMark);
+			if (!(this.#most >= 0)) throw Object.assign(new RangeError(`The property 'strategy.highWaterMark' is invalid. Received ${strategy.highWaterMark}`), { code: "ERR_INVALID_ARG_VALUE" });
+			this.#closed.promise.catch(() => {});
+			const stream = this, sizeOf = strategy?.size ?? (source?.type === "bytes" ? (chunk) => chunk.byteLength : () => 1);
 			const controller = {
 				enqueue(chunk) {
-					if (stream.#state !== "open") throw new TypeError("Invalid state: Controller is already closed");
-					if (!stream.#wanted.length) return void stream.#queue.push(chunk);
-					stream.#wanted.shift().resolve({ value: chunk, done: false });
-					source[taken]?.(chunk);
+					if (stream.#state !== "open") throw Object.assign(new TypeError("Invalid state: Controller is already closed"), { code: "ERR_INVALID_STATE" });
+					if (stream.#wanted.length) { stream.#wanted.shift().resolve({ value: chunk, done: false }); source[taken]?.(chunk); }
+					else { const size = Number(sizeOf(chunk)); stream.#queue.push({ chunk, size }); stream.#held += size; }
+					stream.#pull();
 				},
 				close() {
-					if (stream.#state !== "open") throw new TypeError("Invalid state: Controller is already closed");
+					if (stream.#state !== "open") throw Object.assign(new TypeError("Invalid state: Controller is already closed"), { code: "ERR_INVALID_STATE" });
 					stream.#state = "closed";
 					for (const one of stream.#wanted.splice(0)) one.resolve({ value: undefined, done: true });
+					if (!stream.#queue.length) stream.#closed.resolve();
 				},
 				error(why) {
-					if (stream.#state !== "open") return;
+					// What's still there when a stream is closed can be lost as well.
+					if (stream.#state === "failed" || stream.#state === "closed" && !stream.#queue.length) return;
 					stream.#state = "failed";
 					stream.#error = why;
 					stream.#queue.length = 0;
 					for (const one of stream.#wanted.splice(0)) one.reject(why);
+					stream.#closed.reject(why);
 				},
-				get desiredSize() { return stream.#state === "failed" ? null : stream.#state === "closed" ? 0 : 1 - stream.#queue.length; },
+				get desiredSize() { return stream.#state === "failed" ? null : stream.#state === "closed" && !stream.#queue.length ? 0 : stream.#most - stream.#held; },
+				get [hungry]() { return stream.#isHungry(); },
 			};
-			this.#starting = Promise.resolve(source.start?.(controller)).catch((error) => controller.error(error));
-			this.#pull = async () => {
-				if (this.#pulling || !source.pull) return;
-				this.#pulling = true;
-				await this.#starting;
-				try { while (this.#state === "open" && this.#wanted.length) { const had = this.#wanted.length; await source.pull(controller); if (this.#wanted.length === had) break; } }
-				catch (error) { controller.error(error); }
-				this.#pulling = false;
-			};
+			this.#controller = controller;
+			const begun = source?.start?.(controller);
+			Promise.resolve(begun).then(() => { this.#isReady = true; this.#pull(); }, (error) => controller.error(error));
 		}
-		#pull;
+		#controller;
+		#isHungry() { return this.#state === "open" && (this.#wanted.length > 0 || this.#most > this.#held); }
+		#pull() {
+			if (!this.#isReady || !this.#source.pull || !this.#isHungry()) return;
+			if (this.#pulling) { this.#again = true; return; }
+			this.#pulling = true;
+			let made;
+			try { made = Promise.resolve(this.#source.pull(this.#controller)); } catch (error) { made = Promise.reject(error); }
+			made.then(() => { this.#pulling = false; if (this.#again) { this.#again = false; this.#pull(); } }, (error) => this.#controller.error(error));
+		}
 		static from(all) {
 			const each = all[Symbol.asyncIterator]?.() ?? all[Symbol.iterator]();
-			return new ReadableStream({ async pull(controller) { const { value, done } = await each.next(); done ? controller.close() : controller.enqueue(await value); }, async cancel(why) { await each.return?.(why); } });
+			return new ReadableStream({ async pull(controller) { const { value, done } = await each.next(); done ? controller.close() : controller.enqueue(await value); }, async cancel(why) { await each.return?.(why); } }, { highWaterMark: 0 });
 		}
 		get locked() { return this.#reader !== null; }
 		#read() {
 			if (this.#queue.length) {
-				const value = this.#queue.shift();
+				const { chunk: value, size } = this.#queue.shift();
+				this.#held = this.#queue.length ? this.#held - size : 0;
 				this.#source[taken]?.(value);
+				if (this.#state === "closed" && !this.#queue.length) this.#closed.resolve();
+				else this.#pull();
 				return Promise.resolve({ value, done: false });
 			}
 			if (this.#state === "closed") return Promise.resolve({ value: undefined, done: true });
 			if (this.#state === "failed") return Promise.reject(this.#error);
-			return new Promise((resolve, reject) => { this.#wanted.push({ resolve, reject }); void this.#pull(); });
+			return new Promise((resolve, reject) => { this.#wanted.push({ resolve, reject }); this.#pull(); });
 		}
 		async #cancel(why) {
 			if (this.#state === "failed") throw this.#error;
-			if (this.#state === "closed") { this.#queue.length = 0; return; }
+			if (this.#state === "closed" && !this.#queue.length) return;
 			this.#state = "closed";
 			this.#queue.length = 0;
+			this.#closed.resolve();
 			for (const one of this.#wanted.splice(0)) one.resolve({ value: undefined, done: true });
 			await this.#source.cancel?.(why);
 		}
@@ -88,6 +107,7 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 			const stream = this, mine = () => { if (stream.#reader !== reader) throw Object.assign(new TypeError("The reader is not attached to a stream"), { code: "ERR_INVALID_STATE" }); };
 			const reader = {
 				async read() { mine(); return stream.#read(); },
+				get closed() { return stream.#closed.promise; },
 				async cancel(why) { mine(); await stream.#cancel(why); },
 				releaseLock() { if (stream.#reader === reader) { stream.#reader = null; for (const one of stream.#wanted.splice(0)) one.reject(Object.assign(new TypeError("Releasing reader"), { code: "ERR_INVALID_STATE" })); } },
 			};
@@ -145,10 +165,11 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 
 	// What somebody writes to. One piece goes after the other.
 	class WritableStream {
-		#sink; #state = "open"; #error; #writer = null; #last; #most; #waiting = 0; #ready = Promise.withResolvers(); #closed = Promise.withResolvers(); #stop = new AbortController();
+		#sink; #size; #state = "open"; #error; #writer = null; #last; #most; #waiting = 0; #ready = Promise.withResolvers(); #closed = Promise.withResolvers(); #stop = new AbortController();
 		constructor(sink = {}, strategy) {
 			this.#sink = sink;
 			this.#most = strategy?.highWaterMark ?? 1;
+			this.#size = strategy?.size ?? (() => 1);
 			this.#closed.promise.catch(() => {});
 			this.#ready.promise.catch(() => {});
 			this.#ready.resolve();
@@ -162,8 +183,10 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 		#write(chunk) {
 			if (this.#state === "failed") return Promise.reject(this.#error);
 			if (this.#state !== "open") return Promise.reject(Object.assign(new TypeError("Invalid state: WritableStream is closed"), { code: "ERR_INVALID_STATE" }));
-			if (++this.#waiting === this.#most) { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); }
-			return this.#next(() => this.#sink.write?.(chunk, this.controller)).then(() => { if (--this.#waiting < this.#most) this.#ready.resolve(); });
+			const size = Number(this.#size.call(undefined, chunk)), before = this.#waiting;
+			this.#waiting += size;
+			if (before < this.#most && this.#waiting >= this.#most) { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); }
+			return this.#next(() => this.#sink.write?.(chunk, this.controller)).then(() => { this.#waiting -= size; if (this.#waiting < this.#most) this.#ready.resolve(); });
 		}
 		#close() {
 			if (this.#state === "failed") return Promise.reject(this.#error);
@@ -186,22 +209,24 @@ const WEB: str = r##"globalThis.__web = (function (node) {
 	}
 	class TransformStream {
 		#readable; #writable;
-		constructor(by = {}, writing) {
-			let out, asked = Promise.withResolvers();
+		constructor(by = {}, writing, reading) {
+			// Somebody wants more (`isFree`), or what's there has to be read first.
+			let out, isFree = false, asked = Promise.withResolvers(), filled = Promise.withResolvers();
+			const turn = (to) => { if (isFree === to) return; isFree = to; filled.resolve(); filled = Promise.withResolvers(); if (to) asked.resolve(); else asked = Promise.withResolvers(); };
 			const controller = {
-				enqueue: (chunk) => out.enqueue(chunk), error: (why) => { out.error(why); this.#writable.controller.error(why); asked.resolve(); },
+				enqueue: (chunk) => { out.enqueue(chunk); if (!out[hungry]) turn(false); }, error: (why) => { out.error(why); this.#writable.controller.error(why); asked.resolve(); },
 				terminate: () => { out.close(); this.#writable.controller.error(new TypeError("Invalid state: TransformStream has been terminated")); asked.resolve(); }, get desiredSize() { return out.desiredSize; },
 			};
 			this.#readable = new ReadableStream({
 				start(one) { out = one; },
-				pull() { asked.resolve(); },
+				pull() { turn(true); return filled.promise; },
 				cancel: async (why) => { asked.resolve(); this.#writable.controller.error(why); await by.cancel?.(why); },
-			});
+			}, { highWaterMark: 0, ...reading });
 			this.#writable = new WritableStream({
 				start: () => by.start?.(controller),
 				// As much goes in as somebody takes out.
 				write: async (chunk) => {
-					if (out.desiredSize <= 0) { asked = Promise.withResolvers(); await asked.promise; }
+					if (!isFree) await asked.promise;
 					try { if (by.transform) await by.transform(chunk, controller); else out.enqueue(chunk); } catch (error) { out.error(error); throw error; }
 				},
 				close: async () => { try { await by.flush?.(controller); } catch (error) { out.error(error); throw error; } if (out.desiredSize !== null) { try { out.close(); } catch {} } },
