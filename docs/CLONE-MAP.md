@@ -2226,7 +2226,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
-- 2027-01-02 · `packages/serum/settings_lines.blood`: **fifteen more lines of `/settings`**, from pi's `settings-selector.ts` at
+- 2027-01-02 · `packages/serum/settings_lines.blood`: **sixteen more lines of `/settings`**, from pi's `settings-selector.ts` at
   `65caf26a5a`, by way of [pi-blood's `settings_screen.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/settings_screen.blood)
   at `29ad5c4`. They have pi's names and values, and the file has the same in it afterwards.
   - Different: they stand below the lines that were there before, and not in pi's order.
