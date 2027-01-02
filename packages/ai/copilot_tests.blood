@@ -1,0 +1,64 @@
+/// GitHub Copilot, against pi: `copilot_models.json` is a cut of its models.dev file with a few made-up models, and
+/// `pi_copilot_models.txt` what pi's catalog code makes of it. `pi_copilot_requests.jsonl` has what pi then sends for five
+/// conversations: with pictures, a changed prompt and changed tools too. All of pi 1.12.0.
+namespace serum.ai
+
+fn copilot_models() -> Vec<Model> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, DiscoveryFailed } {
+    let lists = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/copilot_models.json")?)?
+    let provider = providers().filter({ provider => provider.id == COPILOT })[0].clone()
+    provider_models(provider, ProviderLists { models: inside(lists, COPILOT).encode(), claude: inside(lists, "anthropic").encode() })?
+}
+
+test "Copilot: every model has pi's API, prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        assert same_lines(copilot_models()?.map { model => shown_host_model(model) }, "pi_copilot_models.txt")?
+    }
+}
+
+test "Copilot: every model is asked as pi asks it" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert asked_as_pi(copilot_models()?, "pi_copilot_requests.jsonl")? > 250
+    }
+}
+
+test "Copilot: its decision models are pi's, and asked under /v1" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let ours = media_models().filter { model => model.provider == COPILOT }
+        assert ours.len() == 2
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_copilot_decisions.jsonl")?.trim().split("\n") {
+            let case = std.json.Value.parse(line)?
+            let (wanted, sent) = (inside(case, "model"), inside(case, "sent"))
+            let model = ours.filter({ model => model.id == (field_text(wanted, "id") ?? "") })[0].clone()
+            assert is_same_json(model.entry, wanted)
+            let asked = std.sync.Shared.new_mutex<Vec<FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let _ = provide { Fetch.Canned([Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()) } {
+                decide(model, inside(case, "context"), MediaOptions { api_key: "key-1", headers: model.headers.clone() }, run.token())
+            }
+            let request = asked.with_mutex { all => all[0].clone() }
+            std.test.assert_eq_str("address", request.url, field_text(sent, "url") ?? "")
+            assert is_same_json(std.json.Value.parse(request.json)?, inside(sent, "body"))
+            for (name, value) in COPILOT_HEADERS {
+                assert header_of(request.headers, name) == field_text(inside(sent, "headers"), std.text.lower(name)) && header_of(request.headers, name) == .Some(value.clone())
+            }
+        }
+    }
+}
+
+test "Copilot: the name decides the API, and a list that has GPT-6 Luna keeps its own" {
+    for (id, api) in [("claude-opus-4", "anthropic-messages"), ("claude-opus-5-1", "anthropic-messages"), ("claude-opus-41", "openai-completions"), ("claude-opus-3.5", "openai-completions"), ("claude-opus-", "openai-completions")] {
+        std.test.assert_eq_str(id, copilot_api(id), api)
+    }
+    let provider = providers().filter({ provider => provider.id == COPILOT })[0].clone()
+    let models = provider_models(provider, ProviderLists { models: r#"{"models":{"gpt-6-luna":{"id":"gpt-6-luna","name":"Listed","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}}}}"#, claude: r#"{"models":{}}"# })?
+    assert models.len() == 1 && models[0].name == "Listed"
+}
+
+test "Copilot: what it's told of a request goes over the user's own header" {
+    let model = Model { provider: COPILOT, headers: [("x-initiator", "mine"), ("x-own", "1")] }
+    let headers = with_copilot_headers(model, []).headers
+    assert header_of(headers, "X-Initiator") == .Some("user") && header_of(headers, "x-own") == .Some("1") && headers.len() == 3
+    assert with_copilot_headers(Model { provider: "openai", ..model.clone() }, []).headers == model.headers
+}

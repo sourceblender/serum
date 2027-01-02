@@ -182,6 +182,15 @@ session file is off limits.
 
 `serum --export talk.jsonl` does the same for a saved session without opening it. put a path after it to say where.
 
+`/share` puts that page where others can see it, and gives you the link. logged in to [Radius](PROVIDERS.md), it uploads the
+branch you're on, along with the system prompt and the list of tools, and your organization there can read it. otherwise the
+[GitHub CLI](https://cli.github.com/) makes a secret gist under your account. secret means nobody finds it by looking: whoever has
+the link can read it. `gh gist delete` takes it back. escape stops an upload, though what already arrived stays there.
+
+"Session share destination" in `/settings` picks one for good (`sessionShareDestination`: `auto`, `gist` or `radius`). with `radius`
+it never falls back to a gist. the link to a gist opens in Pi's viewer, which reads the gist in your browser.
+`SERUM_SHARE_VIEWER_URL` names another viewer.
+
 read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
 a message links to on the web load when somebody opens it.
 
@@ -291,7 +300,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
 | `terminal.imageWidthCells` | how many columns wide they are at most | `60` |
-| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 shows them once you leave the chat | `"auto"` |
+| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 draws them in the chat with `tuiMode` `regular`, and in fullscreen once you leave | `"auto"` |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
@@ -548,6 +557,26 @@ export default function (pi) {
   });
 }
 ```
+
+pi's own functions come along, too. this command sums up your last message and everything after it, without touching the conversation:
+
+```ts
+import { generateSummary } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  pi.registerCommand("catch-me-up", {
+    async handler(_args, ctx) {
+      const messages = ctx.sessionManager.getBranch().filter((entry) => entry.type === "message").map((entry) => entry.message);
+      const from = messages.findLastIndex((message) => message.role === "user");
+      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+      ctx.ui.notify(await generateSummary(messages.slice(from), ctx.model, 2000, auth.apiKey, auth.headers));
+    },
+  });
+}
+```
+
+`SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
+a program around pi, such as `createAgentSession`, isn't.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
 take a second or more.
@@ -1414,7 +1443,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `http is not allowed` | your gateway is plain `http://`. add `--allow-http`, and `--allow-private` if it's on your own network |
 | `No model given` | add `--model`. `serum --list-models` shows the names |
 | `HTTP 401 from the provider` | the key is wrong or expired |
-| `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
+| `Retrying (1/3) in 2s...`, or `trying again in 2 s (1 of 3)` outside the chat | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
 | text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
 | `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
