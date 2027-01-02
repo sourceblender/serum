@@ -509,7 +509,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A tool call that ends with another call's id or name is an error. pi gives the first call the
     second one's arguments and runs it. A server that leaves out `output_index`, as llama.cpp has, can
     cause that.
-  - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
+  - Not here yet: a service tier, `tool_choice`, long caching,
     changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
     the notice that a provider dropped reasoning, and the gateways that speak this API.
   - A text block keeps pi's `textSignature`, also in saved chats. A chat that was saved and opened again
@@ -2451,6 +2451,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
   - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
     `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · From pi's `tui/src/terminal.ts`: nothing for `PI_TUI_WRITE_LOG`, a file with all that the chat writes to the terminal.
+  Blood's `terminal` writes by itself, and nobody can listen. `script`, which macOS and Linux have, records the same bytes
+  ([how](USING.md#when-it-goes-wrong)).
+- 2027-01-02 · Also in `code_sign_in.blood`: **signing in to Meta**, from pi's `ai/src/auth/oauth/meta.ts` at `65caf26a5a`. In 48
+  sign-ins and 5 renewals against a pretend Meta, Serum asks for the same at the same moment as pi 1.12.0, shows the same page and
+  ends with the same login or with none (`parity/record_meta_login.mjs`, `meta_cases_tests.blood`).
+  - The app ID is pi's until Serum has its own. It is the one of Meta's Muse Code.
+  - Different: the key only goes to `https://api.meta.ai`, and the sign-in itself only to where Meta gives out keys.
+  - Different: what Meta answers is never printed whole. pi shows the body when it makes no sense.
 - 2027-01-02 · `packages/mcp/codex_sign_in.blood`: **signing in to OpenAI Codex**, from pi's `ai/src/auth/oauth/openai-codex.ts` at
   `65caf26a5a`, in the browser or with a code, and the provider `openai-codex` with its 11 models from
   `ai/catalog/providers/openai-codex.ts` (`codex_models` in `packages/ai/gpt.blood`). `parity/record_codex_login.py` writes down what

@@ -1450,6 +1450,13 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 
 to stop a run, press Ctrl-C. the command it was running stops too.
 
+does the chat draw something wrong? record all it writes, and add the file to your issue if nothing in it is private:
+
+```sh
+script -q screen.log serum       # macOS
+script -q -c serum screen.log    # Linux
+```
+
 still stuck? [SUPPORT.md](../SUPPORT.md) says what to put in an issue. leave your keys out of it.
 
 ## what it can't do yet
