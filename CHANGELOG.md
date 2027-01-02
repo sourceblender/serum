@@ -18,6 +18,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
+  and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
 - The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
   The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.

@@ -182,6 +182,15 @@ session file is off limits.
 
 `serum --export talk.jsonl` does the same for a saved session without opening it. put a path after it to say where.
 
+`/share` puts that page where others can see it, and gives you the link. logged in to [Radius](PROVIDERS.md), it uploads the
+branch you're on, along with the system prompt and the list of tools, and your organization there can read it. otherwise the
+[GitHub CLI](https://cli.github.com/) makes a secret gist under your account. secret means nobody finds it by looking: whoever has
+the link can read it. `gh gist delete` takes it back. escape stops an upload, though what already arrived stays there.
+
+"Session share destination" in `/settings` picks one for good (`sessionShareDestination`: `auto`, `gist` or `radius`). with `radius`
+it never falls back to a gist. the link to a gist opens in Pi's viewer, which reads the gist in your browser.
+`SERUM_SHARE_VIEWER_URL` names another viewer.
+
 read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
 a message links to on the web load when somebody opens it.
 

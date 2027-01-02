@@ -93,7 +93,6 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 - **signing in to everything.** OpenRouter and ChatGPT accounts work. Copilot, Kimi, Meta and SuperGrok ones don't.
 - **sharing the screen.** the chat takes the whole terminal while it's open. Pi can also run in the terminal's own scrollback.
-- **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.
 
 ## try it
 
