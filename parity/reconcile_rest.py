@@ -1933,6 +1933,67 @@ def c123_stdout(k):
 
 
 @sc
+def c123_stalled_terminal(k):
+    """A program is to end while its terminal takes nothing more, takes it late, or reads on. How long does that take?
+
+    One that is still there after 12 s isn't killed: its terminal is read again, to see that it was waiting for that."""
+    import fcntl, pty, select, struct, termios
+
+    r = []
+    ways = {"Ctrl+D": ((), b"\x04"), "SIGTERM": ((), None), "picker, Esc": (("-r",), b"\x1b")}
+    for way, (args, key) in ways.items():
+        for name in ("reads on", "reads late", "stopped reading"):
+            L = Lab(k, lambda b, i: text("word " * 400), settings={"quietStartup": True})
+            for i in range(3 if args else 0):
+                L.run("-p", f"saved {i}")
+            pid, here = pty.fork()
+            if pid == 0:
+                os.chdir(L.cwd)
+                os.execve(L.bin, [L.bin, *(("--model", "fx/m") if not args else args)], L.env)
+            size = lambda rows, cols: fcntl.ioctl(here, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            size(50, 160)
+
+            def read(seconds):
+                said, t = b"", time.time()
+                while time.time() - t < seconds:
+                    if select.select([here], [], [], 0.05)[0]:
+                        try:
+                            said += os.read(here, 65536)
+                        except OSError:
+                            break
+                return said
+
+            read(5)
+            if not args:
+                os.write(here, b"go\r")
+                read(3)
+            # Each size is a new picture, until no more of them fit into the terminal.
+            for at in range(60 if name != "reads on" else 0):
+                size(50 + at % 2, 160 - at % 7)
+                time.sleep(0.05)
+            t, ended, tail, again = time.time(), None, b"", False
+            os.write(here, key) if key else os.kill(pid, signal.SIGTERM)
+            while time.time() - t < 24:
+                past = time.time() - t
+                again = again or (name == "stopped reading" and past > 12)
+                if name == "reads on" or (name == "reads late" and past > 0.5) or again:
+                    tail += read(0.1)
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    ended = (round(time.time() - t, 1), os.waitstatus_to_exitcode(status))
+                    break
+                time.sleep(0.02)
+            if ended is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            tail += read(0.5)
+            r.append((way, name, "ended after", ended, "only when read again", again, "showed the cursor", b"\x1b[?25h" in tail))
+            os.close(here)
+            L.close()
+    return r
+
+
+@sc
 def c140_unsaved_output(k):
     L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "seq 1 30000"})))
     L.run("-p", "hi", env={"TMPDIR": str(L.agent / "models.json")})
