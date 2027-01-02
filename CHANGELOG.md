@@ -49,7 +49,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `/mcp reconnect` do that without the menu.
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
-- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- `/mcp` and `/mcp login`, `/mcp logout` and `/mcp reconnect` work over RPC too, where the client gets the address to sign in
+  at. `serum -p /mcp` prints how your servers are doing, and logs out and reconnects.
 - Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - `/reload` reads settings, keys, extensions, skills, prompts, themes and context files again without leaving the
   conversation. Extensions have it as `ctx.reload()`.
