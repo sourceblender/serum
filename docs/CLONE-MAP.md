@@ -1773,6 +1773,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
   - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
     diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
+- 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
+  `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
+  - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
+    as single Hangul vowels and the newest emoji. Markdown and extensions measure as pi does. Of 15,000 random mixes of 14
+    scripts, 3 still differ, all with a mark that has no letter before it.
+  - Different: a frame is one screen at most, so it's sent in one piece. Pi splits large ones.
+  - Different: another height draws everything again in Termux, too. Pi leaves that out on its main screen, which Serum lacks.
+  - A frame's cost is the time it takes to build it. Blood lays it out and sends it, which isn't counted.
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
