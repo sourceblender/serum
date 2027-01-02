@@ -1533,6 +1533,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the token of GitHub Copilot goes out as `x-api-key` to its `anthropic-messages`. pi sends a bearer token. Copilot isn't
     a provider in Serum yet.
   - Not there yet: signing in with an account from one of them, and `googleInteractionsApi()` for Google AI Ultra.
+  - Not there yet: `headers` and `env` for a picture or a decision without an `apiKey`. That is an error that says so, and nothing is
+    sent. With an `apiKey` the headers go along, and `env` only counts for the address.
 - 2027-01-01 · `stream()`, `complete()` and the list of who speaks each API in `packages/extensions/runtime.blood`, and the keys from
   the environment in `packages/extensions/pi_ai.blood`: **requests that an extension makes by itself**, from pi's `compat.ts`,
   `env-api-keys.ts` and `api/lazy.ts` in `packages/ai`. `direct_calls.ts` ran in real pi 1.12.0 and here, with the same 172 answers
