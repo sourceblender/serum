@@ -2108,6 +2108,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
   [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
   `parity/reconcile_step_out.py` does the same in both.
+- 2027-01-01 · `packages/serum/hotkeys.blood` and `prompt_completion.blood`: **`/hotkeys`, and what the menu after `/` says**, from
+  `handleHotkeysCommand` and `createBaseAutocompleteProvider` in pi's `interactive-mode.ts`. `/hotkeys` leaves out the key that hides
+  thinking, which Serum doesn't have yet. An extension suggests arguments for its commands with `getArgumentCompletions`, in its own VM,
+  and only those commands are asked. Only what an extension completes waits 20 ms while the user types on: Serum's own search is over
+  before the next key. `/bug` says that it makes a report, not that it sends one.
   - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
     twice still do.
   - The temporary folder is called `serum-editor-…`.

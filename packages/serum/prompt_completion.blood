@@ -26,32 +26,69 @@ hotkeys=Show all keyboard shortcuts
 bug=<description> — Make a report of a bug in Serum
 quit=Quit Serum"
 
+fn own_command_names() -> Vec<str> { OWN_COMMANDS.lines().map { line => line.split("=")[0].clone() } }
+
 /// What the chat does itself, and what extensions do. Prompt templates and skills are for the model.
 fn chat_commands(talk: Talk) -> Vec<str> {
-    let names = OWN_COMMANDS.lines().map { line => line.split("=")[0].clone() }
-    for name in talk.extensions.command_names { if !names.contains(name) { names.push(name.clone()) } }
+    let names = own_command_names()
+    for name in talk.extensions.command_names() { if !names.contains(name) { names.push(name.clone()) } }
     names
 }
 
-fn chat_completions(talk: Talk) -> serum.completion.Provider {
-    let names = chat_commands(talk)
-    let about: Map<str, str> = Map.new()
+/// All that `talk` has after a `/`. `found` tells who brought what.
+fn chat_completions(talk: Talk, found: Vec<serum.resources.Found>) -> serum.completion.Provider {
+    let all = serum.completion.Provider { base: talk.place.cwd.clone(), home: talk.place.home.clone() }
     for line in OWN_COMMANDS.lines() {
         let at = line.find("=") ?? continue
-        about.insert(line[..at].clone(), line[at + 1..].clone())
+        let (name, about) = (line[..at].clone(), line[at + 1..].clone())
+        all.offer(name, about)
     }
-    for prompt in talk.resources.prompts.prompts {
-        if names.contains(prompt.name) { continue }
-        names.push(prompt.name.clone())
-        about.insert(prompt.name.clone(), with_hint(prompt.hint ?? "", prompt.description))
+    all.offer_theirs(talk.extensions.commands, found)
+    for one in talk.resources.prompts.prompts {
+        all.offer(one.name, with_hint(one.hint ?? "", with_source(source_among(one.path, found, one.source), one.description)))
     }
     if talk.shortening.settings.offer_skills {
-        for skill in talk.resources.skills.skills {
-            names.push("skill:${skill.name}")
-            about.insert("skill:${skill.name}", skill.description.clone())
+        for one in talk.resources.skills.skills {
+            all.offer("skill:${one.name}", with_source(source_among(one.path, found, one.source), one.description))
         }
     }
-    serum.completion.Provider { base: talk.place.cwd.clone(), home: talk.place.home.clone(), commands: names, about }
+    all
+}
+
+/// The first of a name counts.
+fn serum.completion.Provider.offer(mut p: serum.completion.Provider, name: str, about: str) {
+    if p.commands.contains(name) { return }
+    p.commands.push(name.clone())
+    p.about.insert(name.clone(), about.clone())
+}
+
+fn serum.completion.Provider.offer_theirs(mut p: serum.completion.Provider, commands: Vec<serum.extensions.Command>, found: Vec<serum.resources.Found>) {
+    for one in commands {
+        if p.commands.contains(one.name) { continue }
+        p.offer(one.name, with_source(source_among(one.path, found, "local"), one.about))
+        if one.completes { p.completes.push(one.name.clone()) }
+    }
+}
+
+/// An extension registered a command after the start.
+fn ChatScreen.offer_commands(mut s: ChatScreen, commands: Vec<serum.extensions.Command>) {
+    s.provider.offer_theirs(commands, s.found)
+    for one in commands { if !s.own_commands.contains(one.name) { s.own_commands.push(one.name.clone()) } }
+}
+
+/// What the menu says with who brought it in front (pi `prefixAutocompleteDescription`).
+fn with_source(from: StartSource, about: str) -> str {
+    let who = match from.group {
+        "user" => "u",
+        "project" => "p",
+        _ => "t",
+    }
+    let source = match serum.packages.read_source(from.source) {
+        .Npm(_) => ":${from.source}",
+        .Git(git) => ":git:${git.host}/${git.path}${if git.ref is .Some(ref) { "@$ref" } else { "" }}",
+        .Local(_) => "",
+    }
+    if about.is_empty() { "[$who$source]" } else { "[$who$source] $about" }
 }
 
 /// What a menu says about a command that takes something after its name.
@@ -63,7 +100,9 @@ fn ChatScreen.suggest(mut s: ChatScreen, force: bool) needs { std.sys.Fs } {
     let text = s.prompt.text()
     let before = text[0..s.prompt.caret()]
     let filtering = s.menu.paths && !s.menu.items.is_empty()
-    if s.extras.stage.scene.suggests { s.ask_extensions(force || filtering); return }
+    if s.extras.stage.scene.suggests || !force && !filtering && s.provider.asks_for(before) { s.ask_extensions(force || filtering); return }
+    // An answer that is still to come is for what was there before.
+    s.extras.stage.asked += 1
     s.menu = s.own_menu(before, force || filtering)
 }
 
@@ -76,6 +115,13 @@ fn ChatScreen.own_menu(s: ChatScreen, before: str, force: bool) -> serum.complet
         if command.starts_with("/login ") { return s.arguments.login_menu(command[7..].clone()) }
     }
     s.provider.suggest(before, force)
+}
+
+/// Whether `before` goes on after a command whose extension suggests what may follow.
+fn serum.completion.Provider.asks_for(p: serum.completion.Provider, before: str) -> bool {
+    let command = before.trim_start()
+    let end = command.find(" ") ?? return false
+    command.starts_with("/") && !before.contains("\n") && p.completes.contains(command[1..end])
 }
 
 fn ChatScreen.accept_completion(mut s: ChatScreen) needs { std.sys.Fs } {
