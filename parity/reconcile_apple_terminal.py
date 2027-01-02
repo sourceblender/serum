@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Enter with and without Shift in Apple's Terminal, in Pi and Serum. Only on a Mac with clang.
 
-Nobody has to hold Shift: a small library answers in the system's place, for the two programs alone.
+Nobody has to hold Shift: a small library answers in the system's place, for the two programs alone. Each case types "one", the key
+and "two", lets go of Shift and presses Enter. So every program has to send something, and what it sends has the new line or hasn't.
 
     python3 parity/reconcile_apple_terminal.py SERUM [PI]
 """
@@ -10,10 +11,12 @@ from pathlib import Path
 
 ANSWERS = """#include <CoreGraphics/CoreGraphics.h>
 #include <stdlib.h>
-static CGEventFlags answer(CGEventSourceStateID state) { (void)state; return getenv("SHIFT_HELD") ? kCGEventFlagMaskShift : 0; }
+#include <unistd.h>
+static CGEventFlags answer(CGEventSourceStateID state) { (void)state; const char *held = getenv("SHIFT_HELD"); return held && access(held, F_OK) == 0 ? kCGEventFlagMaskShift : 0; }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *ours, *theirs; } pair = { answer, CGEventSourceFlagsState };
 """
 # The terminal, whether Shift is held, and what the terminal sends for the key.
+OUTCOMES = {("one", "two"): "sends", ("one\ntwo",): "a new line"}
 CASES = [(name, held, key) for name in ["Apple_Terminal", "other"] for held in [True, False] for key in [b"\r", b"\x1b\r"]]
 
 
@@ -49,8 +52,11 @@ def run(binary, library, name, held, key):
             "models": [{"id": "m", "contextWindow": 128000, "maxTokens": 8192}]}}}))
         env = {"PATH": os.environ["PATH"], "HOME": path, "TERM": "xterm-256color", "TERM_PROGRAM": name,
                "PI_CODING_AGENT_DIR": str(agent), "SERUM_CODING_AGENT_DIR": str(agent), "DYLD_INSERT_LIBRARIES": library}
+        # Shift is held while this file is there.
+        shift = Path(path) / "shift"
+        env["SHIFT_HELD"] = str(shift)
         if held:
-            env["SHIFT_HELD"] = "1"
+            shift.touch()
         command = [binary, "--model", "fixture/m"]
         # The system's own `env` would drop the library on the way to a script's program.
         if Path(binary).read_bytes()[:2] == b"#!":
@@ -74,13 +80,14 @@ def run(binary, library, name, held, key):
         for typed in [b"one", key, b"two"]:
             os.write(fd, typed)
             read(0.5)
-        read(1)
-        sent_first = list(asked)
+        shift.unlink(missing_ok=True)
+        os.write(fd, b"\r")
+        read(1.5)
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         os.close(fd)
         server.shutdown()
-    return "sends" if sent_first else "a new line"
+    return OUTCOMES.get(tuple(asked), f"neither: {asked}")
 
 
 def main():
@@ -93,9 +100,9 @@ def main():
         subprocess.run(["clang", "-dynamiclib", "-o", library, str(source), "-framework", "CoreGraphics"], check=True)
         for case in CASES:
             results = [run(os.path.abspath(binary), library, *case) for binary in binaries]
-            same = all(one == results[0] for one in results)
+            same = results[0] in OUTCOMES.values() and all(one == results[0] for one in results)
             failed |= not same
-            print(f"{'same' if same else 'DIFFERENT'}: {case[0]}, Shift {'held' if case[1] else 'not held'}, {case[2]!r}: {' | '.join(results)}")
+            print(f"{'same' if same else 'WRONG'}: {case[0]}, Shift {'held' if case[1] else 'not held'}, {case[2]!r}: {' | '.join(results)}")
     return failed
 
 
