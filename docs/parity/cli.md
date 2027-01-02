@@ -162,7 +162,7 @@ See [README.md](README.md) for how to read and update a row.
 | C127 | different | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform. `update_tests`. Asks GitHub's releases page, and only when the installer put serum there |
 | C128 | todo | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | - |
 | C129 | todo | Downloads missing managed helper tools at startup, showing status, and reports the cause when a download fails. | - | ca/tools-manager | Refuses x86-64 binaries on other architectures |
-| C130 | todo | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | - |
+| C130 | different | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | No warning. pi's is for code that it loads on demand, and its own single-file version has none either (`detectInstallChange`). Serum is one file and goes on working without it: seen with the program deleted under an open chat |
 | C131 | todo | With PI_EXPERIMENTAL=1, the default agent directory and no settings.json, shows a first-time setup asking for analytics opt-in. | settings.md:170 | ca/first-time-setup, ca/first-time-setup-fork, ca/experimental | Skipped in forks; the settings doc only mentions it in passing |
 | C132 | todo | A question asked outside the TUI cleans up the terminal after an answer, end of input, Ctrl+C or cancellation. | - | ca/terminal-question | - |
 
