@@ -551,19 +551,19 @@ See [README.md](README.md) for how to read and update a row.
 | W401 | matched | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | Serum: `status: extensions keep texts at the bottom, by key, until they take them away` |
 | W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W403 | matched | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | Serum: `widgets: the words of an extension while it works` |
-| W404 | todo | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | - |
+| W404 | different | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | `extras: what moves while it works`. Nothing moves until an extension asks for it |
 | W405 | todo | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | - |
-| W406 | todo | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | Serum: lines work, `widgets: lines stay above and below the prompt, ten of each at most`. Components are missing |
-| W407 | todo | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | - |
-| W408 | todo | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | - |
+| W406 | matched | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | `widgets: lines stay above and below the prompt, ten of each at most` for lines, `stage: a header, a footer and widgets are drawn again when something changes` for components |
+| W407 | matched | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`, with the branch, statuses and number of providers from Serum |
+| W408 | matched | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`. It scrolls with the conversation, as in pi |
 | W409 | matched | `ctx.ui.setTitle()` sets the terminal title | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
-| W410 | todo | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | Serum: writing works, `extras: the title, the prompt and the words while it works`. Reading is missing |
+| W410 | matched | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | `extras: the title, the prompt and the words while it works` and `stage: what is in the prompt and whether tools are shown in full` |
 | W411 | matched | `ctx.ui.pasteToEditor()` inserts text as a paste | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W412 | todo | `ctx.ui.onTerminalInput()` sees raw key input and can consume or change it | extensions.md:2932 | - | interactive mode only |
-| W413 | todo | `ctx.ui.getToolsExpanded()` and `setToolsExpanded()` read and set whether tool output is expanded | extensions.md:2932 | ca/interactive-mode-status | - |
+| W413 | matched | `ctx.ui.getToolsExpanded()` and `setToolsExpanded()` read and set whether tool output is expanded | extensions.md:2932 | ca/interactive-mode-status | `stage: what is in the prompt and whether tools are shown in full`, and back in `stage: extensions hear what changed on the screen, once` |
 | W414 | todo | `ctx.ui.addAutocompleteProvider()` wraps editor suggestions and can add trigger characters | extensions.md:3044 | ca/interactive-mode-status | - |
-| W415 | todo | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | returns undefined in RPC mode |
-| W416 | todo | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | - |
+| W415 | different | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | As T211. Without a screen it returns undefined at once |
+| W416 | matched | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | `stage: overlays say where they are, and the one on top has the keys` and `stage: an overlay hides only what is below it` |
 | W417 | todo | `ctx.ui.setEditorComponent()` replaces the prompt editor and `getEditorComponent()` returns the current one | extensions.md:3157 | ca/interactive-mode-extension-dialogs, ca/custom-editor-keybindings | - |
 | W418 | matched | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | `serum/extension_themes_tests "an extension gets the colors that pi gives it"` |
 | W419 | matched | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | `serum/extension_themes_tests "an extension lists the themes, and chooses one"` |
