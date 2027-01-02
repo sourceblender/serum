@@ -485,7 +485,7 @@ test "commands: the last of one extension counts, and those of two are numbered"
                     pi.registerCommand("same:2", { handler: () => pi.sendUserMessage([{ type: "text", text: "x" }, { type: "text", text: "y" }], { expandPromptTemplates: true }) });
                     pi.registerCommand("bad", { handler: () => { pi.sendUserMessage("still"); throw new Error("oops"); } });
                     pi.registerCommand("names", { handler: () => pi.sendUserMessage(pi.getCommands().map((c: any) => c.name + "/" + c.source).join(" ")) });
-                    pi.registerCommand("late", { handler: async (_a: any, ctx: any) => { await ctx.waitForIdle(); ctx.newSession(); } });
+                    pi.registerCommand("late", { handler: async (_a: any, ctx: any) => { await ctx.waitForIdle(); ctx.reload(); } });
                     pi.on("agent_start", () => pi.sendUserMessage("no"));
                 };
                 """),
@@ -502,7 +502,7 @@ test "commands: the last of one extension counts, and those of two are numbered"
             ("/same:2", "x\ny (more)"),
             ("/bad", "Extension error (command:bad): oops|still"),
             ("/names", "same:1/extension same:2/extension bad/extension names/extension late/extension same:3/extension skill:s/skill"),
-            ("/late", "Extension error (command:late): Serum doesn't have `newSession` from \"ctx\" yet"),
+            ("/late", "Extension error (command:late): Serum doesn't have `reload` from \"ctx\" yet"),
         ] {
             let said: Vec<str> = []
             if all.extensions.command(typed, .None) is .Some(ran) {
@@ -791,5 +791,47 @@ requires {"type":"json_schema","strict":"require"}
 grammar {"type":"grammar","variants":{"openai_lark":"start: /a/"}}
 no -
 unsaid -"#)
+    }
+}
+
+test "extensions: a reply on its way comes in order, whoever looks after the VM" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.with_temp_dir("serum-order", { folder =>
+            let code = r#"export default (pi: any) => {
+                pi.registerCommand("ask", { async handler(_args: string, ctx: any) {
+                    const { content, errorMessage } = await ctx.modelRegistry.complete({ provider: "p", id: "m" }, { messages: [] });
+                    console.error(errorMessage ?? content[0].text);
+                } });
+            };"#
+            std.sys.write_text("$folder/asks.ts", code)?
+            let all = load_extensions(["$folder/asks.ts"]).extensions
+            // More than one command waits, so more than one task hands the VM what came.
+            for _ in 0..40u64 {
+                provide { std.sys.Stdio.Capture } {
+                    scope {
+                        let asking: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                        for _ in 0..8u64 { asking.push_linear(fork { let _ = all.command("/ask", .None) }) }
+                        let left: u64 = 8
+                        while left > 0 {
+                            for question in all.model_questions().0 {
+                                left -= 1
+                                let message = "{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"stop\"}"
+                                all.answer_tool(question.id, "{\"partial\":{\"type\":\"start\",\"partial\":$message}}")
+                                all.answer_tool(question.id, "{\"partial\":{\"type\":\"text_start\",\"contentIndex\":0}}")
+                                for _ in 0..30u64 {
+                                    all.answer_tool(question.id, "{\"partial\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"a\"}}")
+                                    // Takes its turn in the VM, so that the others get at what is there so far.
+                                    assert all.knows_command("/ask")
+                                }
+                                all.answer_tool(question.id, "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"whole\"}],\"stopReason\":\"stop\"}")
+                            }
+                            assert all.knows_command("/ask")
+                        }
+                        Vec.drain_with(move asking) { move one => one.join_ok() }
+                    }
+                    std.test.assert_eq_str("told", std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), "whole\nwhole\nwhole\nwhole\nwhole\nwhole\nwhole\nwhole\n")
+                }
+            }
+        })?
     }
 }

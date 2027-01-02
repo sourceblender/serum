@@ -18,6 +18,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
+  Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -26,10 +28,14 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- Bind `app.session.tree` and `app.session.resume` to open either picker without losing a draft. Paste takes priority
+  when it shares a shortcut with a picker. You can also
+  rebind model and thinking cycles. The previous model shortcut defaults to Alt+P on Windows and WSL.
 - Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
 - Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
 - In `/settings`, search for a model to set or clear its thinking level. The check mark stays on the saved level
@@ -44,6 +50,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
 - A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
+- A command of an extension can begin a new session, fork this one or open another, and go on there.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -67,7 +74,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
-  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+  extensions, skills, prompt files and themes, and install what's missing.
+- Themes also come from `themes` in settings, from extensions (`themePaths`) and from `--theme`. `--no-themes` leaves the others out.
 - Extensions can add options to the command line with `pi.registerFlag` and read them with `pi.getFlag`. `serum --help` lists them.
 - `serum config` turns extensions, skills, prompts and themes on and off, for you or with `-l` for one project.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
@@ -102,9 +110,21 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
   choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
   another session. It opens without a model too.
+- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
+  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
+  Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
+- When the chat crashed, was killed or lost its terminal, the next start says so.
+- `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
+  `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
+- `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
+  shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 
 ### Fixed
 
+- A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
+  extension asks a model.
+- When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
+  Such a reply could end as "Its result doesn't fit".
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
