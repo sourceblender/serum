@@ -2211,3 +2211,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
   - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
     Serum doesn't pass for pi. models.dev and the providers say the same things first hand.
+- 2027-01-02 · Shifted symbols without a Kitty alternate key (T38).
+  - Different: Blood decodes Kitty `CSI 43;6u` and xterm `CSI 27;6;43~` to identical key events. The chat receives
+    the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
+    xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
+    `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
