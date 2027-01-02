@@ -55,6 +55,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
+- After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02
 
