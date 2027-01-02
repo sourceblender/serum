@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 export default async function () {
 	const say = (name: string, ...all: unknown[]) => console.error("@", name, ...all.map((one) => typeof one === "string" ? one : JSON.stringify(one)));
 	const fails = (run: () => unknown) => { try { const got: any = run(); return `no ${got?.length}`; } catch (error: any) { return `${error.name} ${error.code} ${error.errno} ${error.message}`; } };
-	const sum = (data: any) => `${data.length} ${createHash("sha1").update(data).digest("hex").slice(0, 10)}`;
+	// The tenth byte of gzip names the system it was written on.
+	const anywhere = (data: any) => { const copy = Buffer.from(data); if (copy[0] === 0x1f && copy[1] === 0x8b) copy[9] = 0; return copy; };
+	const sum = (data: any) => `${data.length} ${createHash("sha1").update(anywhere(data)).digest("hex").slice(0, 10)}`;
 	const ask = (name: string, ...args: any[]) => new Promise<string>((done) => (zlib as any)[name](...args, (error: any, data: any) => done(error ? `${error.name} ${error.code} ${error.errno} ${error.message}` : sum(data))));
 	const short = Buffer.from("the quick brown fox, the quick brown dog, the lazy fox"), none = Buffer.alloc(0);
 	// The same on every run, and neither all alike nor all different.
@@ -17,12 +19,12 @@ export default async function () {
 
 	for (const [to, from] of Object.entries(ways)) {
 		const small = z[`${low(to)}Sync`](short);
-		say(to, small.toString("hex"), z[`${low(from)}Sync`](small).equals(short));
+		say(to, anywhere(small).toString("hex"), z[`${low(from)}Sync`](small).equals(short));
 		for (const data of [none, long]) { const packed = z[`${low(to)}Sync`](data); say(`${to} ${data.length}`, z[`${low(from)}Sync`](packed).equals(data), await ask(low(from), packed), from === "InflateRaw" ? "" : sum(zlib.unzipSync(packed)), packed.length < data.length + 30); }
 		for (const options of [{ level: 0 }, { level: 1 }, { level: 9 }, { windowBits: 9 }, { memLevel: 1 }, { strategy: 2 }, { strategy: 3 }, { strategy: 4 }, { chunkSize: 64 }, { dictionary: Buffer.from("the quick brown fox") }]) {
 			if (to === "Gzip" && "dictionary" in options) continue;
 			const packed = z[`${low(to)}Sync`](long, options), read = "dictionary" in options ? { dictionary: options.dictionary } : undefined;
-			say(`${to} ${JSON.stringify(options).slice(0, 20)}`, z[`${low(from)}Sync`](packed, read).equals(long), z[`${low(to)}Sync`](short, options).toString("hex"));
+			say(`${to} ${JSON.stringify(options).slice(0, 20)}`, z[`${low(from)}Sync`](packed, read).equals(long), anywhere(z[`${low(to)}Sync`](short, options)).toString("hex"));
 		}
 		for (const wrong of [small.subarray(0, 12), small.subarray(0, small.length - 3), Buffer.concat([small, Buffer.from("more")]), Buffer.from("not at all packed"), none]) say(`${from} wrong`, fails(() => z[`${low(from)}Sync`](wrong)), await ask(low(from), wrong), fails(() => z[`${low(from)}Sync`](wrong, { finishFlush: zlib.constants.Z_SYNC_FLUSH })), fails(() => z[`${low(from)}Sync`](wrong, { rejectGarbageAfterEnd: true })));
 	}
@@ -93,4 +95,13 @@ export default async function () {
 	}
 	say("web, more behind", await new Response(new Response(Buffer.concat([zlib.gzipSync("a"), Buffer.from("more")])).body!.pipeThrough(new DecompressionStream("gzip"))).text().catch((error) => `${error.name} ${error.code}`));
 	say("web wrong", fails(() => new CompressionStream("zip" as any)), await new Response(new Response("nonsense").body!.pipeThrough(new DecompressionStream("gzip"))).text().catch((error) => `${error.name} ${error.code}`), String(new CompressionStream("gzip")));
+	// A reset keeps what was asked for, and the dictionary.
+	const words = Buffer.from("hello world, hello there, and everyone else who says hello".repeat(3));
+	const reset = async (stream: any, packed: string) => {
+		const out: string[] = [], put = () => new Promise<void>((done) => stream.write(Buffer.from(packed, "hex"), () => done()));
+		stream.on("data", (data: any) => out.push(String(data))); stream.on("error", (error: any) => out.push(error.message));
+		await put(); stream.reset(); await put();
+		return out;
+	};
+	say("after a reset", await reset(zlib.createBrotliDecompress({ params: { [zlib.constants.BROTLI_DECODER_PARAM_LARGE_WINDOW]: 1 } }), "111608000268656c6c6f03"), await reset(zlib.createBrotliDecompress({ dictionary: words } as any), "1b2500f02500c2984802"), await reset(zlib.createZstdDecompress({ dictionary: words }), "28b52ffd2026350000000100fba380"), await reset(zlib.createInflateRaw({ dictionary: Buffer.from("the quick brown fox") }), zlib.deflateRawSync(short, { dictionary: Buffer.from("the quick brown fox") }).toString("hex")));
 }
