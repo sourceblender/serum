@@ -100,6 +100,8 @@ With no answer running, Ctrl+C clears the draft. Press it twice within half a se
 editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
 makes that `"fork"` or `"none"`.
 
+`/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
+
 Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
 `$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
 shell's `fg` brings it back. Native Windows can't do that.
