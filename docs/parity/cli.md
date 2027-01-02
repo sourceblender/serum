@@ -216,7 +216,7 @@ See [README.md](README.md) for how to read and update a row.
 | C161 | matched | `pi auth login <provider>` signs in through the browser, or asks for an API key when the provider has no account sign-in, and requires an interactive terminal. | cli.md:307 | ca/auth-login, ca/auth-terminal | `auth_login_tests` |
 | C162 | matched | `pi auth login --api-key` saves an API key read without echo. | cli.md:307 | ca/auth-login | `auth_login_tests` |
 | C163 | todo | `pi auth login --no-browser` uses another sign-in method such as a device code, asks when there are several, and cannot combine with --api-key. | cli.md:307 | ca/auth-login | - |
-| C164 | todo | Logging in to Radius adds its MCP server to the global mcp.json once, without touching an occupied name. | cli.md:307 | ca/auth-login | Needs a Radius account |
+| C164 | matched | Logging in to Radius adds its MCP server to the global mcp.json once, without touching an occupied name. | cli.md:307 | ca/auth-login | serum/radius_mcp_tests |
 | C165 | matched | `pi auth logout <provider>` removes stored credentials, leaves environment and models.json untouched, and exits 0 when nothing is stored. | cli.md:307 | ca/auth-logout | `auth_login_tests` |
 | C166 | matched | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | `auth_check_tests`; Does not create an auth file |
 | C167 | matched | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | `auth_check_tests`; Prints a secret |

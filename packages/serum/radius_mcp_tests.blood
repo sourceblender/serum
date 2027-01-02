@@ -1,0 +1,68 @@
+/// The MCP server that comes with a login to Radius. The first two cases are pi's own, from `test/auth-login.test.ts`.
+namespace serum
+
+const WITH_RADIUS: str = r#"{"url":"https://radius.pi.dev/mcp","auth":{"provider":"radius"}}"#
+
+/// What logging in with a key says after the key is saved, and the servers in the file after it. `before` is the file, or
+/// empty for none.
+fn radius_says(before: str, models: str) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-radius")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    let path = std.path.join(folder, "mcp.json")
+    if !before.is_empty() { std.sys.write_text(path, before)? }
+    if !models.is_empty() { std.sys.write_text(std.path.join(folder, "models.json"), models)? }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+        let said = auth_says(log_in("radius"), ["sk-radius\r"])?
+        assert read_stored_keys().of("radius").key == "sk-radius"
+        let after = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+        assert said.starts_with("0 ")
+        let rest = said.replace("|", "\n").split("\n").filter { line => !line.is_empty() && !line.contains("Enter Radius API key") && !line.contains("Saved API key for Radius") }
+        (std.text.join(rest, "|").replace(path, "FILE"), if after == before { "same" } else { (std.json.Value.parse(after) ?? std.json.Value.Null).encode() })
+    }
+}
+
+test "radius: a login sets up its MCP server once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, file) = radius_says("", "")?
+        std.test.assert_eq_str("said", said, "Added MCP server \"radius\" in FILE using the Radius login.")
+        std.test.assert_eq_str("file", file, "{\"mcpServers\":{\"radius\":$WITH_RADIUS}}")
+        let (again, same) = radius_says(file, "")?
+        std.test.assert_eq_str("again", "$again|$same", "|same")
+        // By any name, and with a slash at the end.
+        let (named, kept) = radius_says(r#"{"mcpServers":{"mine":{"url":"https://radius.pi.dev/mcp/","auth":{"provider":"radius"}}}}"#, "")?
+        std.test.assert_eq_str("named", "$named|$kept", "|same")
+    }
+}
+
+test "radius: servers that have the name keep it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for other in ["radius-mcp", "radius_mcp"] {
+            let servers = "\"radius\":{\"command\":\"one\"},\"$other\":{\"command\":\"two\"},\"radius-mcp-2\":{\"command\":\"three\"}"
+            let (said, file) = radius_says("{\"mcpServers\":{$servers}}", "")?
+            std.test.assert_eq_str(other, said, "Added MCP server \"radius-mcp-3\" in FILE using the Radius login.")
+            std.test.assert_eq_str(other, file, "{\"mcpServers\":{$servers,\"radius-mcp-3\":$WITH_RADIUS}}")
+        }
+        // An entry that Serum can't use is still somebody's.
+        let (_, file) = radius_says(r#"{"mcpServers":{"radius":{"url":7}},"autoEnableCodemode":true}"#, "")?
+        std.test.assert_eq_str("odd", file, "{\"mcpServers\":{\"radius\":{\"url\":7},\"radius-mcp\":$WITH_RADIUS},\"autoEnableCodemode\":true}")
+    }
+}
+
+test "radius: a server that signs in by itself uses the login from now on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, file) = radius_says(r#"{"mcpServers":{"web":{"url":"https://radius.pi.dev/mcp","oauth":{"clientId":"c"},"exposure":"direct"}}}"#, "")?
+        std.test.assert_eq_str("said", said, "Updated MCP server \"web\" in FILE using the Radius login.")
+        std.test.assert_eq_str("file", file, r#"{"mcpServers":{"web":{"url":"https://radius.pi.dev/mcp","exposure":"direct","auth":{"provider":"radius"}}}}"#)
+    }
+}
+
+test "radius: the login counts when the file can't be changed, and a login for another address changes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, file) = radius_says("{broken", "")?
+        std.test.assert_eq_str("broken", "$said|$file", "Could not update FILE: FILE isn't valid JSON|same")
+        let (elsewhere, none) = radius_says("", r#"{"providers":{"radius":{"baseUrl":"https://gate.example.com/v1"}}}"#)?
+        std.test.assert_eq_str("elsewhere", "$elsewhere|$none", "0 models.json sends this key to https://gate.example.com.|same")
+    }
+}

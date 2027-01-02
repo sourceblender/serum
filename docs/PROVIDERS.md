@@ -545,6 +545,8 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 - it has its own list and its own key. `RADIUS_API_KEY` is only for Radius and never goes there.
 - serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
 - signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
+- `serum auth login radius` also adds Radius's own MCP server to the `mcp.json` for all your projects, and that server then uses
+  the same login. if it's there already, it stays as it is. a server of yours that is called `radius` keeps its name.
 
 ## what it can't talk to yet
 
