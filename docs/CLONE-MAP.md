@@ -1587,11 +1587,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
   pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
   everything throws, in nine conversations: the same paths, events and words.
-  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
-    after the prompt's `started`, and a tool's `directCallError` after the events of its call.
+  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, and a tool's `directCallError` after
+    the events of its call.
   - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
   - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
   - Different: an error that a timer throws itself goes to stderr. It ends pi.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/rpc.blood`, **what extensions ask and show over RPC**
+  (`extension_ui_request` and `extension_ui_response`), and the events `ui_prompt_start` and `ui_prompt_end`, from pi's
+  `modes/rpc/rpc-mode.ts` and `withUIPrompt` in `core/extensions/runner.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 36 uses of
+  `ctx.ui`, 14 situations for the events, and 17 in which an extension asks while sessions change, during an answer and at the end.
+  As in pi, the reply to a prompt comes after `before_agent_start`.
+  - Different: when the client hangs up, what it was asked counts as not answered, and extensions go on from there. Pi ends at once.
+  - Different: an extension can ask while the first session starts. Pi doesn't read answers yet, and ends without a word.
+  - Different: `abort` also takes back what a tool is asking. In pi the tool goes on waiting, and `abort` with it, unless the
+    extension passes its `signal`.
+  - Different: commands that come in while a new session starts wait for it, where pi answers some of them with the old one.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,

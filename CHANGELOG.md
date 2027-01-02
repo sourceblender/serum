@@ -245,6 +245,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
 - `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
   does the page in RPC.
+- Over RPC, extensions can ask the client and show it things: `select`, `confirm`, `input`, `editor`, notices, statuses, widgets
+  and titles. They also hear when somebody is being waited for (`ui_prompt_start` and `ui_prompt_end`).
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
 - `install.sh` installs a released Serum without Blood, and `serum update` brings in the newest release. `serum chat` says when
   there is one; `SERUM_SKIP_VERSION_CHECK` or `SERUM_OFFLINE` keeps it from looking.
