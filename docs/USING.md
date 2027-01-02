@@ -680,7 +680,7 @@ export default function (pi) {
 
 a tool with the name of one of serum's takes its place. there's one for each: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`.
 pi's own [`ssh.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/ssh.ts) runs as it is:
-`serum -e ssh.ts --ssh you@server`. `spawn`, `exec` and `execFile` from `node:child_process` are there as well, if you'd rather do it all yourself.
+`serum -e ssh.ts --ssh you@server`. `node:child_process` is there as well, except `fork`, if you'd rather do it all yourself. an extension can also lend the whole terminal to another program: pi's example `interactive-shell.ts` opens `vim` when you type `!vim notes.txt`.
 
 you can also switch tools at any other time, even from inside a tool:
 
