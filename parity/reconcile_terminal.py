@@ -152,6 +152,11 @@ def exercise(kind, binary, output):
                 # redraws still emit a detectable marker when the scrollbar appears.
                 answer = "\n".join(chr(65 + i % 26) * 8 + f" wheel-row-{i:02}" for i in range(1, 46))
                 deltas = [({"content": answer}, None), ({}, "stop")]
+            if body["messages"][-1]["role"] == "user" and "ansi fixture" in str(body["messages"][-1]):
+                command = r"printf 'before\033[31mred\033[0mafter'"
+                call = {"index": 0, "id": "call_color", "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+                deltas = [({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls")]
             if not release.is_set():
                 if body["messages"][-1]["role"] == "user":
                     call = {"index": 0, "id": "call_123", "type": "function",
@@ -385,6 +390,13 @@ def exercise(kind, binary, output):
             recalled(fd, trace, b"ab\x1bOQ\x1bORx", "axb")
             finish(pid, fd)
             traces["legacy-bindings"] = trace
+
+            pid, fd, trace, alive = start()
+            send(fd, b"ansi fixture\r", trace, 2)
+            assert b"beforeredafter" in trace, (kind, "ANSI in bash output")
+            finish(pid, fd)
+            traces["ansi"] = trace
+            print(kind, "bash output without ANSI passes")
 
             # Hold the response after the tool call to test shortcuts while the prompt is locked.
             ext = agent / "expand-probe.ts"

@@ -1478,8 +1478,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/extensions/runner.ts` at `65caf26a5a`: `renderCall`, `renderResult`, `renderShell`, `pi.registerToolRenderer()`,
   `registerMessageRenderer()` and `registerEntryRenderer()`. The same extension gives the same rows in pi 1.12.0.
   - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
-  - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
-  - Not there yet: the chat doesn't ask for these rows, and `keyHint` names pi's keys.
+  - Different: for a built-in tool, `next()` in `registerToolRenderer` gives an empty renderer, because Serum draws that tool itself.
+    pi has its own renderers there. Either way, one that only fills in for tools without a renderer leaves it alone.
+  - In the chat (`chat_custom_tests.blood`) a tool has pi's box around what the extension draws, and a message or entry is drawn again
+    only when it looks different: folded, in other colors, or with another `outputPad`. Two extensions with 11 tools and 9 kinds of
+    messages and entries ran in the terminal of pi 1.12.0 and of Serum: live, unfolded and in a conversation that was opened again.
+    What the extensions drew was the same, and so were the tools in the exported page. Serum's own tools have words of their own.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -2012,6 +2016,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   behind and found in sixty setups, with a pretend npm and git.
   - Different: an address with a password or token in it is refused, as `serum install` does.
   - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
+- 2027-01-01 · `packages/serum/chat_queue.blood`: **typing while an answer is being given**, from `handleFollowUp`, `handleDequeue`,
+  `updatePendingMessagesDisplay` and `restoreQueuedMessagesToEditor` in pi's `modes/interactive/interactive-mode.ts` at
+  `65caf26a5a`. It uses the queue that `--mode rpc` has. `parity/reconcile_queue.py` types the same into both.
+  - Different: Ctrl+C with an empty prompt stops the answer, as it did before. In pi only Esc does.
+  - Different: no more than six lines of what waits are shown, and none in a low window, so that the conversation stays in sight.
+  - Not there yet: the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them beside
+    it. Here the command stays in the prompt, and the chat says that it has to wait.
 - 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
   (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
   `pi-codemode`. Eric chose to leave that out for now.
