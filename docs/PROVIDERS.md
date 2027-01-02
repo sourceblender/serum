@@ -118,7 +118,7 @@ serum auth print-bearer-token --provider openrouter   # the same for a sign-in w
 |---|---|---|
 | Amazon Bedrock | `amazon-bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or an AWS sign-in (below) |
 | Ant Ling | `ant-ling` | `ANT_LING_API_KEY` |
-| Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+| Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, or an identity (below) |
 | Azure | `azure` | `AZURE_OPENAI_API_KEY`, with `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME` |
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
@@ -190,6 +190,21 @@ run out are replaced in time and never written down. when Amazon refuses a sign-
 doesn't try the next one: that could be another account's bill.
 
 not yet: `aws login`, codes from an MFA device, and the keys of an EC2 machine.
+
+### Claude without a key
+
+a program on a server can show Anthropic who it is instead of holding a key. the platform (Kubernetes, for one)
+writes a token into a file, and a federation rule in the Claude Console says which of those tokens count:
+
+```sh
+export ANTHROPIC_FEDERATION_RULE_ID=fdrl_...
+export ANTHROPIC_ORGANIZATION_ID=...
+export ANTHROPIC_IDENTITY_TOKEN_FILE=/var/run/secrets/anthropic/token
+serum run --provider anthropic --model claude-opus-4-5 "hi"
+```
+
+`ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` go along when they're set. serum trades the file's token
+for a short one, gets another before that runs out, and never writes one down. any key wins over this.
 
 ### Google Vertex AI
 

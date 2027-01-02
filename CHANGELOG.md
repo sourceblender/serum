@@ -18,6 +18,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Added
 
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
+- Claude works without a key on a server that has an identity, by workload identity federation.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
