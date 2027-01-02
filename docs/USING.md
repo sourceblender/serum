@@ -773,6 +773,21 @@ pi.registerCommand("review", {
 `ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
 saves that, and `ctx.ui.getAllThemes()` lists them.
 
+what an extension adds to the conversation can look the way you like. a message or an entry has a renderer for its `customType`, and a
+tool has `renderCall` and `renderResult`. you get what there is to show, and give back a component of `@earendil-works/pi-tui`:
+
+```ts
+import { Text } from "@earendil-works/pi-tui";
+
+pi.registerEntryRenderer("build", (entry, { expanded }, theme) =>
+  new Text(theme.fg("success", `built in ${entry.data.seconds} s`) + (expanded ? `\n${entry.data.log}` : ""), 1, 0));
+pi.appendEntry("build", { seconds: 12, log: "no warnings" });
+```
+
+`expanded` is true while ctrl+o shows everything. without a renderer a message is shown in a box with its name, and an entry not at
+all. a tool can leave out either part, and serum draws that one. `pi.registerToolRenderer((name, next) => next() ?? mine)` is for tools
+of others that don't draw themselves. when a renderer fails, serum shows the message or the tool without it.
+
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
 `ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
