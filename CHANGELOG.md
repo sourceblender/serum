@@ -146,6 +146,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
 

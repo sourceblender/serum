@@ -101,7 +101,7 @@ See [README.md](README.md) for how to read and update a row.
 | M81 | matched | Provider xiaomi-token-plan-sgp: plan API key (XIAOMI_TOKEN_PLAN_SGP_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
 | M82 | matched | Provider zai (GLM Coding Plan, global): API key (ZAI_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/zai-coding-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
 | M83 | matched | Provider zai-coding-cn (GLM Coding Plan, China): API key (ZAI_CODING_CN_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/env-api-keys, ai/zai-coding-plan-models | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
-| M84 | todo | Provider faux: in-memory provider with scripted replies, paced streaming, simulated cache and usage; no auth | - | ai/faux-provider, ai/providers | test helper; packages/ai/README.md, Faux Provider for Tests |
+| M84 | different | Provider faux: in-memory provider with scripted replies, paced streaming, simulated cache and usage; no auth | - | ai/faux-provider, ai/providers | Serum is a program, not a TypeScript library. Serum's own tests use a pretend server |
 
 ## Provider specifics
 
@@ -136,10 +136,10 @@ See [README.md](README.md) for how to read and update a row.
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | matched | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | ai/bedrock_tests "a failure keeps Amazon's status, code and request ID"; 29 answers with pi and Amazon's library |
-| M114 | todo | Bedrock: a custom fetch is rejected | - | ai/fetch-option | - |
+| M114 | different | Bedrock: a custom fetch is rejected | - | ai/fetch-option | Serum is a program, not a TypeScript library. No HTTP client can be passed in |
 | M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
 | M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
-| M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
+| M117 | different | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Serum is a program, not a TypeScript library. It runs inside a Cloudflare Worker, and Serum doesn't |
 | M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
 | M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
 | M120 | matched | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | `packages/serum/chatgpt_login_tests.blood`; the link: `packages/ai/retry_tests.blood` |
@@ -480,7 +480,7 @@ See [README.md](README.md) for how to read and update a row.
 | M380 | matched | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | `built_ins_tests "a conversation has those that are on, and makes room for an extension's"` |
 | M381 | matched | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | `-builtin:mcp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"` |
 | M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |
-| M383 | todo | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | in-process TypeScript SDK |
+| M383 | different | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | Serum is a program, not a TypeScript library. The program always has MCP, unless it's switched off |
 
 ## Mcp protocol
 
@@ -497,8 +497,8 @@ See [README.md](README.md) for how to read and update a row.
 | M392 | matched | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface. Serum: `mcp/web_tests.blood` |
 | M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |
 | M394 | matched | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | Serum: `mcp/program_tests.blood` |
-| M395 | todo | Speaks MCP over a caller-provided pipe to a program started elsewhere | - | mcp/pipe | library only; packages/mcp/README.md, Stdio servers started elsewhere |
-| M396 | todo | Client extensions can be declared and their results handled | - | mcp/client | library only; packages/mcp/README.md, Extensions |
+| M395 | different | Speaks MCP over a caller-provided pipe to a program started elsewhere | - | mcp/pipe | Serum is a program, not a TypeScript library. The pipe comes from code that calls the library. Serum starts stdio servers itself |
+| M396 | different | Client extensions can be declared and their results handled | - | mcp/client | Serum is a program, not a TypeScript library. They are declared by code that calls the library |
 
 ## Mcp auth
 
@@ -597,12 +597,12 @@ See [README.md](README.md) for how to read and update a row.
 | M467 | matched | Parses SSE correctly for any chunking and line ending | - | ai/sse | ai/wire_tests |
 | M468 | matched | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | ai/streaming_json_tests; "a tool call that was never finished" in ai/anthropic_tests and ai/responses_tests |
 | M469 | matched | Tool arguments are validated and loosely typed values coerced, with errors listed by path | - | ai/validation, ai/validation-probes | packages/ai/README.md, Validating Tool Arguments; Serum: `agent/validate_args_tests.blood` |
-| M470 | todo | Provider SDKs load only on the first request to their API | - | ai/lazy-module-load, ai/models-entry | packages/ai/README.md, Bundling and Tree Shaking |
-| M471 | todo | A custom fetch can be passed for HTTP requests | - | ai/fetch-option | - |
-| M472 | todo | transformHeaders gets the final say over request headers | - | ai/models-runtime, ai/images-models, ca/model-runtime-auth-options | library only; packages/ai/README.md, Transforming Request Headers |
-| M473 | todo | Deferred replies can be submitted, polled, fetched and cancelled where a provider supports it | - | ai/providers, ca/model-runtime-modify-models-compat | library only |
+| M470 | different | Provider SDKs load only on the first request to their API | - | ai/lazy-module-load, ai/models-entry | Serum is a program, not a TypeScript library. It is about the size of what gets imported. Serum has no provider SDKs to load |
+| M471 | different | A custom fetch can be passed for HTTP requests | - | ai/fetch-option | Serum is a program, not a TypeScript library. No HTTP client can be passed in |
+| M472 | different | transformHeaders gets the final say over request headers | - | ai/models-runtime, ai/images-models, ca/model-runtime-auth-options | Serum is a program, not a TypeScript library. Extensions change headers with `before_provider_headers` (W303) |
+| M473 | different | Deferred replies can be submitted, polled, fetched and cancelled where a provider supports it | - | ai/providers, ca/model-runtime-modify-models-compat | Serum is a program, not a TypeScript library. In Pi only code that calls the library can ask for one |
 | M474 | todo | The pi-ai library keeps its old global API on the compat entry point | - | ai/compat-env, ai/images-models | packages/ai/README.md, Migrating from the Old Global API |
-| M475 | todo | pi-ai has a small login command that writes auth.json to the current directory | - | - | library CLI, no test; packages/ai/README.md, CLI Login |
+| M475 | different | pi-ai has a small login command that writes auth.json to the current directory | - | - | Serum is a program, not a TypeScript library. `serum auth login` signs in, and saves to the one auth.json |
 | M476 | todo | Missing auth on a direct API call throws at once instead of returning a stream | custom-provider.md:178 | ai/pre-generation-error | - |
 | M477 | matched | Token counts can be estimated for text not yet reported by a provider | - | ai/context-estimate | "estimate: the provider's count, then a guess" in `ai/responses_tests.blood`, with the cases of pi's test |
 
@@ -709,4 +709,4 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M541 | different | uuidv7 IDs are time-ordered | - | ai/uuid | Sorted by the millisecond; two of the same one come in any order. "new session IDs sort by when they were made" in `sessions/session_tests.blood` |
-| M542 | todo | Provider factories can be imported one by one, or all at once with builtinModels() | - | ai/lazy-module-load, ai/models-entry | packages/ai/README.md, Provider Factories |
+| M542 | different | Provider factories can be imported one by one, or all at once with builtinModels() | - | ai/lazy-module-load, ai/models-entry | Serum is a program, not a TypeScript library. It is about what gets imported. Serum has every provider built in |

@@ -2009,3 +2009,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   behind and found in sixty setups, with a pretend npm and git.
   - Different: an address with a password or token in it is refused, as `serum install` does.
   - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
+- 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
+  (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
+  `pi-codemode`. Eric chose to leave that out for now.
+  - Different: 47 rows that are only about importing Pi. C247 to C249, C304 to C323, M84, M114, M117, M383, M395, M396, M470 to
+    M473, M475, M542, W98, W99, W101, W164, W260, W274, W452, W454 to W457 and W459. Each says what Serum has in its
+    place.
+  - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
+    Pi's packages is still on the checklist.
