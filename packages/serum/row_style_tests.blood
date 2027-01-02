@@ -1,0 +1,150 @@
+namespace serum
+
+test "settings for the rows of the conversation have pi's names, and wrong ones count as left out" {
+    assert settings_in("{}", "s").rows == RowStyle {}
+    let set = settings_in(r#"{"outputPad":0,"markdown":{"codeBlockIndent":"","showLinkUrls":true}}"#, "s")
+    assert set.rows == RowStyle { pad: 0, code_indent: "", link_urls: true } && set.problems.is_empty()
+    let wrong = settings_in(r#"{"outputPad":2,"markdown":{"codeBlockIndent":4,"showLinkUrls":"yes"}}"#, "s")
+    assert wrong.rows == RowStyle {} && wrong.problems.len() == 3
+}
+
+// pi's paths.test.ts, "resolveLinkUrl".
+test "a link to a file leads there from the working folder, without the line it names" {
+    provide { std.sys.Host } { provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a b")?
+        for name in ["notes.md", "a b/c#.md", "12"] { std.sys.write_text("/repo/$name", "")? }
+        for href in ["notes.md", "notes.md:12", "notes.md:12:3", "notes.md#L3", "notes.md#L3-L5", "notes.md#L3-5", "./a b/../notes.md"] {
+            std.test.assert_eq_str(href, linked_file(href, "/repo") ?? "none", "file:///repo/notes.md")
+        }
+        std.test.assert_eq_str("from anywhere", linked_file("/repo/notes.md", "/elsewhere") ?? "none", "file:///repo/notes.md")
+        std.test.assert_eq_str("signs", linked_file("a b/c#.md", "/repo") ?? "none", "file:///repo/a%20b/c%23.md")
+        std.test.assert_eq_str("a number", linked_file("12", "/repo") ?? "none", "file:///repo/12")
+        for href in ["missing.md", "…", "#section", "vscode://file/x", "", ":12", "file://elsewhere/notes.md"] {
+            assert linked_file(href, "/repo").is_none()
+        }
+    } }
+}
+
+/// A chat with one of each row that Serum draws.
+fn screen_of_rows(pad: u64) -> ChatScreen {
+    let screen = ChatScreen { editing: true }
+    screen.look.rows.pad = pad
+    screen.transcript = ChatTranscript.from_history([
+        .User(serum.ai.UserMessage { content: .Plain { text: "question" }, timestamp: 1 }),
+        .Assistant(serum.ai.AssistantMessage { content: [.Text { text: "answer" }] }),
+    ])
+    screen.transcript.rows.push(.Tool(TranscriptTool { id: "1", name: "read", target: "notes", running: false }))
+    screen.transcript.rows.push(.Warning("careful"))
+    screen.transcript.rows.push(.Note("noted"))
+    screen
+}
+
+// pi's output-pad.test.ts.
+test "every row of the conversation starts at the margin that outputPad gives" {
+    for (pad, mark) in [(0u64, ""), (1, " ")] {
+        let screen = screen_of_rows(pad)
+        let app = tui.TestApp.new<ChatEvent>(40, 30)
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        for text in ["answer", "read · notes", "careful", "noted"] {
+            let row = [app.row(at) for at in 0..30].filter { line => line.contains(text) }
+            std.test.assert_msg(row.len() == 1 && row[0].starts_with("$mark$text"), "$pad: $text")
+        }
+        assert screen.selection.width == 40 - 2 * pad
+        // So do messages of extensions.
+        let (lines, painted): (Vec<str>, Vec<(u64, RenderLine)>) = ([], [])
+        screen.append_custom(mut lines, mut painted, "note", "from one", 20)
+        assert lines.contains("$mark[note]") && lines.any { line => line.trim_end() == "${mark}from one" }
+        // The prompt has the margin inside its color as well.
+        let prompt = [app.row(at) for at in 0..30].filter { line => line.contains("question") }
+        assert prompt[0].starts_with("$mark${mark}question")
+    }
+}
+
+test "without a margin the first column can be selected, and a scrollbar that stays has its own" {
+    let screen = screen_of_rows(0)
+    let app = tui.TestApp.new<ChatEvent>(40, 30)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    let at: u32 = 0
+    for row in 0..30 { if app.row(row).starts_with("answer") { at = row.to_u32() } }
+    assert screen.select_mouse(.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 0, row: at, mods: 0 }, 1_000_000_000)
+    assert screen.select_mouse(.Mouse { kind: terminal.MOUSE_DRAG, button: 0, col: 3, row: at, mods: 0 }, 0)
+    std.test.assert_eq_str("selected", screen.selection.text(), "answ")
+    screen.bar.mode = .Always
+    assert screen.row_width(40) == 39 && screen.row_width(1) == 1
+}
+
+test "a link to a file is one the terminal opens once the reply is there, and its name shows if asked" {
+    provide { std.sys.Host } { provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/notes.md", "")?
+        let text = "- see **[the notes](notes.md:3)** and [more](gone.md)\n\n| a |\n|---|\n| [site](https://example.com/) |"
+        for (shows, notes, site) in [(false, "the notes", "site"), (true, "the notes (notes.md:3)", "site (https://example.com/)")] {
+            let screen = ChatScreen { editing: true }
+            screen.look.hyperlinks = true
+            screen.look.rows.link_urls = shows
+            screen.files.cwd = "/repo"
+            screen.transcript = ChatTranscript.from_history([.Assistant(serum.ai.AssistantMessage { content: [.Text { text: text.clone() }] })])
+            let app = tui.TestApp.new<ChatEvent>(80, 30)
+            app.draw { mut view => draw_chat(mut screen, mut view) }
+            assert !screen.selection.links.any { link => link.url.starts_with("file:") }
+            screen.find_linked_files()
+            app.draw { mut view => draw_chat(mut screen, mut view) }
+            assert app.contains("see $notes and more (gone.md)") && app.contains(site)
+            assert screen.selection.links.map({ link => link.url.clone() }) == ["file:///repo/notes.md", "https://example.com/"]
+        }
+    } }
+}
+
+test "code blocks stand behind what the settings say" {
+    let look = ChatTheme {}
+    look.rows.code_indent = "> "
+    let drawn = look.markdown_lines("```\nlet a\n```", false, 20)
+    assert drawn.any { line => line.text.trim_end() == "> let a" }
+}
+
+test "the margin and the link addresses change from the settings page, in the file and on the screen" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.sys.write_text("/settings.json", r#"{"markdown":{"codeBlockIndent":"> "}}"#)?
+        let screen = screen_of_rows(1)
+        screen.preferences.file = .Some("/settings.json")
+        screen.look.rows.code_indent = "> "
+        for (typed, want) in [("output pad", RowStyle { pad: 0, code_indent: "> " }), ("link url", RowStyle { pad: 0, code_indent: "> ", link_urls: true })] {
+            let before = screen.look.version
+            screen.open_preferences()
+            for c in typed.chars() { screen.preferences_key(pressed(c)) }
+            screen.preferences_key(pressed(terminal.KEY_ENTER))
+            assert screen.look.rows == want && settings_at("/settings.json").rows == want
+            assert screen.look.version > before && screen.preferences.error.is_empty()
+            screen.preferences_key(pressed(terminal.KEY_ESCAPE))
+        }
+        let app = tui.TestApp.new<ChatEvent>(40, 30)
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        assert[app.row(at) for at in 0..30].any { line => line.starts_with("answer") }
+        // Without a file nothing changes.
+        screen.preferences.file = .None
+        screen.change_row_style(0)
+        assert screen.look.rows.pad == 0 && !screen.preferences.error.is_empty()
+    } }
+}
+
+test "a link to a file that an extension put into a complete reply leads there too, and nobody is asked again" {
+    provide { std.sys.Host } { provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/notes.md", "")?
+        let screen = ChatScreen { editing: true }
+        screen.look.hyperlinks = true
+        screen.files.cwd = "/repo"
+        screen.transcript = ChatTranscript.from_history([.Assistant(serum.ai.AssistantMessage { content: [.Text { text: "a reply" }] })])
+        screen.rewrite(["assistant"])
+        let app = tui.TestApp.new<ChatEvent>(80, 30)
+        screen.find_linked_files()
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        let asks = std.mem.take(mut screen.drawn.asks)
+        assert asks.len() == 1
+        screen.reword(asks[0].at, asks[0].number, "[the notes](notes.md:3)")
+        screen.find_linked_files()
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        assert app.contains("the notes") && !app.contains("a reply") && screen.drawn.asks.is_empty()
+        assert screen.selection.links.map({ link => link.url.clone() }) == ["file:///repo/notes.md"]
+    } }
+}

@@ -264,6 +264,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
+| `outputPad` | `0` lets the conversation begin in the first column, `1` leaves one free on both sides | `1` |
+| `markdown.codeBlockIndent` | what stands before every line of a code block | two spaces |
+| `markdown.showLinkUrls` | `true` shows where a link leads, even if you can click it | `false` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
