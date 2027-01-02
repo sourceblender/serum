@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
+  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
+  second Escape and what `/tree` shows.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
@@ -198,9 +201,6 @@ Serum is still early pre-alpha. It has no built-in sandbox.
 - Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
 - `SERUM_SELF_UPDATE_COMMAND`, or `selfUpdateCommand` in the settings, is what `serum update` runs instead of the installer, for a
   Serum that came from somewhere else.
-- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
-  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
-  second Escape and what `/tree` shows.
 
 ### Fixed
 
