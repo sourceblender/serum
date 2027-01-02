@@ -17,6 +17,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
@@ -37,6 +38,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
   at once. `get_state` says `isCompacting` then.
+- Extensions can rebuild `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls` with their own ways to reach files and run
+  commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
+  folder or environment of `bash`.
+- Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
 
 ### Fixed
 

@@ -497,7 +497,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     runs the call with the arguments it has.
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
-  - Not here yet: workload identity federation.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
 - 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
@@ -816,7 +815,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
     `hasPendingMessages`, `shutdown`, `scopedModels`, a
-    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -842,6 +841,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
   - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` accepts text prompts.
+- 2027-01-01 · `serum.ai` (`packages/ai/workload.blood`): **Claude for a program with an identity**, from
+  `getAnthropicFederation` in pi's `api/anthropic-messages.ts` and the variables in `providers/anthropic.ts`. pi leaves
+  the exchange to Anthropic's library, so this follows that one's `lib/credentials` (`oidc-federation`, `token-cache`).
+  Real pi ran against a stand-in for Anthropic in 64 cases, and Serum sent and did the same in 54. A new token whose
+  `expires_in` is zero or less is still sent once, in both, and the next prompt gets another.
+  Different on purpose:
+  - A token with 30 to 120 seconds left is renewed before the request, and still used if that fails. pi sends the
+    request with the old one and renews behind it.
+  - A redirect of the exchange isn't followed. pi follows it.
+  - A token of a Claude plan doesn't go before this. Serum can't use those.
+  - The reasons are in Serum's words, and say which file or variable it's about. What the server repeats of the
+    identity token is cut out.
+  - Without the three variables Serum says what it always says when there's no key.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
@@ -1527,7 +1539,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
-  - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+  - Not there yet: `parseFrontmatter`.
+- 2027-01-02 · `packages/extensions/toolshed.blood` and `packages/serum/extension_tools.blood`, **tools that extensions rebuild, and
+  programs that they start**, from pi's `core/tools/` (`read.ts`, `write.ts`, `edit.ts`, `grep.ts`, `find.ts`, `ls.ts`, `bash.ts`,
+  `output-accumulator.ts`, `file-mutation-queue.ts`) at `65caf26a5a`, and Node's documentation of `child_process`, `events` and
+  `util.promisify`. What an extension doesn't replace runs in Serum's own tools. `fixtures/pi_elsewhere.txt` and
+  `fixtures/pi_programs.txt` are what pi 1.12.0 makes of 40 calls of such tools and 28 programs, and Serum's is the same. Pi's own examples
+  `ssh.ts` and `bash-spawn-hook.ts` run unchanged, with the same results.
+  - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
+    model. pi has one line for both.
+  - Not there yet: a program connected to a file or to another stream, `fork`, and the functions that wait, such as `execSync`.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
   sign-in page has the same parameters in both programs, but for the name of the program.
