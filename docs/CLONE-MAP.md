@@ -543,6 +543,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - OpenCode Go gets its thinking back as `reasoning_content` even when it came as `reasoning`, as in pi.
   - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
     Blood's `tls` package only speaks 1.3.
+- 2027-01-01 · `serum.ai` (`packages/ai/identity.blood`): **who asks** (pi `utils/identity.ts`). Our own code. Every request to a
+  provider says `serum/0.1.0 (darwin)`, and OpenRouter, NVIDIA and OpenCode also learn that it's Serum, each by the headers
+  it has for that. With 72 different `models.json` files the same headers go to the same providers as from pi 1.12.0, and what the
+  user configured goes first. Notes:
+  - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
+  - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
+    here, as they did before.
+  - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
+    points at `opencode.ai`. Both are as in pi now.
+  - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
+  - `before_provider_headers` shows these headers to extensions, and pi adds them later. What a handler sets or removes counts
+    in both.
 - 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
   chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
   as big as its window was asked for more than fits.
@@ -1780,7 +1792,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
   The other languages are checked with highlight.js's own samples, 188 of them.
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
-  - Not there yet: links to files (T274) and all that extensions can change (T278).
+  - Not there yet: all that extensions can change (T278).
 - 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
   `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
   - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
@@ -1873,8 +1885,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - 2027-01-01 · T171. The active user theme reloads after a save. Serum checks its file stamp every 250 ms
     in a background task, adapted from pi-blood `Ui.theme_edited`. Pi watches the directory and waits 100 ms.
     Themes outside the user theme directory still need `/reload`.
-  - Not there yet: themes of packages and of the `themes` setting, `showLinkUrls`,
-    links to files, and theme colors for the editor, the footer, the scrollbar and search.
+  - Not there yet: themes of packages and of the `themes` setting, and theme colors for
+    the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/mermaid`, and `packages/markdown/code_blocks.blood`: **Mermaid diagrams** (C380, T273), from pi's
   `packages/coding-agent/src/modes/interactive/components/mermaid.ts`, `settings-manager.ts` and `settings-selector.ts` at
   `65caf26a5a`, and the package that pi draws with, `lovely-mermaid` 0.3.3. Adapted from the `mermaid*.blood` files of
@@ -1885,7 +1897,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: columns are counted as everywhere in Serum and in pi-tui. lovely-mermaid has its own table, which disagrees
     for 1,088 characters on their own, such as the vowel signs of Indic scripts, Yijing signs and lone flag letters. Its boxes
     are crooked there, and Serum's are straight. The files above have none of these.
-  - Different: "Mermaid diagrams" is the last row in `/settings`. In pi it's between two rows that Serum doesn't have.
+  - Different: "Mermaid diagrams" comes after "Notices" in `/settings`, which has fewer rows than pi's, in another order.
   - Not there yet: pi draws diagrams in summaries of the conversation too. Serum's chat doesn't show summaries (T292).
 - 2027-01-01 · `packages/markdown/draw.blood`, `packages/serum/chat_rows.blood`: **Only changed blocks are drawn again** (T277),
   from `packages/tui/src/components/markdown.ts` at `65caf26a5a`. While a reply comes in, its blocks before the first change
@@ -2074,6 +2086,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
     place.
   - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
     Pi's packages is still on the checklist.
+- 2027-01-02 · `packages/serum/row_style.blood` and `packages/markdown/targets.blood`: **margin, code block indent and links of
+  the conversation**, from pi's `outputPad` and `markdown` settings and `resolveLinkUrl` in `utils/paths.ts` at `65caf26a5a`.
+  - Different: a file's link is there once the reply is complete. pi looks for the file each time it draws.
+  - Different: where Serum gets the click itself, it opens web pages only. Opening a file could start a program.
+  - Different: `terminal.clearOnShrink` and `PI_CLEAR_ON_SHRINK` do nothing. Serum always draws the whole screen.
 - 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
   that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
