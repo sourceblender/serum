@@ -366,6 +366,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · **What tools do, in the chat.** Calls, results, diffs and times from pi's `core/tools/renderers/`, `components/diff.ts`,
+  `components/tool-execution.ts` and `extensions/codemode/renderer.ts` at `65caf26a5a`, adapted from
+  [pi-blood's `tool_row.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool_row.blood) at `29ad5c4`.
+  - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
+  - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
+  - Different: a failed edit has one empty line above its error, where pi has two.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
@@ -551,7 +557,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     here, as they did before.
 - 2027-01-01 · `serum.proxy` (`packages/proxy/proxy.blood`): **proxies** (pi `core/http-dispatcher.ts`, and `undici`'s
   `EnvHttpProxyAgent` under it). Our own code, as Blood's `http` knows no proxies. Everything Serum asks for goes this way:
-  models, sign-ins, lists, updates and MCP servers. For 69 of 75 addresses and environments that we ran pi 1.12.0 with, it
+  models, sign-ins, lists, updates and MCP servers. For 72 of 75 addresses and environments that we ran pi 1.12.0 with, it
   goes the same way, asks the proxy for the same and logs in alike. Notes:
   - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in small letters first. Without `HTTPS_PROXY` the other one is for `https://`
     too. `ALL_PROXY` doesn't count, as in pi. Plain `http://` goes through a tunnel as well.
@@ -562,6 +568,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
     `https://` address.
   - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
+  - **An exception to our own rule on private addresses.** Without a proxy, a request that isn't allowed on private networks is
+    held to the address it goes to. Behind a proxy that rule isn't met: the proxy chooses the address and doesn't tell us. `https://`
+    proves the server's name and nothing about where it is, so a private server with a certificate that this machine trusts for the
+    name can be reached. Only what can be told beforehand is refused, before the proxy is called: plain `http://` by name, names
+    such as `localhost`, `box` or `x.internal`, and private addresses written as numbers. The provider's or the user's own settings
+    choose these servers, never an answer from one. Looking names up here and asking the proxy for the address instead would break
+    proxies that go by names, and networks that don't look up outside names. pi has no such rule at all.
   - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
@@ -1055,7 +1068,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
-  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
+  `/login llama.cpp` and `/llama` came on 2027-01-02, and classifying on 2027-01-01, see below.
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -2129,7 +2142,24 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
+  `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
+  - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.
+  - Different: the pages stand where Serum asks its other questions, and the keys at their end are the ones in `keybindings.json`.
+  - Different: a saved `!command` for the key isn't run. Serum says so, and a `$NAME` works.
+  - Different: a saved server without a key doesn't get `LLAMA_API_KEY`, unless that is for the same server.
+  - Different: an address of Hugging Face that leads to another site isn't followed, so the token stays there.
+- 2027-01-02 · **Leaving the terminal for a while.** Ctrl+G, Ctrl+Z, double Escape and a terminal that is gone, from pi's
+  `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
+  [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
+  `parity/reconcile_step_out.py` does the same in both.
+  - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
+    twice still do.
+  - The temporary folder is called `serum-editor-…`.
 - 2027-01-02 · Small behaviors next to pi 1.12.0, in `parity/reconcile_rest.py`.
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
+  `cli/setup.ts` at 1.12.0.
+  - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.

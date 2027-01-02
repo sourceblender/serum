@@ -95,7 +95,13 @@ Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Comma
 wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
+editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
+makes that `"fork"` or `"none"`.
+
+Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
+`$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
+shell's `fg` brings it back. Native Windows can't do that.
 
 | Key | What it does |
 |---|---|
@@ -103,6 +109,7 @@ With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it t
 | `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
+| `Ctrl+O` | open or fold what tools returned. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
@@ -329,6 +336,10 @@ address: `http://name:password@proxy.corp.example:3128`. to have it without the 
 
 `NO_PROXY` lists what serum reaches directly: a name with everything under it, `*.name` for only what's under it, `name:port`, or
 `*` for everything. if your models run on this machine, put `localhost` and `127.0.0.1` there.
+
+without a proxy, serum keeps requests away from private networks unless you allow them there. behind one it can't: the proxy picks
+the address and doesn't say which. `https://` only proves the server's name. so without that permission serum still refuses plain
+`http://` names and names like `localhost` or `box`, but the proxy decides where the others lead.
 
 models, sign-ins, model lists, updates and MCP servers all go that way, and the programs serum starts get the variables as well.
 SOCKS proxies and proxies with an `https://` address don't work, and serum tells you.
