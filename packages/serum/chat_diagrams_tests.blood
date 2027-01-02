@@ -1,0 +1,165 @@
+/// Mermaid diagrams in the chat, and the setting for them (pi `settings-manager.test.ts` and `mermaid.test.ts`).
+namespace serum
+
+const FLOW_FENCE: str = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```"
+const FLOW_ROW: str = "│ Start ├───▶│ Done │"
+
+fn reply_of(text: str) -> serum.ai.AssistantMessage { serum.ai.AssistantMessage { content: [.Text { text: text.clone() }] } }
+
+/// The rows of a reply, one that is still coming in or not.
+fn reply_rows(mut s: ChatScreen, text: str, streaming: bool, width: u64 = 60) -> str {
+    let lines: Vec<str> = []
+    let painted: Vec<(u64, RenderLine)> = []
+    s.drawn.starts.clear()
+    s.append_reply(mut lines, mut painted, reply_of(text), width, TextFrom { streaming })
+    std.text.join(lines.map { line => line.trim_end() }, "\n")
+}
+
+fn with_diagram_mode(mode: serum.mermaid.Mode) -> ChatScreen {
+    let s = ChatScreen {}
+    s.look.diagrams = mode
+    s
+}
+
+test "settings: markdown.mermaid is streaming unless it says final or off" {
+    assert settings_in("{}", "/s").diagrams == .Streaming
+    for (name, mode) in [("off", serum.mermaid.Mode.Off), ("final", .Final), ("streaming", .Streaming), ("sometimes", .Streaming)] {
+        let found = settings_in("{\"markdown\":{\"mermaid\":\"$name\"}}", "/s")
+        assert found.diagrams == mode && found.problems.is_empty()
+    }
+    assert settings_in(r#"{"markdown":{"mermaid":4}}"#, "/s").diagrams == .Streaming
+}
+
+test "/settings has off, final and streaming for diagrams, and the chat follows at once" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let path = "/settings.json"
+        std.sys.write_text(path, r#"{"markdown":{"showLinkUrls":true},"theme":"dark"}"#)?
+        let s = ChatScreen {}
+        s.preferences.file = .Some(path.clone())
+        assert reply_rows(mut s, FLOW_FENCE, false).contains(FLOW_ROW)
+        s.open_preferences()
+        s.preferences.query.set_text("mermaid")
+        for (mode, drawn, arriving) in [(serum.mermaid.Mode.Off, false, false), (.Final, true, false), (.Streaming, true, true)] {
+            s.preferences_key(pressed(terminal.KEY_ENTER))
+            assert settings_at(path).diagrams == mode
+            assert reply_rows(mut s, FLOW_FENCE, false).contains(FLOW_ROW) == drawn
+            assert reply_rows(mut s, FLOW_FENCE, true).contains(FLOW_ROW) == arriving
+        }
+        let app = tui.TestApp.new<ChatEvent>(60, 20)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.text().contains("Mermaid diagrams   streaming")
+        assert settings_at(path).written.contains("showLinkUrls") && settings_at(path).theme == .Some("dark")
+    } }
+}
+
+test "a reply that comes in is a diagram from its first lines on, also before the fence ends" {
+    let s = with_diagram_mode(.Streaming)
+    // Not yet a diagram, so still code.
+    for start in ["```mermaid", "```mermaid\nflow"] { assert reply_rows(mut s, start, true).starts_with("```mermaid") }
+    let box = reply_rows(mut s, "```mermaid\nflowchart LR\n  A[Start]", true)
+    assert box.contains("│ Start │") && !box.contains("```")
+    for end in [" --> B[Done]", " --> B[Done]\n", " --> B[Done]\n``", " --> B[Done]\n```"] {
+        let rows = reply_rows(mut s, "Look:\n\n```mermaid\nflowchart LR\n  A[Start]$end", true)
+        assert rows.contains(FLOW_ROW) && rows.contains("Look:") && !rows.contains("mermaid")
+    }
+    // What can't be read yet is no reason for a warning, until the reply is complete.
+    let half = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n  B --"
+    let coming = reply_rows(mut s, half, true)
+    assert coming.contains(FLOW_ROW) && !coming.contains("not rendered")
+    let done = reply_rows(mut s, half, false, 100)
+    assert done.contains("  B --") && done.contains("Mermaid diagram not rendered: dropped, link has no target") && !done.contains(FLOW_ROW)
+}
+
+test "diagrams wait for the whole reply with final, and never come with off" {
+    let last = with_diagram_mode(.Final)
+    for text in [FLOW_FENCE, "```mermaid\nflowchart LR\n  A[Start] --> B[Done]"] {
+        let coming = reply_rows(mut last, text, true)
+        assert coming.contains("  A[Start] --> B[Done]") && !coming.contains(FLOW_ROW)
+        // The same text is drawn anew once it's complete.
+        assert reply_rows(mut last, text, false).contains(FLOW_ROW)
+        let off = with_diagram_mode(.Off)
+        for streaming in [true, false] { assert reply_rows(mut off, text, streaming).contains("  A[Start] --> B[Done]") }
+    }
+}
+
+test "a diagram that isn't known or doesn't fit stays code, and a complete one says why" {
+    let s = with_diagram_mode(.Streaming)
+    let plan = reply_rows(mut s, "```mermaid\ngantt\n  title Plan\n```", false)
+    assert plan.contains("gantt") && !plan.contains("not rendered")
+    let narrow = reply_rows(mut s, FLOW_FENCE, false, 20)
+    assert narrow.contains("```mermaid") && narrow.replace("\n", " ").contains("needs 21 columns, 20 available")
+    assert !reply_rows(mut s, FLOW_FENCE, true, 20).contains("rendered")
+    assert reply_rows(mut s, FLOW_FENCE, false, 21).contains(FLOW_ROW)
+}
+
+test "prompts have diagrams too, and what Serum says itself has none" {
+    let s = with_diagram_mode(.Streaming)
+    let lines: Vec<str> = []
+    // A prompt has an empty column on both sides.
+    s.append_prompt(mut lines, FLOW_FENCE, 23)
+    assert std.text.join(lines, "\n").contains(FLOW_ROW)
+    lines.clear()
+    s.append_prompt(mut lines, FLOW_FENCE, 22)
+    assert std.text.join(lines, "\n").contains("A[Start] -->")
+    lines.clear()
+    s.append_markdown(mut lines, FLOW_FENCE, false, 60, false, TextFrom { kind: "changelog" })
+    assert std.text.join(lines, "\n").contains("A[Start] -->")
+}
+
+test "messages of extensions have no diagrams" {
+    for (custom, drawn) in [(Option<std.json.Value>.None, true), (.Some(std.json.Value.parse(r#"{"role":"custom","customType":"x","display":true}"#)?), false)] {
+        let s = ChatScreen {}
+        s.transcript.rows.push(TranscriptRow.Message(serum.ai.Message.User(serum.ai.UserMessage { content: .Plain { text: FLOW_FENCE.clone() }, custom: custom.clone() })))
+        let app = tui.TestApp.new<ChatEvent>(60, 24)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.text().contains(FLOW_ROW) == drawn && app.text().contains("A[Start] -->") == !drawn
+    }
+}
+
+test "diagrams have the colors of the theme, those of their classes, and links on labels" {
+    let look = ChatTheme { hyperlinks: true }
+    look.show("dark")
+    let text = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]:::hot\n  classDef hot color:#010203\n  click B \"https://example.com/b\"\n```"
+    let lines = look.markdown_lines(look.with_diagrams(text, "assistant", false, 60), false, 60)
+    let at = lines.find_index({ line => line.text.contains("Start") }) ?? 0
+    let row = lines[at].clone()
+    assert row.text.contains(FLOW_ROW)
+    assert style_of(row, "Start").foreground == look.cell_color(.Text)
+    assert style_of(row, "Done").foreground == ui.tokens.PackedColor.rgb(1, 2, 3)
+    let linked = row.spans.filter { span => !span.link.is_empty() }
+    assert linked.len() == 1 && linked[0].text == "Done" && linked[0].link == "https://example.com/b"
+    assert style_of(row, "▶").foreground == look.cell_color(.Accent)
+    assert style_of(lines[at - 1], "┌").foreground == look.cell_color(.BorderMuted)
+    let warned = look.markdown_lines(look.with_diagrams("```mermaid\ngraph LR\nA-->\n```", "assistant", false, 90), false, 90)
+    let last = warned.len() - 1
+    while last > 0 && !warned[last].text.contains("not rendered") { last -= 1 }
+    assert style_of(warned[last], "Mermaid diagram").foreground == look.cell_color(.Warning)
+}
+
+test "the whole chat shows a diagram while the reply comes in, and the same one after it" {
+    let s = ChatScreen {}
+    let half = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]"
+    s.transcript.apply(serum.agent.AgentEvent.MessageStart { message: .Assistant(serum.ai.AssistantMessage {}) })
+    s.transcript.apply(serum.agent.AgentEvent.MessageUpdate { usage: serum.ai.Usage {}, assistant_event: .TextStart { content_index: 0 } })
+    s.transcript.apply(serum.agent.AgentEvent.MessageUpdate { usage: serum.ai.Usage {}, assistant_event: .TextDelta { content_index: 0, delta: half.clone() } })
+    let app = tui.TestApp.new<ChatEvent>(60, 24)
+    app.draw { mut view => draw_chat(mut s, mut view) }
+    assert app.text().contains(FLOW_ROW)
+    s.look.diagrams = .Final
+    s.look.version += 1
+    app.draw { mut view => draw_chat(mut s, mut view) }
+    assert !app.text().contains(FLOW_ROW) && app.text().contains("A[Start] -->")
+    s.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: .Assistant(reply_of(half)) })
+    app.draw { mut view => draw_chat(mut s, mut view) }
+    assert app.text().contains(FLOW_ROW)
+}
+
+test "extensions that rewrite a reply get its diagrams, as in pi" {
+    let s = with_diagram_mode(.Final)
+    s.drawn.rewritten = ["assistant"]
+    let _ = reply_rows(mut s, FLOW_FENCE, true)
+    let _ = reply_rows(mut s, FLOW_FENCE, false)
+    assert s.drawn.asks.len() == 2
+    assert s.drawn.asks[0].row.text == FLOW_FENCE && s.drawn.asks[0].row.streaming
+    assert s.drawn.asks[1].row.text.contains("▶") && !s.drawn.asks[1].row.text.contains("```") && !s.drawn.asks[1].row.streaming
+}
