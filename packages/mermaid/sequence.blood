@@ -1,0 +1,338 @@
+/// `sequenceDiagram`: a column for each participant, and what they say down the page.
+namespace serum.mermaid
+
+const SEQUENCE_GAP: i64 = 5
+
+/// Longest first. Two dashes are a dashed line, and an `x` is a message that gets lost.
+const MESSAGE_SIGNS: [str; 8] = ["-->>", "->>", "--x", "-x", "--)", "-)", "-->", "->"]
+
+@derive(Copy, Eq)
+enum Step { Message, Divider, NoteOver, NoteLeft, NoteRight }
+
+/// A message goes from `a` to `b`. A note stands over both, or beside `a`.
+struct SequenceItem { step: Step, a: u64 = 0, b: u64 = 0, text: str = "", dashed: bool = false, cross: bool = false }
+
+fn SequenceItem.is_note(item: SequenceItem) -> bool { item.step != .Message && item.step != .Divider }
+
+fn SequenceItem.is_to_self(item: SequenceItem) -> bool { item.step == .Message && item.a == item.b }
+
+/// A stretch of a lifeline that is active, from one item to another.
+struct Activation { who: u64, from: u64, to: Option<u64> = .None }
+
+struct Sequence {
+    labels: Vec<str> = [],
+    index: Map<str, u64> = Map.new<str, u64>(),
+    items: Vec<SequenceItem> = [],
+    activations: Vec<Activation> = [],
+    truncated: str = "",
+    warnings: Vec<str> = [],
+}
+
+fn Sequence.participant(mut s: Sequence, id: str, label: Option<str> = .None) -> Option<u64> {
+    if s.index.lookup(id) is .Some(i) {
+        if label is .Some(text) { s.labels[i] = text.clone() }
+        return .Some(i)
+    }
+    if s.labels.len() >= MAX_NODES {
+        s.truncate("participant cap ($MAX_NODES) reached")
+        return .None
+    }
+    let i = s.labels.len()
+    s.index.insert(id.clone(), i)
+    s.labels.push(if label is .Some(text) { text.clone() } else { id.clone() })
+    .Some(i)
+}
+
+fn Sequence.truncate(mut s: Sequence, why: str) { if s.truncated.is_empty() { s.truncated = why.clone() } }
+
+/// False when there are too many.
+fn Sequence.add(mut s: Sequence, move item: SequenceItem) -> bool {
+    if s.items.len() >= MAX_EDGES {
+        s.truncate("item cap ($MAX_EDGES) reached")
+        return false
+    }
+    s.items.push(item)
+    true
+}
+
+fn Sequence.drop(mut s: Sequence, st: str) { if s.truncated.is_empty() { s.warnings.push(unreadable(st)) } }
+
+/// Ends the innermost activation that is open.
+fn Sequence.deactivate(mut s: Sequence, who: u64, to: u64) {
+    let i = s.activations.len()
+    while i > 0 {
+        i -= 1
+        if s.activations[i].who == who && s.activations[i].to.is_none() {
+            s.activations[i].to = .Some(to)
+            return
+        }
+    }
+}
+
+/// `over A,B: text`, `left of A: text` or `right of A: text`
+fn read_note(mut s: Sequence, rest: str) -> bool {
+    let lower = std.text.ascii_lower_str(rest)
+    let (step, size) = if lower.starts_with("over ") { (Step.NoteOver, 5u64) }
+    else if lower.starts_with("left of ") { (Step.NoteLeft, 8u64) }
+    else if lower.starts_with("right of ") { (Step.NoteRight, 9u64) }
+    else { return false }
+    let (names, text) = split_once(rest[size..].clone(), ":") ?? return false
+    let who = comma_list(names)
+    if who.is_empty() { return false }
+    let a = s.participant(who[0]) ?? return false
+    let b = if step == .NoteOver && who.len() > 1 { s.participant(who[1]) ?? return false } else { a }
+    let text = decode_entities(trim(text))
+    let _ = s.add(SequenceItem { step, a: std.num.min<u64>(a, b), b: std.num.max<u64>(a, b), text })
+    true
+}
+
+/// Where the sign of a message stands, and the sign.
+fn message_sign(st: str) -> Option<(u64, str)> {
+    for at in 0..st.len() {
+        if st.byte(at) != '-' { continue }
+        for k in 0..MESSAGE_SIGNS.len() {
+            let sign = MESSAGE_SIGNS[k]
+            if !has_at(st, at, sign) { continue }
+            let end = at + sign.len()
+            // The `-x` of a name like `pre-x->>B` isn't one.
+            let goes_on = end < st.len() && (st.byte(end) == '-' || st.byte(end) == '>')
+            if goes_on && (sign.ends_with("x") || sign.ends_with(")")) { continue }
+            return .Some((at, sign.clone()))
+        }
+    }
+    .None
+}
+
+/// `A->>+B: text`. `number` comes before the text when it isn't zero.
+fn read_message(mut s: Sequence, st: str, number: u64) -> bool {
+    let (at, sign) = message_sign(st) ?? return false
+    let from = trim(st[..at])
+    let marks = serum.markdown.skip_space(st, at + sign.len())
+    let end = marks
+    while end < st.len() && (st.byte(end) == '+' || st.byte(end) == '-') { end += 1 }
+    let (name, said) = split_once(st[end..].clone(), ":") ?? (st[end..].clone(), "")
+    let to = trim(name)
+    if from.is_empty() || to.is_empty() { return false }
+    let a = s.participant(from) ?? return false
+    let b = s.participant(to) ?? return false
+    let text = decode_entities(trim(said))
+    if number > 0 { text = if text.is_empty() { "$number." } else { "$number. $text" } }
+    let item = s.items.len()
+    if !s.add(SequenceItem { step: .Message, a, b, text, dashed: sign.starts_with("--"), cross: sign.ends_with("x") }) { return true }
+    if st[marks..end].contains("+") { s.activations.push(Activation { who: b, from: item }) }
+    if st[marks..end].contains("-") { s.deactivate(a, item) }
+    true
+}
+
+fn read_sequence(all: Vec<str>) -> Sequence {
+    let s = Sequence {}
+    // The number of the next message, or 0 without numbers.
+    let number: u64 = 0
+    // The blocks that are open, and whether their end draws a line.
+    let blocks: Vec<bool> = []
+    for i in 1..all.len() {
+        let st = all[i].clone()
+        let (first, after) = command(st)
+        let rest = trim(after)
+        match first {
+            "participant" | "actor" => {
+                if rest.is_empty() { s.drop(st) }
+                else if split_once(rest, " as ") is .Some((id, label)) { let _ = s.participant(trim(id), .Some(clean_label(label))) }
+                else { let _ = s.participant(rest) }
+            }
+            "autonumber" => { number = std.num.max<u64>(number, 1) }
+            "activate" | "deactivate" => {
+                if s.index.lookup(rest) is .Some(who) && s.items.len() > 0 {
+                    let item = s.items.len() - 1
+                    if first == "activate" { s.activations.push(Activation { who, from: item }) } else { s.deactivate(who, item) }
+                }
+            }
+            "create" | "destroy" | "title" | "acctitle" | "accdescr" | "links" | "link" | "properties" => {}
+            "note" => { if !read_note(mut s, rest) { s.drop(st) } }
+            "loop" | "alt" | "opt" | "par" | "critical" | "break" => {
+                blocks.push(true)
+                let _ = s.add(SequenceItem { step: .Divider, text: decode_entities(st) })
+            }
+            // These only divide a block that is open.
+            "else" | "and" | "option" => {
+                if blocks.len() > 0 && blocks[blocks.len() - 1] {
+                    let _ = s.add(SequenceItem { step: .Divider, text: decode_entities(st) })
+                }
+            }
+            "rect" | "box" => blocks.push(false),
+            "end" => { if (try blocks.pop()) is .Ok(true) { let _ = s.add(SequenceItem { step: .Divider, text: "end" }) } }
+            _ => { if !read_message(mut s, st, number) { s.drop(st) } else if number > 0 { number += 1 } }
+        }
+        if !s.truncated.is_empty() {
+            s.warnings.push("diagram truncated: ${s.truncated}")
+            break
+        }
+    }
+    s
+}
+
+fn draw_sequence(all: Vec<str>) -> Option<Drawn> {
+    let s = read_sequence(all)
+    if s.labels.is_empty() { return .None }
+    .Some(Drawn { canvas: layout_sequence(s) ?? return .None, warnings: s.warnings })
+}
+
+fn note_box(xs: Vec<i64>, item: SequenceItem) -> (i64, i64) {
+    let tw = wide(item.text)
+    if item.step == .NoteOver {
+        let w = hi(xs[item.b] - xs[item.a] + 5, tw + 2 * PAD + 2)
+        return (sat((xs[item.a] + xs[item.b]) / 2, w / 2), w)
+    }
+    let w = tw + 2 * PAD + 2
+    if item.step == .NoteLeft { (sat(xs[item.a], 2 + w - 1), w) } else { (xs[item.a] + 2, w) }
+}
+
+fn row_height(item: SequenceItem) -> i64 {
+    if item.is_note() { 4 } else if item.step == .Divider { 2 } else if item.a == item.b { 4 } else if item.text.is_empty() { 2 } else { 3 }
+}
+
+struct Need { left: u64, right: u64, need: i64 }
+
+fn layout_sequence(s: Sequence) -> Option<Canvas> {
+    let n = s.labels.len()
+    let labels: Vec<str> = []
+    let box_w: Vec<i64> = []
+    for l in s.labels {
+        labels.push(fit_label(l, WRAP_WIDTH))
+        box_w.push(hi(1, wide(labels[labels.len() - 1])) + 2 * PAD + 2)
+    }
+    let box_h: i64 = 3
+    let gaps: Vec<i64> = []
+    for i in 0..n - 1 { gaps.push(hi(SEQUENCE_GAP, (box_w[i] + 1) / 2 + (box_w[i + 1] + 1) / 2 + 1)) }
+    // What has to fit between two columns.
+    let needs: Vec<Need> = []
+    for item in s.items {
+        if item.step == .Message {
+            let tw = wide(item.text)
+            if item.a != item.b { needs.push(Need { left: std.num.min<u64>(item.a, item.b), right: std.num.max<u64>(item.a, item.b), need: hi(tw + 2, 4) }) }
+            else if item.a + 1 < n { needs.push(Need { left: item.a, right: item.a + 1, need: 5 + tw + 2 }) }
+        } else if item.is_note() {
+            let tw = wide(item.text)
+            if item.step == .NoteOver && item.a < item.b { needs.push(Need { left: item.a, right: item.b, need: sat(tw, 1) }) }
+            else if item.step == .NoteOver {
+                let need = (tw + 5) / 2 + 2
+                if item.a > 0 { needs.push(Need { left: item.a - 1, right: item.a, need }) }
+                if item.a + 1 < n { needs.push(Need { left: item.a, right: item.a + 1, need }) }
+            } else if item.step == .NoteLeft && item.a > 0 { needs.push(Need { left: item.a - 1, right: item.a, need: tw + 7 }) }
+            else if item.step == .NoteRight && item.a + 1 < n { needs.push(Need { left: item.a, right: item.a + 1, need: tw + 7 }) }
+        }
+    }
+    // Narrowest first, so that a wide need takes what they already gave.
+        needs.sort_by({ a, b => (a.right - a.left).cmp(b.right - b.left) })
+    for q in needs {
+        let have: i64 = 0
+        for i in q.left..q.right { have += gaps[i] }
+        if have < q.need { gaps[q.right - 1] += q.need - have }
+    }
+    let xs: Vec<i64> = [box_w[0] / 2]
+    for i in 1..n { xs.push(xs[i - 1] + gaps[i - 1]) }
+    // A note left of the first participant has no gap to grow: all moves right.
+    let shift: i64 = 0
+    for item in s.items { if item.step == .NoteLeft && item.a == 0 { shift = hi(shift, sat(wide(item.text) + 2 * PAD + 3, xs[0])) } }
+    for i in 0..n { xs[i] += shift }
+    let width = xs[n - 1] + (box_w[n - 1] + 1) / 2 + 1
+    for item in s.items {
+        if item.is_to_self() { width = hi(width, xs[item.a] + 5 + wide(item.text) + 1) }
+        else if item.is_note() {
+            let (x, w) = note_box(xs, item)
+            width = hi(width, x + w + 1)
+        }
+        else if item.step == .Divider { width = hi(width, wide(item.text) + 4) }
+    }
+    let rows: Vec<i64> = []
+    let y = box_h + 1
+    for item in s.items {
+        rows.push(y)
+        y += row_height(item)
+    }
+    let bottom = y
+    let height = bottom + box_h
+    let c = canvas(width, height) ?? return .None
+    for i in 0..n {
+        let ys: Vec<i64> = [0, bottom]
+        for by in ys {
+            let w = box_w[i]
+            draw_box(mut c, Placed { x: sat(xs[i], w / 2), y: by, w, h: box_h }, [labels[i].clone()], .Rect, false)
+        }
+    }
+    for k in 0..s.items.len() {
+        if !s.items[k].is_note() { continue }
+        let (x, w) = note_box(xs, s.items[k])
+        draw_box(mut c, Placed { x, y: rows[k], w, h: 3 }, [s.items[k].text.clone()], .Rect, false)
+    }
+    for x in xs {
+        c.junction(x, box_h - 1, DOWN)
+        c.seg_v(x, box_h, bottom - 1)
+        c.junction(x, bottom, UP)
+    }
+    for k in 0..s.items.len() {
+        if s.items[k].step == .Message { draw_message(mut c, s.items[k], xs, rows[k]) }
+        else if s.items[k].step == .Divider {
+            for x in 0..width.to_u64() { c.set(x.to_i64(), rows[k], "─", .Edge) }
+            draw_over(mut c, " ${fit_label(s.items[k].text, sat(width, 4))} ", 2, rows[k], .EdgeLabel)
+        }
+    }
+    // An active lifeline is a double line.
+    for a in s.activations {
+        let from = activation_row(s, rows, a.from)
+        let to = bottom - 1
+        if a.to is .Some(k) {
+            to = if s.items[k].is_to_self() { rows[k] + 2 } else { activation_row(s, rows, k) }
+        }
+        let row = from
+        while row <= to {
+            if c.has(xs[a.who], row) {
+                let i = c.at(xs[a.who], row)
+                if c.cells[i].mask != 0 { c.cells[i].glyph = '║' }
+            }
+            row += 1
+        }
+    }
+    c.finalize()
+    .Some(c)
+}
+
+fn activation_row(s: Sequence, rows: Vec<i64>, k: u64) -> i64 {
+    let labeled = s.items[k].step == .Message && s.items[k].a != s.items[k].b && !s.items[k].text.is_empty()
+    rows[k] + (if labeled { 1 } else { 0 })
+}
+
+fn draw_message(mut c: Canvas, item: SequenceItem, xs: Vec<i64>, r: i64) {
+    let line = if item.dashed { "╌" } else { "─" }
+    if item.is_to_self() {
+        let x = xs[item.a]
+        c.junction(x, r, RIGHT)
+        c.set(x + 1, r, line, .Edge)
+        c.set(x + 2, r, line, .Edge)
+        c.set(x + 3, r, "╮", .Edge)
+        c.set(x + 3, r + 1, "│", .Edge)
+        c.set(x + 1, r + 2, if item.cross { "×" } else { "◄" }, .Edge)
+        c.set(x + 2, r + 2, line, .Edge)
+        c.set(x + 3, r + 2, "╯", .Edge)
+        if !item.text.is_empty() { draw_over(mut c, item.text, x + 5, r + 1, .Text) }
+        return
+    }
+    let x0 = xs[item.a]
+    let x1 = xs[item.b]
+    let rightward = x1 > x0
+    let row = if item.text.is_empty() { r } else { r + 1 }
+    let low = lo(x0, x1)
+    let high = hi(x0, x1)
+    c.junction(x0, row, if rightward { RIGHT } else { LEFT })
+    let x = low + 1
+    while x < high {
+        c.set(x, row, line, .Edge)
+        x += 1
+    }
+    c.set(if rightward { x1 - 1 } else { x1 + 1 }, row, if item.cross { "×" } else if rightward { "▶" } else { "◄" }, .Edge)
+    if !item.text.is_empty() {
+        let span = high - low - 1
+        let t = fit_label(item.text, hi(1, span))
+        draw_over(mut c, t, low + 1 + sat(span, wide(t)) / 2, r, .Text)
+    }
+}

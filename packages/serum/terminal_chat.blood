@@ -83,6 +83,8 @@ enum ChatCommand {
 enum ChatEvent {
     /// A conversation's extensions just started, and don't know the colors of the chat yet.
     Undressed,
+    /// The shortcuts of extensions that count, and what is wrong with any.
+    Shortcuts { all: Vec<serum.extensions.Shortcut>, wrong: Vec<str> },
     /// The extensions brought themes.
     Themes(serum.themes.ThemeLibrary),
     Recolored(serum.themes.Theme),
@@ -158,6 +160,8 @@ struct RenderJob {
     look: serum.extensions.Look,
     /// The colors, when they changed. See [[serum.ChatTheme.for_extensions]].
     themes: Option<str> = .None,
+    /// The keys that the user chose, for extensions that just started. See [[serum.extensions.Extensions.bind]].
+    keys: Option<str> = .None,
     /// Markdown to rewrite. Sometimes there is nothing else to do.
     texts: Vec<TextAsk> = [],
     has_rows: bool = true,
@@ -300,6 +304,9 @@ struct ChatScreen {
     render_dirty: bool = true,
     /// The version of the look that extensions know.
     dressed: Option<u64> = .None,
+    /// Extensions just started and don't know the user's keys yet.
+    tells_keys: bool = false,
+    shortcuts: Vec<(tui.KeyChord, str)> = [],
     /// The calls of MCP tools by their IDs: `server/tool`, and the lines with that and the arguments.
     mcp_calls: Map<str, (str, Vec<str>)> = Map.new<str, (str, Vec<str>)>(),
 }
@@ -318,6 +325,10 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
         screen.dressed = .Some(screen.look.version)
         screen.render_dirty = true
         themes = .Some(screen.look.for_extensions())
+    }
+    let keys: Option<str> = if screen.render_job is .Some(waiting) { waiting.keys.clone() } else { .None }
+    if std.mem.replace(mut screen.tells_keys, false) {
+        keys = .Some(screen.bindings.config.clone())
     }
     if !screen.render_dirty { return }
     // Another conversation can have a call with the same ID.
@@ -350,7 +361,7 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
     screen.render_version += 1
     screen.render_dirty = false
     screen.render_job = .Some(RenderJob { version: screen.render_version, ids, rows,
-        look: screen.pictures.extension_look(width, screen.expand_scripts, screen.look.rows.pad), themes })
+        look: screen.pictures.extension_look(width, screen.expand_scripts, screen.look.rows.pad), themes, keys })
 }
 
 fn rendered_tool(screen: ChatScreen, id: str) -> serum.extensions.Drawn {
@@ -1141,6 +1152,16 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
     screen.notice = ""
 }
 
+/// The shortcut of an extension that `event` is. It goes before all that the prompt does with the key, as in pi.
+fn ChatScreen.shortcut(screen: ChatScreen, event: terminal.Event) -> Option<str> {
+    let terminal.Event.Key { code, mods, kind, .. } = event else { return .None }
+    if kind == terminal.KEY_RELEASE { return .None }
+    for (chord, key) in screen.shortcuts {
+        if chord == tui.chord(code, mods) { return .Some(key.clone()) }
+    }
+    .None
+}
+
 /// What the user does with the keys and the mouse.
 fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, folders: serum.sessions.Folders) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
@@ -1186,6 +1207,10 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     }
     if screen.editing && screen.scope_panel.is_some() {
         return scope_chat_key(mut screen, event, input, prompt_sink, active)
+    }
+    if screen.shortcut(event) is .Some(key) {
+        let _ = reply_sink.try_send((serum.extensions.TO_SCENE, serum.extensions.shortcut_news(key)))
+        return tui.Action.Redraw
     }
     if screen.prompt_mouse(event) {
         if event is .Mouse { kind, .. } && kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
@@ -1342,6 +1367,11 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
                 screen.rendered.push((ids[at].clone(), rows[at].clone()))
             }
         },
+        ChatEvent.Shortcuts { all, wrong } => {
+            screen.shortcuts = []
+            for one in all { if editor_chord(one.key) is .Some(chord) { screen.shortcuts.push((chord, one.key.clone())) } }
+            for text in wrong { screen.transcript.rows.push(.Warning(text.clone())) }
+        },
         ChatEvent.Rewrites(kinds) => screen.rewrite(kinds),
         ChatEvent.Reworded(texts) => {
             for (at, number, text) in texts { screen.reword(at, number, text) }
@@ -1406,7 +1436,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.Pasted(text)) => screen.paste_prompt(text),
         ChatEvent.Clipboard { draft, found } => screen.paste_found(draft, found),
         ChatEvent.Extras(.Quit) => screen.quits = true,
-        ChatEvent.Undressed => { screen.dressed = .None; screen.drawn.is_new_to_them = true },
+        ChatEvent.Undressed => { screen.dressed = .None; screen.drawn.is_new_to_them = true; screen.tells_keys = true },
         ChatEvent.Themes(library) => screen.restock(library),
         ChatEvent.Recolored(theme) => if !screen.look.replace_file(theme) { return .None },
         // Without an ID, an extension wants to rewrite Markdown from now on. That is asked along with the colors.
@@ -1968,15 +1998,21 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
         if gone.is_cancelled() || over.is_cancelled() { return }
         let latest: Option<RenderJob> = .None
         let themes: Option<str> = .None
+        let keys: Option<str> = .None
         let texts: Vec<TextAsk> = []
         while drawings.try_recv() is .Ok(job) {
             if job.themes is .Some(now) { themes = .Some(now.clone()) }
+            if job.keys is .Some(now) { keys = .Some(now.clone()) }
             texts.append_cloned(job.texts)
             if job.has_rows { latest = .Some(job) }
         }
         if themes is .Some(now) {
             extensions.dress(now)
             send_chat_event(.Rewrites(extensions.text_kinds()), output, waker)
+        }
+        if keys is .Some(now) {
+            let (all, wrong) = extensions.bind(now)
+            send_chat_event(.Shortcuts { all, wrong }, output, waker)
         }
         if !texts.is_empty() {
             let drawn = extensions.draw(texts.map { ask => serum.extensions.Row.Text(ask.row.clone()) }, serum.extensions.Look { width: 0 })
