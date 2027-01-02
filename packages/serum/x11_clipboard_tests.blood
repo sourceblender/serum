@@ -1,0 +1,99 @@
+/// Tests for reading X11 without a program (pi-tui `test/native-clipboard-linux.test.ts`). The clipboard they read is that
+/// of an X server of their own, never the one of this machine.
+namespace serum
+
+test "a display is a number, here or on another machine" {
+    for (display, want) in [(":0", "|0"), (":1.2", "|1"), ("unix:3", "|3"), ("localhost:10.0", "localhost|10"), ("", ""), ("0", ""), (":", ""), (":x", ""), (":70000", ""), ("a:b:1", "")] {
+        let said = if X11Place.parse(display) is .Some(place) { "${place.host}|${place.number}" } else { "" }
+        std.test.assert_eq_str(display, said, want)
+    }
+}
+
+/// An entry as `xauth` writes it.
+fn cookie_entry(kind: u64, host: str, number: str, name: str, cookie: str) -> Vec<u8> {
+    let out: Vec<u8> = [(kind / 256).to_u8(), (kind % 256).to_u8()]
+    for field in [host.clone(), number.clone(), name.clone(), cookie.clone()] {
+        out.push(0)
+        out.push(field.len().to_u8())
+        out.append_cloned(std.bytes.of_str(field))
+    }
+    out
+}
+
+test "the cookie is the one for this machine and display" {
+    let file = cookie_entry(0, "here", "1", X11_LOGIN, "address")
+    for (kind, host, number, name, cookie) in [(256u64, "there", "1", X11_LOGIN, "other machine"), (256, "here", "2", X11_LOGIN, "other display"), (256, "here", "1", "XDM-AUTHORIZATION-1", "other kind"), (256, "here", "1", X11_LOGIN, "right"), (65535, "", "", X11_LOGIN, "any")] {
+        file.append_move(cookie_entry(kind, host, number, name, cookie))
+    }
+    std.test.assert_eq_str("its own", std.text.from_utf8_lossy(x11_cookie(file, "here", "1")), "right")
+    std.test.assert_eq_str("any", std.text.from_utf8_lossy(x11_cookie(file, "here", "7")), "any")
+    assert x11_cookie([], "here", "1").is_empty()
+    // One that is cut off is no reason to fail.
+    assert x11_cookie(file[..file.len() - 1], "here", "7").is_empty()
+}
+
+fn found_text(found: X11Found) -> str {
+    match found {
+        .Unavailable => "unavailable",
+        .Broken => "broken",
+        .Found(bytes) => if bytes.len() > 40 { "${bytes.len()} bytes" } else { std.text.from_utf8_lossy(bytes) },
+    }
+}
+
+/// What `script` prints, offered as `type_`. The program stays until someone else has the clipboard.
+fn put_on_x11(display: str, script: str, type_: str) needs { ClipboardPrograms } {
+    let kind = if type_.is_empty() { "" } else { " -t $type_" }
+    assert ClipboardPrograms.run("sh", ["-c", "$script | xclip -display $display -selection clipboard$kind"], .Some(""), 20000).is_some()
+}
+
+test "what a real X server has comes whole, in time, or not at all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ClipboardPrograms.Live(.None) } {
+        if std.os.macos() { return }
+        if ClipboardPrograms.run("sh", ["-c", "command -v Xvfb && command -v xclip"], .None, 5000).is_none() {
+            // CI installs them, so there it may not be skipped.
+            assert std.sys.Env.var("CI").is_none()
+            return
+        }
+        let command = std.sys.command("Xvfb")
+        command.args = ["-displayfd", "1", "-screen", "0", "64x64x24", "-nolisten", "tcp"]
+        let server = std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })?
+        defer std.sys.IoChild.abort(move server)
+        let said = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(said.view_of()).ends_with("\n") { assert server.read_stdout_within(mut said, 10_000_000_000)? > 0 }
+        let display = ":${std.text.from_utf8_lossy(said.view_of()).trim()}"
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", display.clone())])?), X11Clipboard.Live(.Some(over.token())) } {
+            std.test.assert_eq_str("nobody has it", found_text(X11Clipboard.read(false)), "")
+            put_on_x11(display, "printf 'héllo 日本'", "")
+            std.test.assert_eq_str("text", found_text(X11Clipboard.read(false)), "héllo 日本")
+            std.test.assert_eq_str("no picture", found_text(X11Clipboard.read(true)), "")
+            put_on_x11(display, "printf 'caf\\351'", "STRING")
+            std.test.assert_eq_str("Latin-1", found_text(X11Clipboard.read(false)), "café")
+            put_on_x11(display, "printf 'a picture'", "image/png")
+            std.test.assert_eq_str("picture", found_text(X11Clipboard.read(true)), "a picture")
+            std.test.assert_eq_str("no text", found_text(X11Clipboard.read(false)), "")
+            // This much comes in pieces.
+            put_on_x11(display, "head -c 3000000 /dev/zero", "")
+            std.test.assert_eq_str("large", found_text(X11Clipboard.read(false)), "3000000 bytes")
+            put_on_x11(display, "head -c 53000000 /dev/zero", "")
+            std.test.assert_eq_str("too large", found_text(X11Clipboard.read(false)), "broken")
+            // One that says nothing any more.
+            put_on_x11(display, "printf late", "")
+            assert ClipboardPrograms.run("pkill", ["-STOP", "-f", "xclip -display $display"], .None, 5000).is_some()
+            let began = std.sys.Clock.now()
+            std.test.assert_eq_str("stuck", found_text(X11Clipboard.read(false)), "broken")
+            let took = std.sys.Clock.now() - began
+            std.test.assert_msg(took >= X11_LIMIT_NS && took < 10_000_000_000, "$took")
+            // Nobody waits for it once the chat closes.
+            over.cancel()
+            began = std.sys.Clock.now()
+            std.test.assert_eq_str("over", found_text(X11Clipboard.read(false)), "unavailable")
+            assert std.sys.Clock.now() - began < 1_000_000_000
+            let _ = ClipboardPrograms.run("pkill", ["-KILL", "-f", "xclip -display $display"], .None, 5000)
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", ":59000")])?), X11Clipboard.Live(.None) } {
+            std.test.assert_eq_str("no server", found_text(X11Clipboard.read(false)), "unavailable")
+        }
+    }
+}

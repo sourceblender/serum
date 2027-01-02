@@ -1,0 +1,313 @@
+/// serum — reads the clipboard of X11 when none of its programs is there (pi-tui `native/linux/src/linux-platform-x11.c`).
+///
+/// Pi has a module in C that goes through `libxcb`. Here it's the protocol itself, so nothing has to be installed.
+namespace serum
+
+const MAX_X11_BYTES: u64 = 52428800
+/// For one read, from connecting to the last piece.
+const X11_LIMIT_NS: u64 = 2_000_000_000
+const X11_LOOK_NS: u64 = 50_000_000
+/// Atoms that every X server has.
+const X11_ATOM: u32 = 4
+const X11_STRING: u32 = 31
+
+enum X11Found {
+    /// There's no display, or nothing answers there.
+    Unavailable,
+    /// The one who has the clipboard is too slow, or sends too much or nonsense.
+    Broken,
+    /// May be empty.
+    Found(Vec<u8>),
+}
+
+service X11Clipboard {
+    /// The text in UTF-8, or the file of a picture.
+    fn read(picture: bool) -> X11Found;
+}
+
+/// Once `over` is cancelled nobody waits any more.
+layer X11Clipboard.Live(over: Option<std.tasks.CancelToken>): X11Clipboard needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    fn read(picture: bool) -> X11Found {
+        let until = std.sys.Clock.now() + X11_LIMIT_NS
+        let place = X11Place.parse(std.sys.Env.var("DISPLAY") ?? "") ?? return .Unavailable
+        let fd = place.connect() catch { X11Stopped {} => return .Unavailable }
+        defer std.sys.Net.close_quiet(move fd)
+        let wire = X11Wire { until, over }
+        wire.start(fd, x11_login(place.number)) catch { X11Stopped {} => return .Unavailable }
+        .Found(wire.selection(fd, picture) catch { X11Stopped {} => return .Broken })
+    }
+}
+
+/// It took too long, was too much, or makes no sense.
+@derive(Copy)
+struct X11Stopped {}
+
+/// What `DISPLAY` says: `:0`, `:0.1`, `localhost:10.0`.
+@derive(Eq, std.Show)
+struct X11Place {
+    /// Empty for this machine.
+    host: str,
+    number: u16,
+}
+
+fn X11Place.parse(display: str) -> Option<X11Place> {
+    let parts = display.split(":")
+    if parts.len() != 2 { return .None }
+    let digits = parts[1].split(".")[0].clone()
+    let number = std.num.parse_u64(digits) ?? return .None
+    // As a port it's 6000 more.
+    if number > 59535 { return .None }
+    let host = if parts[0] == "unix" { "" } else { parts[0].clone() }
+    .Some(X11Place { host, number: number.to_u16() })
+}
+
+fn X11Place.connect(place: X11Place) -> std.os.Fd needs { std.sys.Dns, std.sys.Net, std.sys.Unix } fails { X11Stopped } {
+    if place.host.is_empty() { return std.sys.Unix.connect("/tmp/.X11-unix/X${place.number}") ?? fail X11Stopped {} }
+    let found = std.sys.Dns.resolve(place.host) ?? []
+    for address in std.sys.SocketAddr.from_dns(found, 6000 + place.number) ?? [] {
+        return std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => continue }
+    }
+    fail X11Stopped {}
+}
+
+/// The cookie that the server wants, from the file that `xauth` keeps. Empty when there is none for this display.
+fn x11_login(number: u16) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("XAUTHORITY") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".Xauthority")
+    let host = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
+    x11_cookie(std.sys.Fs.read(path) ?? [], host, "$number")
+}
+
+/// Each entry is a kind of address, then the address, the display, the kind of login and the login, with the length of each
+/// before it. 256 stands for a machine by its name, 65535 for any.
+fn x11_cookie(file: [u8], host: str, number: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 <= file.len() {
+        let kind = file[at].to_u64() * 256 + file[at + 1].to_u64()
+        at += 2
+        let fields: Vec<Vec<u8>> = []
+        for _ in 0u64..4 {
+            if at + 2 > file.len() { return [] }
+            let size = file[at].to_u64() * 256 + file[at + 1].to_u64()
+            at += 2
+            if at + size > file.len() { return [] }
+            fields.push(file[at..at + size].to_vec())
+            at += size
+        }
+        let here = kind == 65535 || kind == 256 && fields[0] == std.bytes.of_str(host)
+        if here && (fields[1].is_empty() || fields[1] == std.bytes.of_str(number)) && fields[2] == std.bytes.of_str(X11_LOGIN) { return fields[3].clone() }
+    }
+    []
+}
+
+const X11_LOGIN: str = "MIT-MAGIC-COOKIE-1"
+
+/// What a window property holds.
+struct X11Property {
+    type_: u32,
+    /// Bits of one item.
+    format: u8,
+    bytes: Vec<u8>,
+}
+
+/// A connection. Numbers go over it with the low byte first.
+struct X11Wire {
+    until: u64,
+    over: Option<std.tasks.CancelToken>,
+    /// Came in and isn't used yet.
+    came: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Events that came while an answer was waited for.
+    events: std.VecDeque<Vec<u8>> = std.VecDeque.new<Vec<u8>>(),
+    window: u32 = 0,
+    clipboard: u32 = 0,
+    property: u32 = 0,
+}
+
+fn x11_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24
+}
+
+fn x11_u16(bytes: [u8], at: u64) -> u64 { bytes[at].to_u64() + bytes[at + 1].to_u64() * 256 }
+
+/// Up to the next multiple of four.
+fn x11_padded(size: u64) -> u64 { (size + 3) / 4 * 4 }
+
+/// `words` after the opcode, the byte beside it and the length.
+fn x11_request(opcode: u8, detail: u8, words: [u32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(opcode)
+    out.push_byte(detail)
+    out.push_u16_le((words.len() + 1).to_u16())
+    for word in words { out.push_u32_le(word) }
+    out
+}
+
+fn X11Wire.send(_wire: X11Wire, fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { X11Stopped } {
+    std.sys.Net.send(fd, bytes) catch { std.sys.IoError { .. } => fail X11Stopped {} }
+}
+
+/// Takes the next `size` bytes, waiting for them.
+fn X11Wire.take(mut wire: X11Wire, fd: std.os.Fd, size: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    if wire.came.len() < size { wire.fill(fd, size) catch { std.sys.IoError { .. } => fail X11Stopped {} } }
+    let taken = wire.came.view_of()[..size].to_vec()
+    wire.came = std.bytes.Bytes.from_vec(wire.came.view_of()[size..].to_vec())
+    taken
+}
+
+fn X11Wire.fill(mut wire: X11Wire, fd: std.os.Fd, size: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    while wire.came.len() < size {
+        let now = std.sys.Clock.now()
+        if now >= wire.until || wire.over is .Some(token) && token.is_cancelled() { fail std.sys.IoError { kind: std.sys.IoKind.TimedOut, path: "X11" } }
+        if std.sys.Poll.wait(mut poller, mut ready, .Some(std.num.min<u64>(wire.until - now, X11_LOOK_NS)))? == 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut wire.came, std.num.max<u64>(size - wire.came.len(), 65536))? == 0 { fail std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, path: "X11" } }
+    }
+}
+
+/// The next answer, error or event, whole.
+fn X11Wire.next(mut wire: X11Wire, fd: std.os.Fd) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    let head = wire.take(fd, 32)?
+    // Only answers and events of extensions are longer.
+    if head[0] != 1 && head[0] & 0x7F != 35 { return head }
+    let more = x11_u32(head, 4).to_u64() * 4
+    if more > MAX_X11_BYTES { fail X11Stopped {} }
+    head.append_move(wire.take(fd, more)?)
+    head
+}
+
+/// What the server says to the last request. Every request with an answer waits for it before the next is sent.
+fn X11Wire.answer(mut wire: X11Wire, fd: std.os.Fd) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    loop {
+        let got = wire.next(fd)?
+        if got[0] == 1 { return got }
+        if got[0] == 0 { fail X11Stopped {} }
+        wire.events.push_back(got)
+    }
+}
+
+/// The next event of `kind`. Others are dropped.
+fn X11Wire.event(mut wire: X11Wire, fd: std.os.Fd, kind: u8) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    loop {
+        let got = if wire.events.pop_front() is .Some(kept) { kept } else { wire.next(fd)? }
+        if got[0] & 0x7F == kind { return got }
+    }
+}
+
+/// Says hello, and makes a window that nobody sees: what is on the clipboard arrives there.
+fn X11Wire.start(mut wire: X11Wire, fd: std.os.Fd, cookie: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    let hello = std.bytes.Bytes.new()
+    let name = if cookie.is_empty() { "" } else { X11_LOGIN }
+    for part in [0x6Cu64, 11, 0, name.len(), cookie.len(), 0] { hello.push_u16_le(part.to_u16()) }
+    hello.push_str(name)
+    while hello.len() % 4 != 0 { hello.push_byte(0) }
+    hello.push_bytes(cookie)
+    while hello.len() % 4 != 0 { hello.push_byte(0) }
+    wire.send(fd, hello.view_of())?
+    let head = wire.take(fd, 8)?
+    let setup = wire.take(fd, x11_u16(head, 6) * 4)?
+    if head[0] != 1 || setup.len() < 32 { fail X11Stopped {} }
+    // The maker's name and the formats of pictures come before the first screen.
+    let screen = 32 + x11_padded(x11_u16(setup, 16)) + setup[21].to_u64() * 8
+    if setup.len() < screen + 4 { fail X11Stopped {} }
+    let root = x11_u32(setup, screen)
+    // Any number of its own range will do. The lowest bit of the range is free.
+    wire.window = x11_u32(setup, 4)
+    // 0x800: what follows is the events that it wants. 0x400000: when a property changes.
+    wire.send(fd, x11_request(1, 0, [wire.window, root, 0, 0x0001_0001, 0x0001_0000, 0, 0x800, 0x40_0000]).view_of())?
+    wire.clipboard = wire.atom(fd, "CLIPBOARD")?
+    wire.property = wire.atom(fd, "SERUM_CLIPBOARD")?
+}
+
+fn X11Wire.atom(mut wire: X11Wire, fd: std.os.Fd, name: str) -> u32 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(16)
+    out.push_u16_le((2 + x11_padded(name.len()) / 4).to_u16())
+    out.push_u32_le(name.len().to_u32())
+    out.push_str(name)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    wire.send(fd, out.view_of())?
+    let atom = x11_u32(wire.answer(fd)?, 8)
+    if atom == 0 { fail X11Stopped {} }
+    atom
+}
+
+/// All of the property at once, and deletes it after with `remove`.
+fn X11Wire.read_property(mut wire: X11Wire, fd: std.os.Fd, remove: bool) -> X11Property needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    wire.send(fd, x11_request(20, if remove { 1 } else { 0 }, [wire.window, wire.property, 0, 0, (MAX_X11_BYTES / 4).to_u32()]).view_of())?
+    let got = wire.answer(fd)?
+    let size = x11_u32(got, 16).to_u64() * (got[1].to_u64() / 8)
+    let (type_, left) = (x11_u32(got, 8), x11_u32(got, 12))
+    if left != 0 || type_ == 0 || got[1] != 8 && got[1] != 16 && got[1] != 32 || size > got.len() - 32 { fail X11Stopped {} }
+    X11Property { type_, format: got[1], bytes: got[32..32 + size].to_vec() }
+}
+
+/// What the owner of the clipboard has as `target`. `None` when nobody has it, or not as that.
+fn X11Wire.request(mut wire: X11Wire, fd: std.os.Fd, target: u32) -> Option<X11Property> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    let pieces = wire.atom(fd, "INCR")?
+    wire.send(fd, x11_request(19, 0, [wire.window, wire.property]).view_of())?
+    wire.send(fd, x11_request(24, 0, [wire.window, wire.clipboard, target, wire.property, 0]).view_of())?
+    loop {
+        let told = wire.event(fd, 31)?
+        if x11_u32(told, 12) != wire.clipboard || x11_u32(told, 16) != target { continue }
+        if x11_u32(told, 20) == 0 { return .None }
+        break
+    }
+    let first = wire.read_property(fd, false)?
+    if first.type_ != pieces { return .Some(first) }
+    // It comes in pieces. Each is written once the last one is deleted, and an empty one is the end.
+    wire.send(fd, x11_request(19, 0, [wire.window, wire.property]).view_of())?
+    let whole = X11Property { type_: 0, format: 0, bytes: [] }
+    loop {
+        let told = wire.event(fd, 28)?
+        if x11_u32(told, 8) != wire.property || told[16] != 0 { continue }
+        let piece = wire.read_property(fd, true)?
+        if whole.type_ == 0 {
+            whole.type_ = piece.type_
+            whole.format = piece.format
+        }
+        if whole.type_ != piece.type_ || whole.format != piece.format || whole.bytes.len() + piece.bytes.len() > MAX_X11_BYTES { fail X11Stopped {} }
+        if piece.bytes.is_empty() { return .Some(whole) }
+        whole.bytes.append_cloned(piece.bytes)
+    }
+}
+
+/// The best of the types that the owner offers. Empty when none fits.
+fn X11Wire.selection(mut wire: X11Wire, fd: std.os.Fd, picture: bool) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { X11Stopped } {
+    let names = if picture { ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"].to_vec() } else {
+        ["text/plain;charset=utf-8", "text/plain;charset=UTF-8", "UTF8_STRING", "text/plain", "STRING"].to_vec()
+    }
+    let wanted: Vec<u32> = []
+    for name in names { wanted.push(wire.atom(fd, name)?) }
+    let targets = wire.atom(fd, "TARGETS")?
+    let offers = wire.request(fd, targets)?
+    let chosen: Option<u32> = .None
+    if offers is .Some(list) {
+        if list.type_ != X11_ATOM || list.format != 32 { fail X11Stopped {} }
+        let offered: Vec<u32> = []
+        for at in 0..list.bytes.len() / 4 { offered.push(x11_u32(list.bytes, at * 4)) }
+        for one in wanted {
+            if offered.contains(one) {
+                chosen = .Some(one)
+                break
+            }
+        }
+    } else if !picture {
+        // Some owners don't say what they have, and give text all the same.
+        chosen = .Some(wanted[2])
+    }
+    let .Some(target) = chosen else { return [] }
+    let .Some(found) = wire.request(fd, target)? else { return [] }
+    if picture { return found.bytes }
+    // `STRING` is Latin-1, where each byte is the character of that number.
+    if found.type_ != X11_STRING { return found.bytes }
+    let text = std.bytes.Bytes.new()
+    for byte in found.bytes {
+        if byte < 128 { text.push_byte(byte) } else {
+            text.push_byte(0xC0 | byte >> 6)
+            text.push_byte(0x80 | byte & 0x3F)
+        }
+    }
+    std.bytes.Bytes.into_vec(move text)
+}
