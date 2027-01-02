@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
 - After `/resume`, the chat says "Resumed session".
@@ -21,6 +22,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - An extension's provider can answer `deferred`, with a handle to get the reply later. The session and JSON output keep the handle.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
   session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
+- The chat shows what the model thinks before it answers. Ctrl+T hides all of it and keeps that as `hideThinkingBlock` in the
+  settings, and a click hides just one. Extensions can name what stands there instead with `ctx.ui.setHiddenThinkingLabel()`.
 - The chat shows what tools do the way Pi does: a command with the end of its output and how long it took, a file with the lines
   that were read or written, and an edit with what it changes, before it's made. Calls show up while the model still writes them.
   Long output is folded. Ctrl+O opens all of it, and a click just one. Scripts show what the models they ask cost.
@@ -33,6 +36,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
+- Serum keeps the provider's cache warm: before Anthropic forgets a long conversation, it asks for one more word when that costs
+  less than sending everything again. `cacheWarming` is `idle`, `streaming` or `off`, also in `/settings`. `/session` says how it
+  stands, `notices.cacheWarming` shows what it cost, and extensions decide with `cache_warming_decision`.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
@@ -174,9 +180,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
   lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
 - Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
+- `SERUM_SELF_UPDATE_COMMAND`, or `selfUpdateCommand` in the settings, is what `serum update` runs instead of the installer, for a
+  Serum that came from somewhere else.
 
 ### Fixed
 
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - Stopping Serum also works while it reads something that never answers, such as a pipe nobody writes to.
 - A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.

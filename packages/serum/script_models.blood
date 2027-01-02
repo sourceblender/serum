@@ -33,6 +33,10 @@ service Models {
     fn sign(config: LiteLLMConfig, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig;
     /// Has the providers of extensions look for their models. Gives back who failed, and why.
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)>;
+    /// Looks at or changes what is kept warm. A request that isn't wanted after that ends.
+    fn warmth(act: |mut Warmth| -> ());
+    /// Sends the request of the run `id` again, for one token.
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage;
 }
 
 struct OwnKey {
@@ -77,6 +81,11 @@ layer Models.None: Models {
     fn renew(model: serum.ai.Model, run: std.tasks.CancelToken) -> RunModel { RunModel { model: model.clone(), config: LiteLLMConfig {}, thinking: "" } }
     fn sign(config: LiteLLMConfig, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig { config.clone() }
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)> { [] }
+    fn warmth(act: |mut Warmth| -> ()) {
+        let none = Warmth {}
+        act(mut none)
+    }
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage { not_warmed(sent) }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
@@ -87,6 +96,10 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
     defer forget_keys(move keys)
     let known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> = no_tokens()
     defer forget_tokens(move known)
+    let warmth: std.sync.Shared<std.sync.Mutex<Warmth>> = std.sync.Shared.new_mutex(Warmth {})
+    defer forget_warmth(move warmth)
+    let warming: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>> = nothing_warming()
+    defer end_warming(move warming)
 
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
         let config = with_providers(given, extensions)
@@ -161,6 +174,35 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
 
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)> {
         provide { std.sys.Env.Fixed(environment.clone()) } { find_models(given, extensions, search, keys, run) }
+    }
+
+    fn warmth(act: |mut Warmth| -> ()) {
+        let is_over = warmth.with_mutex { mut now =>
+            let before = now.going()
+            act(mut now)
+            before.is_some() && now.going() != before
+        }
+        if !is_over { return }
+        warming.with_mutex { slot => if slot is .Some(source) { source.cancel() } }
+    }
+
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let before = warming.with_mutex { slot => std.mem.replace(mut slot, .Some(stop.share())) }
+        if move before is .Some(open) { std.tasks.CancelSource.close(move open) }
+        defer release_chat(warming)
+        // It may have been over before anybody could stop it.
+        if warmth.with_mutex({ now => now.going() != .Some(id) }) { return not_warmed(sent) }
+        let config = signed(sent.config, extensions, environment, .Some(stop.token()))
+        let unheard: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move unheard)
+        let events = unheard.sink()
+        defer std.sync.Sink.release(move events)
+        let patience = serum.ai.Patience {}
+        provide { serum.ai.Wire.Patient(patience, stop.share()), Wire.Resent(extensions, sent.model, sent.no_images, stop, warmth) } {
+            ask_model(extensions, OwnSeen.All, patience, config, keys, sent.model, sent.context, serum.ai.warming_options(sent.options(), stop.token()), events).message
+        }
     }
 
     fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
@@ -239,6 +281,23 @@ fn run_model_named(config: LiteLLMConfig, provider: str, id: str) -> Option<RunM
 
 fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {
     std.sync.Shared.release_mutex(move keys)
+}
+
+fn forget_warmth(move warmth: std.sync.Shared<std.sync.Mutex<Warmth>>) {
+    std.sync.Shared.release_mutex(move warmth)
+}
+
+fn nothing_warming() -> std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>> { std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None) }
+
+fn end_warming(move warming: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    release_chat(warming)
+    std.sync.Shared.release_mutex_with(move warming, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+}
+
+fn not_warmed(sent: WarmRequest) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { provider: sent.model.provider.clone(), model: sent.model.id.clone(), stop_reason: serum.ai.StopReason.Aborted }
 }
 
 fn no_tokens() -> std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> {

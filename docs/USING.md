@@ -109,6 +109,7 @@ shell's `fg` brings it back. Native Windows can't do that.
 | `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
+| `Ctrl+T` | show or hide what the model thinks. A click does that for one thought |
 | `Ctrl+O` | open or fold what tools returned. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
@@ -283,6 +284,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `notices.cacheMisses` | tells you under a reply when much of the conversation was paid for again instead of read from the provider's cache, with what likely caused it: another model, or a long break | `false` |
+| `cacheWarming` | asks the provider for one more word before it forgets your conversation, when that costs less than sending it all again. `streaming` does it while a tool takes long, `idle` also for up to half an hour after the answer, and `off` never. a project can't change it | `idle` |
+| `notices.cacheWarming` | says what that cost | `false` |
 | `notices.compactionCosts` | tells you under a summary of the conversation or of a branch what it cost | `false` |
 | `notices.reasoningDrops` | tells you when Anthropic or OpenAI left earlier reasoning out of a request, and why | `false` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -303,6 +306,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+| `httpProxy` | the [proxy](#go-through-a-proxy), where `HTTP_PROXY` or `HTTPS_PROXY` isn't set. only your own settings count, not a project's | none |
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as `terminal.hyperlinks` and `terminal.trueColor` for one time, with `1`, `0` or
 `auto`. `PI_IMAGE_PROTOCOL` does it for `terminal.images`, with `kitty`, `iterm2`, `none` or `auto`. the settings go first.
@@ -320,6 +324,28 @@ starts never see the token.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## go through a proxy
+
+serum goes by the same variables as most programs:
+
+```sh
+export HTTPS_PROXY=http://proxy.corp.example:3128
+export NO_PROXY=localhost,.corp.example
+```
+
+`HTTP_PROXY` is for addresses that start with `http://`, and for `https://` too if there's no `HTTPS_PROXY`. a login goes in the
+address: `http://name:password@proxy.corp.example:3128`. to have it without the variables, put `"httpProxy"` in your settings.
+
+`NO_PROXY` lists what serum reaches directly: a name with everything under it, `*.name` for only what's under it, `name:port`, or
+`*` for everything. if your models run on this machine, put `localhost` and `127.0.0.1` there.
+
+without a proxy, serum keeps requests away from private networks unless you allow them there. behind one it can't: the proxy picks
+the address and doesn't say which. `https://` only proves the server's name. so without that permission serum still refuses plain
+`http://` names and names like `localhost` or `box`, but the proxy decides where the others lead.
+
+models, sign-ins, model lists, updates and MCP servers all go that way, and the programs serum starts get the variables as well.
+SOCKS proxies and proxies with an `https://` address don't work, and serum tells you.
 
 ## pick its colors
 
@@ -1240,6 +1266,16 @@ that fails you keep the one you have. a chat that's open carries on with the old
 
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
+
+if something else installs serum for you, let `serum update` run that:
+
+```sh
+export SERUM_SELF_UPDATE_COMMAND="my-wrapper upgrade serum@{version}"
+```
+
+it runs when there's a newer release. `{packageName}`, `{version}` and `{installSpec}` (`serum@` and the version) are filled in,
+and it's split at spaces. for words with spaces in them use `selfUpdateCommand` in `~/.serum/agent/settings.json`, a list. a
+project's settings can't set it.
 
 `serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
 still asked.
