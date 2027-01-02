@@ -1,0 +1,167 @@
+/// Which way requests go, next to real pi, and a tunnel through a proxy that runs here.
+namespace serum.proxy
+
+/// `pi_routes.jsonl` has what two proxies heard from pi 1.12.0, `A` on port 8001 and `B` on 8002, for an address and an
+/// environment: who was asked, for what, as which host, and the login. `direct` went to neither.
+test "proxy: requests go the same way as in pi" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let compared: u64 = 0
+        for line in std.sys.Fs.read_text("packages/proxy/test_data/pi_routes.jsonl")?.lines() {
+            let row = std.json.Value.parse(line)?
+            let want = row.get("want")?.as_str() ?? ""
+            // pi ends with a stack trace for those, and it does speak SOCKS.
+            if want == "crash" || want == "refused" { continue }
+            compared += 1
+            let pairs: Vec<(str, str)> = []
+            let given = row.get("env")?
+            for name in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY", "no_proxy", "NO_PROXY"] {
+                if given.get_view(name) is .Some(value) { pairs.push((name.clone(), value.as_str() ?? "")) }
+            }
+            let settings = provide { std.sys.Env.Fixed(std.sys.EnvMap.from(pairs)?) } { Settings.read() }
+            let got = match route_by(settings, row.get("url")?.as_str() ?? "") {
+                .Direct => "direct",
+                .Refused(why) => why.clone(),
+                .By(way) => "${if way.port == 8001 { "A" } else { "B" }} ${way.target} ${way.asked_as} ${if way.login.is_empty() { "-" } else { basic(way.login) }}",
+            }
+            if got != want { wrong.push("$line\n  $got") }
+        }
+        std.test.assert_eq_str("as pi", std.text.join(wrong, "\n"), "")
+        assert compared == 69
+    }
+}
+
+fn told(proxy: str) -> str {
+    match route_by(Settings { plain: proxy.clone() }, "https://one.test/v1") {
+        .Direct => "direct",
+        .Refused(why) => why.clone(),
+        .By(way) => "${way.host}:${way.port}",
+    }
+}
+
+test "proxy: an address that can't be used is explained, and its password isn't shown" {
+    std.test.assert_eq_str("no scheme", told("proxy.test:3128"), "proxy.test:3128")
+    std.test.assert_eq_str("a path", told("http://proxy.test:3128/x?y=1"), "proxy.test:3128")
+    std.test.assert_eq_str("no port", told("http://proxy.test"), "proxy.test:80")
+    std.test.assert_eq_str("socks", told("socks5://me:secret@proxy.test:1080"), "$UNSUPPORTED Got socks5:")
+    std.test.assert_eq_str("pac", told("pac+http://proxy.test/x.pac"), "$UNSUPPORTED Got pac+http:")
+    assert told("https://me:secret@proxy.test").contains("can't connect to a proxy over https://") && !told("https://me:secret@proxy.test").contains("secret")
+    assert told("http://me:secret@not a url").starts_with("Invalid proxy URL") && !told("http://me:secret@not a url").contains("secret")
+}
+
+/// Takes one caller, and says `first` once its request for a tunnel is there and `then` after the next one. What it heard.
+fn stand_in(listener: std.os.Fd, first: str, then: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let caller = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move caller)
+    let heard = std.bytes.Bytes.new()
+    for say in [first.clone(), then.clone()] {
+        let from = heard.len()
+        while !has_ended(heard.view_of()) || heard.len() == from {
+            if std.sys.Net.recv_upto(caller, mut heard, 4_096)? == 0 { return std.text.from_utf8_lossy(heard.view_of()) }
+        }
+        if say.is_empty() { break }
+        std.sys.Net.send(caller, std.bytes.of_str(say))?
+    }
+    std.text.from_utf8_lossy(heard.view_of())
+}
+
+/// What a request to `url` brought, and what the proxy heard of it.
+fn by_proxy(url: str, login: str, first: str, private: bool = false, limit_ms: u64 = 5_000) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let then = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+    scope {
+        let proxy = fork { stand_in(listener, first, then) catch { std.sys.IoError { .. } => "broken" } }
+        let got = provide { http.LiteralLookup, http.TlsNone, Proxies.Live } {
+            Proxies.follow(Settings { plain: "http://${login}127.0.0.1:$port" })
+            try {
+                let limit = http.ClientTimeout { connect_ms: limit_ms, headers_ms: limit_ms, total_ms: limit_ms, idle_ms: limit_ms }
+                let answer = open(http.ClientRequest.get(url).with_timeout(limit), http.StreamConfig { allow_http: true, allow_private_ips: private }, .None)?
+                defer answer.close()
+                answer.read_all_text()?
+            } catch { failed => http.ClientError.describe(failed) }
+        }
+        // Nobody may have called.
+        if got.contains("private") { let _ = try { std.sys.Net.close(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)? } }
+        let heard = proxy.join_ok()
+        (got.replace("$port", "PORT"), heard)
+    }
+}
+
+test "proxy: a request goes through the tunnel, to a server whose name only the proxy knows" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (got, heard) = by_proxy("http://one.test/v1", "me:secret@", "HTTP/1.1 200 Connection established\r\nVia: x\r\n\r\n", true)?
+        std.test.assert_eq_str("the answer", got, "hello")
+        assert heard.starts_with("CONNECT one.test:80 HTTP/1.1\r\nHost: one.test\r\nProxy-Authorization: Basic bWU6c2VjcmV0\r\nProxy-Connection: keep-alive\r\n\r\nGET /v1 HTTP/1.1\r\n")
+        // The server never sees the proxy's login.
+        assert heard.split("bWU6c2VjcmV0").len() == 2
+        // What comes right behind the proxy's own answer is the server's.
+        let (early, _) = by_proxy("http://one.test/v1", "", "HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nearly", true)?
+        std.test.assert_eq_str("the server's bytes", early, "early")
+    }
+}
+
+test "proxy: when there's no tunnel, the reason is told without the password" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (refused, _) = by_proxy("http://one.test/v1", "me:secret@", "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", true)?
+        std.test.assert_eq_str("refused", refused, "GET http://one.test/v1: transport: The proxy 127.0.0.1:PORT refused to connect to one.test:80: HTTP 407")
+        let (gone, _) = by_proxy("http://one.test/v1", "", "", true)?
+        assert gone.contains("The proxy 127.0.0.1:PORT hung up")
+        let (late, _) = by_proxy("http://one.test/v1", "", "HTTP/1.1 200", true, 200)?
+        std.test.assert_eq_str("late", late, "GET http://one.test/v1: timed out during connect")
+    }
+}
+
+test "proxy: a written-out private address still has to be allowed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for host in ["10.1.2.3", "[fd00::1]", "[::1]", "[::ffff:a01:203]", "[2002:a01:203::1]"] {
+            let (no, _) = by_proxy("http://$host/v1", "", "HTTP/1.1 200 OK\r\n\r\n")?
+            std.test.assert_msg(no.contains("private"), "$host: $no")
+            let (yes, heard) = by_proxy("http://$host/v1", "", "HTTP/1.1 200 OK\r\n\r\n", true)?
+            std.test.assert_eq_str(host, "$yes ${heard.split(" HTTP")[0]}", "hello CONNECT $host:80")
+        }
+        let (open, heard) = by_proxy("http://[2606:4700::1111]/v1", "", "HTTP/1.1 200 OK\r\n\r\n")?
+        assert open == "hello" && heard.starts_with("CONNECT [2606:4700::1111]:80 ")
+    }
+}
+
+test "proxy: without leave for private addresses, plain http and local names are refused as written" {
+    for (url, want) in [
+        ("https://api.one.test/v1", "goes"),
+        ("https://10.1.2.3/v1", "goes"),
+        ("http://1.1.1.1/v1", "goes"),
+        ("http://api.one.test/v1", "nothing proves who answers"),
+        ("HTTP://api.one.test:8080/v1", "nothing proves who answers"),
+        ("https://localhost/v1", "private network"),
+        ("https://box/v1", "private network"),
+        ("https://BOX.Local./v1", "private network"),
+        ("https://x.localhost/v1", "private network"),
+        ("https://metadata.google.internal/v1", "private network"),
+        ("https://nas.home.arpa/v1", "private network"),
+    ] {
+        let said = unproven(url) ?? "goes"
+        std.test.assert_msg(said.contains(want), "$url: $said")
+    }
+}
+
+test "proxy: what is refused as written never reaches the proxy, and what was allowed does" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for host in ["one.test", "metadata.google.internal", "box"] {
+            let (no, unheard) = by_proxy("http://$host/v1", "", "HTTP/1.1 200 OK\r\n\r\n")?
+            std.test.assert_msg(no.contains("private addresses") && unheard.is_empty(), "$host: $no $unheard")
+            let (yes, heard) = by_proxy("http://$host/v1", "", "HTTP/1.1 200 OK\r\n\r\n", true)?
+            std.test.assert_eq_str(host, "$yes ${heard.split(" HTTP")[0]}", "hello CONNECT $host:80")
+        }
+    }
+}
+
+test "proxy: the exception: over https the proxy chooses the address, and the rule on private ones isn't checked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Nobody here looks the name up, and nobody learns that this proxy takes it to this very machine.
+        let (shown, heard) = by_proxy("https://one.test/v1", "", "HTTP/1.1 200 OK\r\n\r\n")?
+        std.test.assert_msg(heard.starts_with("CONNECT one.test:443 ") && !shown.contains("private"), "$shown $heard")
+        // The certificate comes before the request, so a server without one gets nothing of it.
+        assert !heard.contains("/v1")
+    }
+}

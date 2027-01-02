@@ -37,6 +37,10 @@ fn ChatArgs.for_session(args: ChatArgs, path: str) -> ChatArgs {
 enum ChatCommand {
     /// Starts the extensions. It comes first.
     Begin,
+    /// The cache was kept warm, and the session should say what that cost.
+    Warmed,
+    /// Until when to keep it warm from now on.
+    Warming(WarmMode),
     /// Gives back what still waits for the model. It comes when nothing is being answered.
     TakeBack,
     Prompt(str),
@@ -986,6 +990,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.Taken { ticket, how } => screen.queue_taken(ticket, how),
         TalkEvent.Counted { footing } => screen.footing = .Some(Footing { branch: screen.branch.clone(), ..footing.clone() }),
         TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
+        TalkEvent.Warmed { cost, note } => screen.transcript.add_warmed(cost, note),
         TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
         TalkEvent.ShorteningEnd { result, error, .. } => screen.notice = error ?? if result.is_some() { "Conversation shortened" } else { "" },
         // The prompt comes back when all is done. Until then Ctrl+C stops what goes on.
@@ -1792,10 +1797,12 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
+        let warming = fork { provide { Stdio.OnScreen(output, waker) } { keep_cache_warm(extensions, screen_gone) { let _ = prompts.try_send(.Warmed) } } }
         let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker, talk.place.clone()), ChatInquiry.InChat(output, waker, answers), LlamaScreen.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
             provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open, mail) }
         }
         // The terminal is the user's again.
+        Models.warmth { mut w => w.stop("inactive") }
         gone.cancel()
         provide { Show.Afterwards } {
             say_goodbye(mut talk, mut next, hurry)
@@ -1803,6 +1810,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         over.cancel()
         std.tasks.Task.join_ok(move going)
         std.tasks.Task.join_ok(move judging)
+        std.tasks.Task.join_ok(move warming)
         std.tasks.Task.join_ok(move asking)
         std.tasks.Task.join_ok(move drawing)
         next.change
@@ -1960,10 +1968,20 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             levels = now.clone()
             send_chat_event(.Levels(now), output, waker)
         }
+        talk.learn_warmth()
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
         let .Some(prompt) = next else { break }
         if prompt is .Leave { next: file } {
             return ChatNext { file: file.clone() }
+        }
+        if prompt is .Warmed {
+            if take_asked() { talk.record.save_notes(talk.extensions) }
+            talk.save_warmed()
+            continue
+        }
+        if prompt is .Warming(mode) {
+            talk.shortening.settings.cache_warming = mode
+            continue
         }
         if prompt is .TakeBack {
             let alone = std.tasks.CancelSource.new()

@@ -307,7 +307,10 @@ that, for an hour at most, and not for organisations with zero data retention. i
 everything again by itself. to always send everything, set `"supportsMessageThreads": false` under `compat`. a gateway that passes
 `thread` on can have it too, with `true`.
 
-serum reads `promptCache` and `compat.supportsReasoningReplay`, and does nothing with them yet. it tells you which when it starts.
+`promptCache` says for how many seconds the provider remembers a prompt, as in `{ "short": 300, "long": 3600 }`. without it serum
+doesn't [keep the cache warm](USING.md) for that model. Anthropic's own models have it already.
+
+serum reads `compat.supportsReasoningReplay` and does nothing with it yet. it tells you so when it starts.
 
 ### tools that keep to their schema
 

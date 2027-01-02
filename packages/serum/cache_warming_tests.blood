@@ -1,0 +1,314 @@
+/// When what the provider remembers is kept warm (pi `test/cache-warmer.test.ts`).
+namespace serum
+
+fn adaptive_claude(short: Option<f64> = .Some(300.0)) -> serum.ai.Model {
+    serum.ai.Model {
+        id: "claude-opus-4-6", api: "anthropic-messages", provider: "anthropic"
+        cost: serum.ai.ModelCost { input: .Some(5.0), output: .Some(25.0), cache_read: .Some(0.5), cache_write: .Some(6.25) }
+        prompt_cache: serum.ai.CacheLife { short, long: if short.is_some() { Option.Some(3600.0) } else { .None } }
+        messages_compat: serum.ai.MessagesCompat { adaptive_thinking: true }
+    }
+}
+
+fn budget_claude() -> serum.ai.Model {
+    serum.ai.Model { id: "claude-haiku-4-5", messages_compat: serum.ai.MessagesCompat {}, ..adaptive_claude() }
+}
+
+fn warm_request(model: Option<serum.ai.Model> = .None, one_off: bool = false, long_cache: bool = false, move reasoning_effort: Option<str> = .None) -> WarmRequest {
+    WarmRequest { model: if model is .Some(one) { one.clone() } else { adaptive_claude() }, context: serum.ai.TranscriptContext { messages: [] }, one_off, long_cache, reasoning_effort, config: LiteLLMConfig {} }
+}
+
+/// A conversation of which the last reply read `tokens`.
+fn warm_facts(tokens: u64 = 100_000, entries: Vec<str> = ["a", "b"]) -> WarmFacts {
+    WarmFacts { provider: "anthropic", model: "claude-opus-4-6", tokens, entries: entries.clone(), asked: entries.len() - 1 }
+}
+
+fn warm_reply(move stop_reason: serum.ai.StopReason = serum.ai.StopReason.Length) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { provider: "anthropic", model: "claude-opus-4-6", stop_reason, usage: serum.ai.Usage { output: 1, cache_read: 100 } }
+}
+
+fn started(mode: WarmMode = .Idle, facts: Option<WarmFacts> = .None, sent: Option<WarmRequest> = .None) -> Warmth {
+    let w = Warmth {}
+    w.learn(mode, if facts is .Some(one) { one.clone() } else { warm_facts() })
+    let request = if sent is .Some(one) { one.clone() } else { warm_request() }
+    w.start(move request, 0)
+    w
+}
+
+/// Goes through what is due at `now`, with what an extension says. Whether a request was sent.
+fn Warmth.goes(mut w: Warmth, now: i64, wanted: Option<bool> = .None, reply: Option<serum.ai.AssistantMessage> = .None) -> bool {
+    let .Some(due) = w.due(now) else { return false }
+    let .Some(_) = w.send(due, wanted, now) else { return false }
+    w.sent(due.id, if reply is .Some(one) { one.clone() } else { warm_reply() }, now)
+    true
+}
+
+test "warming: what is known of the model and the request says whether and when" {
+    let none = serum.ai.RequestOptions {}
+    let long = serum.ai.RequestOptions { long_cache: true }
+    assert serum.ai.prompt_life_ms(adaptive_claude(), none) == .Some(300_000) && serum.ai.prompt_life_ms(adaptive_claude(), long) == .Some(3_600_000)
+    assert serum.ai.prompt_life_ms(adaptive_claude(), serum.ai.RequestOptions { one_off: true }).is_none() && serum.ai.prompt_life_ms(adaptive_claude(.None), none).is_none()
+    assert serum.ai.warming_delay_ms(300_000) == .Some(270_000) && serum.ai.warming_delay_ms(60_000) == .Some(50_000) && serum.ai.warming_delay_ms(10_000).is_none()
+    assert serum.ai.warming_delay_ms(10_001) == .Some(1)
+    let thinks = serum.ai.RequestOptions { reasoning_effort: .Some("medium") }
+    assert !serum.ai.can_be_warmed(budget_claude(), thinks) && serum.ai.can_be_warmed(budget_claude(), none) && serum.ai.can_be_warmed(adaptive_claude(), thinks)
+    assert serum.ai.can_be_warmed(serum.ai.Model { api: "openai-responses", ..budget_claude() }, thinks)
+}
+
+test "warming: a request that pays is sent again, and again after that" {
+    let w = started()
+    assert w.due(269_999).is_none()
+    let due = w.due(270_000) ?? return
+    std.test.assert_eq_str("weighed", "${fixed(due.weighed.miss_cost, 3)} ${fixed(due.weighed.warm_cost * 1000.0, 3)} ${fixed(due.weighed.chance, 2)}", "0.575 50.025 1.00")
+    assert due.weighed.pays && w.due(270_000).is_none()
+    let sent = w.send(due, .None, 270_000) ?? return
+    assert sent.model.id == "claude-opus-4-6"
+    assert w.status(270_001).starts_with("Warming cache (100% continuation probability while agent is running, ")
+    w.sent(due.id, warm_reply(), 271_000)
+    assert w.spent.len() == 1 && w.spent[0].note.is_none() && w.spent[0].usage.cache_read == 100
+    std.test.assert_eq_str("who", "${w.spent[0].model.provider}/${w.spent[0].model.id}", "anthropic/claude-opus-4-6")
+    assert !w.goes(540_999) && w.goes(541_000) && w.spent.len() == 2
+}
+
+test "warming: what was sent before asks for one token, and isn't the conversation's last request" {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let options = serum.ai.warming_options(serum.ai.RequestOptions { session_id: .Some("s"), reasoning_effort: .Some("high"), long_cache: true, marks: true }, stop.token())
+    assert options.max_tokens == 1 && !options.marks && options.thread.is_none() && options.session_id == .Some("s") && options.reasoning_effort == .Some("high") && options.long_cache && options.signal.is_some()
+}
+
+test "warming: one that is late isn't sent, also when an extension took its time" {
+    let w = started()
+    assert w.due(285_001).is_none()
+    std.test.assert_eq_str("late", w.status(285_001), "Inactive (cache refresh deadline missed)")
+    let slow = started()
+    let due = slow.due(285_000) ?? return
+    assert slow.send(due, .Some(true), 285_001).is_none()
+    std.test.assert_eq_str("slow", slow.status(285_001), "Inactive (cache refresh deadline missed)")
+}
+
+test "warming: one that doesn't pay is only sent when an extension wants it" {
+    let small = started(.Idle, .Some(warm_facts(5_000)))
+    assert !small.goes(270_000)
+    std.test.assert_eq_str("small", small.status(270_000), "Stopped (100% continuation probability while agent is running, expected savings $$0.026 < $$0.050 -> stop)")
+    let forced = started(.Idle, .Some(warm_facts(5_000)))
+    assert forced.goes(270_000, .Some(true)) && forced.spent[0].note == .Some("extension override")
+    let vetoed = started()
+    assert !vetoed.goes(270_000, .Some(false)) && vetoed.spent.is_empty()
+    std.test.assert_eq_str("vetoed", vetoed.status(270_000), "Stopped (extension override, 100% continuation probability while agent is running, expected savings $$0.525 >= $$0.050)")
+    let agreed = started()
+    assert agreed.goes(270_000, .Some(true)) && agreed.spent[0].note.is_none()
+    // Nobody knows what it costs.
+    let unknown = started(.Idle, .Some(warm_facts(0)))
+    std.test.assert_eq_str("unknown", unknown.status(0), "Inactive (cache economics unavailable)")
+    assert unknown.weighed().is_none() && !unknown.goes(270_000)
+    std.test.assert_eq_str("still", unknown.status(270_000), "Inactive (cache economics unavailable)")
+}
+
+test "warming: not when it's off, not for every model, and not once the conversation is another" {
+    assert Warmth { mode: .Idle }.status(0) == "Inactive (waiting for first request)"
+    let why: Vec<(str, Warmth)> = [
+        ("cache warming disabled", started(.Off)),
+        ("cache lifetime unavailable", started(.Idle, .Some(warm_facts()), .Some(warm_request(.Some(adaptive_claude(.None)))))),
+        ("cache lifetime unavailable", started(.Idle, .Some(warm_facts()), .Some(warm_request(.Some(adaptive_claude(.Some(10.0))))))),
+        ("request disabled prompt caching", started(.Idle, .Some(warm_facts()), .Some(warm_request(.Some(adaptive_claude()), true)))),
+        ("request cannot be replayed safely", started(.Idle, .Some(warm_facts()), .Some(warm_request(.Some(budget_claude()), false, false, .Some("high"))))),
+    ]
+    for (text, w) in why {
+        std.test.assert_eq_str(text, w.status(0), "Inactive ($text)")
+        assert w.run.is_none()
+    }
+    let moved = started()
+    moved.learn(.Idle, WarmFacts { model: "claude-opus-5", ..warm_facts() })
+    std.test.assert_eq_str("another model", moved.status(0), "Inactive (conversation context changed)")
+    assert !moved.goes(270_000) && moved.run.is_none()
+    let off = started()
+    off.learn(.Off, warm_facts())
+    assert off.run.is_none() && !off.goes(270_000)
+    off.learn(.Idle, warm_facts())
+    std.test.assert_eq_str("on again", off.status(0), "Inactive (cache warming disabled)")
+}
+
+test "warming: after the run only for as long as the user may come back" {
+    let only = started(.Streaming, .Some(warm_facts(400_000)))
+    only.settle(1_000)
+    std.test.assert_eq_str("settled", only.status(1_000), "Inactive (agent run settled)")
+    let w = started(.Idle, .Some(warm_facts(400_000, ["a", "b", "c"])))
+    w.settle(1_000)
+    std.test.assert_eq_str("idle", w.status(1_000), "Decision in 4m 29s (15% continuation probability, expected savings $$0.145 >= $$0.050 -> warm)")
+    // The reply may go, as what was asked for is still there.
+    w.learn(.Idle, warm_facts(400_000, ["a", "b", "d", "e"]))
+    assert w.goes(270_000)
+    let now: i64 = 540_000
+    while w.goes(now) { now += 270_000 }
+    std.test.assert_eq_str("half an hour", w.status(now), "Inactive (30-minute idle safety limit reached)")
+    assert now == 1_890_000 && w.spent.len() == 6
+    w = started(.Idle, .Some(warm_facts(400_000)))
+    w.learn(.Streaming, warm_facts(400_000))
+    w.settle(0)
+    assert w.run.is_none()
+    // A switch to `streaming` ends one that waits.
+    w = started(.Idle, .Some(warm_facts(400_000)))
+    w.settle(0)
+    w.learn(.Streaming, warm_facts(400_000))
+    std.test.assert_eq_str("switched", w.status(0), "Inactive (agent run settled)")
+}
+
+test "warming: a run that takes long is kept warm for an hour, and not for longer once it's over" {
+    let w = started()
+    let (now, times): (i64, u64) = (270_000, 0)
+    while w.goes(now) { now += 270_000; times += 1 }
+    assert times == 13
+    std.test.assert_eq_str("an hour", w.status(now), "Inactive (one-hour safety limit reached)")
+    let late = started()
+    late.settle(1_800_000)
+    std.test.assert_eq_str("late", late.status(1_800_000), "Inactive (30-minute idle safety limit reached)")
+}
+
+test "warming: a conversation that starts otherwise than what was sent isn't kept warm" {
+    for entries in [["a", "x", "c"].to_vec(), ["a"].to_vec()].to_vec() {
+        let w = started(.Idle, .Some(warm_facts(400_000, ["a", "b", "c"])))
+        w.settle(0)
+        w.learn(.Idle, warm_facts(400_000, entries))
+        std.test.assert_eq_str("changed", w.status(0), "Inactive (conversation context changed)")
+        assert !w.goes(270_000)
+    }
+    let w = started(.Idle, .Some(WarmFacts { is_rewritten: true, ..warm_facts(400_000) }))
+    w.settle(0)
+    std.test.assert_eq_str("summed up", w.status(0), "Inactive (conversation context changed)")
+}
+
+test "warming: a new request takes the place of the one before, and one that failed isn't in the session" {
+    let w = started()
+    let due = w.due(270_000) ?? return
+    assert w.send(due, .None, 270_000).is_some()
+    w.start(warm_request(), 270_500)
+    w.sent(due.id, warm_reply(), 271_000)
+    assert w.spent.is_empty() && w.due(540_000).is_none() && w.due(540_500).is_some()
+    for reason in [serum.ai.StopReason.Error, serum.ai.StopReason.Aborted] {
+        let failed = started()
+        assert failed.goes(270_000, .None, .Some(warm_reply(reason.clone()))) && failed.spent.is_empty() && failed.due(540_000).is_some()
+    }
+}
+
+test "warming: what the user reads" {
+    std.test.assert_eq_str("now", time_until(5, 5), "Decision now")
+    std.test.assert_eq_str("soon", time_until(222_000, 0), "Decision in 3m 42s")
+    std.test.assert_eq_str("hour", time_until(3_600_000, 0), "Decision in 1h")
+    std.test.assert_eq_str("parts", time_until(1, 0), "Decision in 1s")
+    std.test.assert_eq_str("cost", warmed_notice(0.02949725, .Some("extension override")), "Cache warmed (extension override): $$0.029497")
+    std.test.assert_eq_str("short", warmed_notice(0.05, .None), "Cache warmed: $$0.050")
+    std.test.assert_eq_str("middle", warmed_notice(1.0521, .None), "Cache warmed: $$1.0521")
+    std.test.assert_eq_str("less", dollars(0.0 - 0.01), "-$$0.010")
+}
+
+/// Asks for a command that takes a while, and answers once that is done. Keeps what each request was, and whether extensions had
+/// their say in it.
+layer Wire.Slowly(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let warms = request.body.contains("tokens\":1,") || request.body.contains("tokens\":1}")
+        let ends = request.body.contains("\"role\":\"tool\"")
+        let kind = if warms { "warm" } else if ends { "end" } else { "ask" }
+        asked.with_mutex { mut all => all.push("$kind ${header_sent(request, "x-mine")} ${request.body.contains("\"user\":\"me\"")}") }
+        on_head(serum.ai.WireHead { status: 200 })
+        let turn = if warms || ends { cached_turn("stop", 100_000, 99_000) } else { canned_bash_turns("sleep 2")[0].clone() }
+        if !warms && !ends {
+            let last = turn.len() - 1
+            turn[last] = "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":100000,\"completion_tokens\":1,\"total_tokens\":100001}}\n\n"
+            turn.push(sse("[DONE]"))
+        }
+        for chunk in turn { let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() }) }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "warming: while a tool works the last request goes out again, as long as extensions let it, and the session says what it cost" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let temp = std.r#test.TempDir.with_prefix("serum-warms")?
+        defer { let _ = try temp.close() }
+        let agent = "${temp.path()}/.serum/agent"
+        std.sys.Fs.make_dir_all(agent)?
+        std.sys.write_text("$agent/models.json", r#"{"providers":{"mine":{"baseUrl":"https://fake.test","api":"openai-completions","apiKey":"k","models":[{"id":"m","promptCache":{"short":10.1},"cost":{"input":5,"output":25,"cacheRead":0.5,"cacheWrite":6.25}}]}}}"#)?
+        for (settings, extensions, want) in [
+            ("{}", ["packages/extensions/fixtures/warms.ts"].to_vec(), "ask 1 true, warm 1 true, warm 1 true, end 1 true"),
+            ("{}", [], "ask  false, warm  false, end  false"),
+            (r#"{"cacheWarming":"off"}"#, [], "ask  false, end  false"),
+        ] {
+            std.sys.write_text("$agent/settings.json", settings)?
+            let asked: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let (out, err) = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", temp.path()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Slowly(asked), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                assert run(RunOptions { prompt: "go", mode: "json", no_mcp: true, overrides: LiteLLMConfig { model: "mine/m" }, session: SessionAsk { unsaved: true }, extensions: extensions.clone() })? == 0
+                (std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+            }
+            let all = asked.with_mutex { all => all.clone() }
+            let warmed = all.filter({ one => one.starts_with("warm") }).len()
+            // With so short a life and nobody to stop it, there are many.
+            if extensions.is_empty() { all.dedup() }
+            std.test.assert_eq_str("asked", std.text.join(all, ", "), want)
+            let saved = out.lines().filter { line => line.contains("\"entry_appended\"") && line.contains("\"kind\":\"cache_warm\"") }
+            assert saved.len() == warmed
+            if extensions.is_empty() { continue }
+            assert saved[0].contains("\"provider\":\"mine\"") && !saved[0].contains("\"note\"")
+            for n in 1..=3 { assert err.contains("cache_warming_decision $n warm 1 true") }
+            // Once for each time they were asked, and all four requests had an answer.
+            assert times(err, "no idea") == 3 && times(err, "response 200") == 4
+        }
+    }
+}
+
+test "warming: what a conversation says of itself" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let lines: Vec<str> = [
+            r#"{"type":"session","version":3,"id":"01a2d0d4-1b94-74c9-91a2-3181a5bd574b","timestamp":"2027-01-01T10:38:11.349Z","cwd":"/w"}"#,
+            r#"{"type":"message","id":"a0000001","parentId":null,"timestamp":"2027-01-01T10:38:11.352Z","message":{"role":"user","content":"one","timestamp":1}}"#,
+            r#"{"type":"message","id":"a0000002","parentId":"a0000001","timestamp":"2027-01-01T10:38:11.353Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"api":"x","provider":"p","model":"m","usage":{"input":1,"output":7,"cacheRead":20,"cacheWrite":300,"totalTokens":328,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}"#,
+            r#"{"type":"custom","id":"a0000003","parentId":"a0000002","timestamp":"2027-01-01T10:38:11.354Z","customType":"note","data":1}"#,
+            r#"{"type":"context_edit","id":"a0000004","parentId":"a0000003","timestamp":"2027-01-01T10:38:11.355Z","targetId":"a0000001","replacement":{"role":"user","content":"two","timestamp":1}}"#,
+        ]
+        let model = serum.ai.Model { provider: "p", id: "m" }
+        for (count, entries, rewritten) in [(4u64, ["a0000001 ", "a0000002 "], false), (5, ["a0000001 a0000004", "a0000002 "], true)] {
+            std.sys.write_text("/one.jsonl", "${std.text.join(lines.slice(0, count), "\n")}\n")?
+            let facts = warm_facts_of(serum.sessions.open_session("/one.jsonl", serum.sessions.Folders { cwd: "/w", agent: "/a" }, .None)?, model)
+            std.test.assert_eq_str("entries", std.text.join(facts.entries, ","), std.text.join(entries.to_vec(), ","))
+            assert facts.tokens == 321 && facts.asked == 1 && facts.is_rewritten == rewritten && facts.provider == "p" && facts.model == "m"
+        }
+    } }
+}
+
+test "warming: one line for the cost of several, until something else comes or the reason changes" {
+    let chat = ChatTranscript {}
+    chat.add_warmed(0.05, .None)
+    chat.add_warmed(0.05, .None)
+    chat.add_warmed(0.05, .Some("extension override"))
+    chat.rows.push(.Warning("other"))
+    chat.add_warmed(0.25, .Some("extension override"))
+    let said = chat.rows.map { row => match row { .Note(text) => text.clone(), .Warning(text) => text.clone(), _ => "?" } }
+    std.test.assert_eq_str("rows", std.text.join(said, "|"), "Cache warmed: $$0.100|Cache warmed (extension override): $$0.050|other|Cache warmed (extension override): $$0.250")
+}
+
+test "warming: /settings goes through the three ways and tells the conversation, and a project has no say" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        for (text, want) in [("{}", WarmMode.Idle), (r#"{"cacheWarming":"off"}"#, .Off), (r#"{"cacheWarming":"streaming"}"#, .Streaming), (r#"{"cacheWarming":"always"}"#, .Idle)] {
+            assert settings_in(text, "s.json").cache_warming == want
+        }
+        let asked = std.sync.Channel.unbounded<ChatCommand>()
+        defer std.sync.Channel.release(move asked)
+        let prompts = asked.sink()
+        defer std.sync.Sink.release(move prompts)
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer { std.sync.Shared.release_mutex_with(move active) { move left => if move left is .Some(open) { std.tasks.CancelSource.close(move open) } } }
+        let s = ChatScreen {}
+        s.preferences.file = .Some("/settings.json")
+        s.open_preferences()
+        s.preferences.query.set_text("cache warming")
+        for want in [WarmMode.Off, .Streaming, .Idle] {
+            s.preferences_key(pressed(terminal.KEY_ENTER))
+            s.tell_notices(prompts, active)
+            let heard = match asked.try_recv() { .Ok(.Warming(mode)) => Option.Some(mode), _ => Option<WarmMode>.None }
+            assert heard == .Some(want) && settings_at("/settings.json").cache_warming == want
+            s.tell_notices(prompts, active)
+            assert asked.try_recv().is_err()
+        }
+    } }
+}
