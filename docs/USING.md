@@ -204,7 +204,8 @@ spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pa
 `/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
 the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
 
-While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+While serum waits for you to sign in somewhere, Ctrl+X copies the address. if it shows a code instead, Enter opens the page
+and copies the code. both stay on the screen, in case you'd rather type it into your phone.
 
 ### branch a conversation
 

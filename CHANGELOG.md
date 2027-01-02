@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
+  Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
+- the questions of such a sign-in keep what you answered before on the screen.
 - Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
