@@ -91,8 +91,9 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## what doesn't, yet
 
-- **signing in to everything.** OpenRouter, ChatGPT, GitHub Copilot, Kimi Code and SuperGrok accounts work. Meta's doesn't.
-- **sharing the screen.** the chat takes the whole terminal while it's open. Pi can also run in the terminal's own scrollback.
+- **signing in to everything.** OpenRouter, ChatGPT, GitHub Copilot, Kimi Code, SuperGrok and Meta are there. Radius takes a key, and Google's
+  AI Ultra plan isn't there.
+- **Windows.** and Termux on Android.
 
 ## try it
 
@@ -114,8 +115,7 @@ serum --help
 if the installer says its folder isn't on your `PATH`, add the line it prints to your shell's profile and open a new
 terminal before the second command.
 
-[the script](install.sh) checks what it downloads and asks for no password. the `grep` and `find` tools also want
-`ripgrep` and `fd` on your `PATH`. later, `serum update` gets the newest release.
+[the script](install.sh) checks what it downloads and asks for no password. later, `serum update` gets the newest release.
 [more on that](docs/USING.md#keep-it-fresh), and on how to remove it.
 
 then type `serum`, and `/login` once it's open. It asks for a provider and its key, and picks a model. Say something.

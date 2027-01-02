@@ -81,6 +81,41 @@ test "Kimi Code is signed in to the same way, at another place if the user names
     }
 }
 
+const META_CODE: str = r#"{"device_code":"dev","user_code":"ABCD-1234","verification_uri":"https://auth.meta.com/oauth/device/","verification_uri_complete":"https://auth.meta.com/oauth/device/?code=ABCD-1234","interval":5,"expires_in":600}"#
+const META_PERSON: str = r#"{"access_token":"identity","token_type":"Bearer"}"#
+
+test "Meta says who signed in, and gives a key for that" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let (ended, asked, shown) = code_trial(.Meta, [(200, META_CODE), (400, "{\"error\":\"authorization_pending\"}"), (200, META_PERSON), (200, "{\"api_key\":\"LLM|new\"}")])
+        std.test.assert_eq_str("ended", ended, "LLM|new identity")
+        std.test.assert_eq_str("shown", shown, "https://auth.meta.com/oauth/device/?code=ABCD-1234 ABCD-1234|done")
+        let form = "https://auth.meta.com/oidc/device/token/ grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&client_id=$META_APP&device_code=dev"
+        let want = ["0 https://auth.meta.com/oidc/device/authorization/ client_id=$META_APP", "5 $form", "10 $form", "10 https://api.meta.ai/muse-code/key {}"]
+        std.test.assert_eq_str("asked", std.text.join(asked, "\n"), std.text.join(want.to_vec(), "\n"))
+
+        // One good address is enough, and the other is never shown.
+        for (code, page) in [
+            (META_CODE.replace("https://auth.meta.com/oauth/device/?", "javascript:x?"), "https://auth.meta.com/oauth/device/"),
+            (META_CODE.replace("\"https://auth.meta.com/oauth/device/\"", "5"), "https://auth.meta.com/oauth/device/?code=ABCD-1234"),
+            (META_CODE.replace(",\"expires_in\":600", ""), "https://auth.meta.com/oauth/device/?code=ABCD-1234"),
+        ] { std.test.assert_eq_str(code, code_trial(.Meta, [(200, code.clone()), (200, META_PERSON), (200, "{\"api_key\":\"k\"}")]).2, "$page ABCD-1234|done") }
+        let (untrusted, _, nothing) = code_trial(.Meta, [(200, META_CODE.replace("https://", "file://"))])
+        std.test.assert_eq_str("no good address", "$untrusted$nothing", "Untrusted verification URI in Meta OAuth response")
+
+        for (status, body, want) in [
+            (400u16, "{\"error\":\"access_denied\"}", "Meta device authorization was denied"),
+            (400, "{\"error\":\"expired_token\"}", "Meta device code expired. Log in again for a new one"),
+            (200, "{\"refresh_token\":\"x\"}", "Meta device token polling failed (HTTP 200)"),
+            (500, META_PERSON, "Meta device token polling failed (HTTP 500)"),
+        ] { std.test.assert_eq_str(body, code_trial(.Meta, [(200, META_CODE), (status, body.clone())]).0, want) }
+        for (status, body, want) in [
+            (403u16, "{\"detail\":\"no\"}", "Meta API key request failed (HTTP 403)"),
+            (200, "{\"require_payment\":true,\"action_url\":\"https://dev.meta.ai/billing\"}", "Meta did not issue an API key. Complete setup at https://dev.meta.ai/billing"),
+            (200, "{\"api_key\":\"\",\"action_url\":\"file:///x\"}", "Meta did not issue an API key."),
+        ] { std.test.assert_eq_str(body, code_trial(.Meta, [(200, META_CODE), (200, META_PERSON), (status, body.clone())]).0, want) }
+    }
+}
+
 test "a page that isn't a web page is never shown" {
     provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
         for page in ["file:///etc/passwd", "javascript:alert(1)", "http://accounts.x.ai/device"] {
@@ -125,9 +160,11 @@ test "the tokens of xAI and Kimi Code are read as pi reads them" {
     let kimi = CodeService.Kimi(KIMI_HOST)
     assert kimi.tokens(200, GOOD_TOKENS, 1_000)?.ends_at == 3_601_000
     for body in ["{\"access_token\":\"a2\",\"expires_in\":5}", "{\"access_token\":\"a2\",\"refresh_token\":\"r2\"}", "[]"] { assert (try kimi.tokens(200, body, 0, "r0")).is_err() }
-    for (service, status, body, want) in [(xai.clone(), 400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"revoked\"}", "invalid_grant"), (kimi.clone(), 401, "{}", "invalid_grant"), (kimi, 403, "{}", "invalid_grant"), (xai.clone(), 401, "{}", "")] {
+    for (service, status, body, want) in [(xai.clone(), 400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"revoked\"}", "invalid_grant"), (kimi.clone(), 401, "{}", "invalid_grant"), (kimi, 403, "{}", "invalid_grant"), (CodeService.Meta, 401, "{}", "invalid_grant"), (CodeService.Meta, 403, "{}", "invalid_grant"), (CodeService.Meta, 500, "{}", ""), (CodeService.Meta, 200, "{}", ""), (xai.clone(), 401, "{}", "")] {
         let _ = service.tokens(status, body, 0, "r0") catch { NoTokens { code, .. } => { std.test.assert_eq_str(body, code, want); continue } }
         std.test.assert_msg(false, "$status was good")
     }
+    let key = CodeService.Meta.tokens(200, "{\"api_key\":\"k\"}", 1_000, "identity")?
+    assert key.access == "k" && key.refresh == "identity" && key.ends_at == 86_401_000
     std.test.assert_eq_str("renewal", xai.renewal(AccountLogin { refresh: "r 1" }), "grant_type=refresh_token&client_id=$XAI_APP&refresh_token=r%201")
 }

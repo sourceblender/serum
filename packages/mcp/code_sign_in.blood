@@ -1,5 +1,5 @@
-/// Signing in to xAI and Kimi Code with a code that is entered in a browser, on this machine or another (pi
-/// `ai/src/auth/oauth/xai.ts` and `kimi-coding.ts`).
+/// Signing in to xAI, Kimi Code and Meta with a code that is entered in a browser, on this machine or another (pi
+/// `ai/src/auth/oauth/xai.ts`, `kimi-coding.ts` and `meta.ts`).
 namespace serum.mcp
 
 const XAI_HOST: str = "https://auth.x.ai"
@@ -10,6 +10,12 @@ const XAI_ENDS_EARLY_MS: u64 = 300_000
 const XAI_USUAL_SECONDS: f64 = 3600.0
 /// How long a code of Kimi's is good for when it doesn't say.
 const KIMI_CODE_SECONDS: f64 = 900.0
+const META_HOST: str = "https://auth.meta.com/oidc/device"
+/// Meta's models want a key. Who is signed in gets one here, and the next one when that ends.
+pub const META_KEYS: str = "https://api.meta.ai/muse-code/key"
+pub const META_KEY_HEADERS: Vec<(str, str)> = [("accept", "application/json"), ("x-api-version", "1.0.0")]
+/// How long such a key is good for. Meta doesn't say.
+const META_KEY_MS: u64 = 86_400_000
 const CODE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
 
 /// Who signs people in with a code.
@@ -18,6 +24,7 @@ pub enum CodeService {
     Xai,
     /// At this address. Anything but [[KIMI_HOST]] was put into the environment by the user.
     Kimi(str),
+    Meta,
 }
 
 /// A code to enter, and where.
@@ -28,14 +35,27 @@ struct CodePage {
     pace: CodePace,
 }
 
-fn CodeService.name(service: CodeService) -> str { if service is .Xai { "xAI" } else { "Kimi Code" } }
+fn CodeService.name(service: CodeService) -> str {
+    match service {
+        .Xai => "xAI",
+        .Kimi(_) => "Kimi Code",
+        .Meta => "Meta",
+    }
+}
 
-fn CodeService.app(service: CodeService) -> str { if service is .Xai { XAI_APP } else { KIMI_APP } }
+fn CodeService.app(service: CodeService) -> str {
+    match service {
+        .Xai => XAI_APP,
+        .Kimi(_) => KIMI_APP,
+        .Meta => META_APP,
+    }
+}
 
 fn CodeService.codes_at(service: CodeService) -> str {
     match service {
         .Xai => "$XAI_HOST/oauth2/device/code",
         .Kimi(host) => "$host/api/oauth/device_authorization",
+        .Meta => "$META_HOST/authorization/",
     }
 }
 
@@ -43,6 +63,7 @@ pub fn CodeService.tokens_at(service: CodeService) -> str {
     match service {
         .Xai => "$XAI_HOST/oauth2/token",
         .Kimi(host) => "$host/api/oauth/token",
+        .Meta => "$META_HOST/token/",
     }
 }
 
@@ -64,12 +85,21 @@ pub fn code_login(service: CodeService, stop: std.tasks.CancelToken) -> AccountL
     Person.show_code(shown.page, shown.code)
     defer Person.done()
     let form: Vec<(str, str)> = [("grant_type", CODE_GRANT), ("client_id", service.app()), ("device_code", shown.device.clone())]
-    wait_for_code<AccountLogin>(shown.pace, stop) {
+    let login = wait_for_code<AccountLogin>(shown.pace, stop) {
         match try service.post(service.tokens_at(), form, stop) {
             .Ok(reply) => service.state_of(reply, unix_ms()),
             .Err(failed) => CodeState.Over(failed.clone()),
         }
     }?
+    if service is .Meta { meta_key(login.refresh, stop)? } else { login }
+}
+
+/// A key for whoever has signed in to Meta as `identity`.
+fn meta_key(identity: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer $identity"), ("content-type", "application/json")]
+    headers.append_cloned(META_KEY_HEADERS)
+    let reply = Desk.send(Ask { url: META_KEYS, headers, body: "{}", limit_ms: DESK_MS * 2 }, stop) catch { failed => if stop.is_cancelled() { fail GaveUp {} } else { fail failed } }
+    CodeService.Meta.tokens(reply.status, reply.body, unix_ms(), identity) catch { NoTokens { why, .. } => fail broken(why) }
 }
 
 fn CodeService.post(service: CodeService, url: str, fields: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {
@@ -82,6 +112,10 @@ fn CodeService.read_page(service: CodeService, reply: Reply) -> CodePage fails {
     let said = json_in(reply.body)
     if !is_fine(reply) { fail broken(service.refusal("device authorization", reply)) }
     let (page, whole) = (text_at(said, "verification_uri"), text_at(said, "verification_uri_complete"))
+    if service is .Meta {
+        // One good address of the two is enough for pi here.
+        if is_web_address(whole) { page = whole.clone() } else if is_web_address(page) { whole = "" }
+    }
     for (field, text) in [("device_code", text_at(said, "device_code")), ("user_code", text_at(said, "user_code")), ("verification_uri", page.clone())] {
         if text.is_empty() { fail broken("Invalid ${service.name()} OAuth response field: $field") }
     }
@@ -92,7 +126,7 @@ fn CodeService.read_page(service: CodeService, reply: Reply) -> CodePage fails {
     let good_for = above_zero(said, "expires_in")
     if good_for.is_none() {
         if service is .Xai { fail broken("Invalid xAI OAuth response field: expires_in") }
-        good_for = .Some(KIMI_CODE_SECONDS)
+        if service is .Kimi(_) { good_for = .Some(KIMI_CODE_SECONDS) }
     }
     CodePage {
         device: text_at(said, "device_code"),
@@ -104,11 +138,16 @@ fn CodeService.read_page(service: CodeService, reply: Reply) -> CodePage fails {
 
 /// What the service says of a code that is being waited for.
 fn CodeService.state_of(service: CodeService, reply: Reply, now_ms: u64) -> CodeState<AccountLogin> {
-    if is_fine(reply) {
+    let said = json_in(reply.body)
+    if service is .Meta {
+        // That only says who it is. The key comes next.
+        let identity = text_at(said, "access_token")
+        if is_fine(reply) && !identity.is_empty() { return CodeState.Done(AccountLogin { refresh: identity }) }
+    } else if is_fine(reply) {
         return try { CodeState.Done(service.tokens(reply.status, reply.body, now_ms)?) } catch { NoTokens { why, .. } => CodeState.Over(broken(why)) }
     }
-    let said = json_in(reply.body)
-    match if reply.status >= 500 { "" } else { text_at(said, "error") } {
+    // Only Meta is believed when it is in trouble, as in pi.
+    match if reply.status >= 500 && !(service is .Meta) { "" } else { text_at(said, "error") } {
         "authorization_pending" => CodeState.Pending,
         "slow_down" => CodeState.SlowDown(above_zero(said, "interval")),
         "access_denied" | "authorization_denied" => CodeState.Over(broken("${service.name()} device authorization was denied")),
@@ -122,13 +161,21 @@ pub fn CodeService.renewal(service: CodeService, login: AccountLogin) -> str {
     form_of([("grant_type", "refresh_token"), ("client_id", service.app()), ("refresh_token", login.refresh.clone())])
 }
 
-/// The tokens in an answer. `before` is the refresh token used for it: xAI doesn't always give a new one.
+/// The tokens in an answer. `before` is the refresh token used for it: xAI doesn't always give a new one, and Meta never does.
 pub fn CodeService.tokens(service: CodeService, status: u16, body: str, now_ms: u64, before: str = "") -> AccountLogin fails { NoTokens } {
     let (reply, said) = (Reply { status, body: body.clone() }, json_in(body))
     if !is_fine(reply) {
-        // Kimi refuses a login that is over in more than one way.
-        let is_over = service is .Kimi(_) && (status == 401 || status == 403)
-        fail NoTokens { code: if is_over { "invalid_grant" } else { text_at(said, "error") }, why: service.refusal("token request", reply) }
+        // Kimi refuses a login that is over in more than one way, and Meta only in these.
+        let is_over = !(service is .Xai) && (status == 401 || status == 403)
+        fail NoTokens { code: if is_over { "invalid_grant" } else { text_at(said, "error") }, why: service.refusal(if service is .Meta { "API key request" } else { "token request" }, reply) }
+    }
+    if service is .Meta {
+        let key = text_at(said, "api_key")
+        if key.is_empty() {
+            let setup = text_at(said, "action_url")
+            fail NoTokens { why: "Meta did not issue an API key.${if is_web_address(setup) { " Complete setup at $setup" } else { "" }}" }
+        }
+        return AccountLogin { access: key, refresh: before.clone(), ends_at: now_ms + META_KEY_MS }
     }
     let (access, refresh) = (text_at(said, "access_token"), text_at(said, "refresh_token"))
     if refresh.is_empty() && service is .Xai && member(said, "refresh_token").is_null() { refresh = before.clone() }

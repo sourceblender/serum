@@ -82,19 +82,22 @@ serum auth logout openai               # forgets it. do this first to change acc
 - OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
   and turns down a made-up login as expected, and that's as far as we got.
 
-a SuperGrok, X Premium or Kimi Code plan works too. here serum shows a code, and you enter it in a browser on any device:
+a SuperGrok, X Premium, Kimi Code or Meta Muse plan works too. here serum shows a code, and you enter it in a browser on any device:
 
 ```sh
 serum auth login xai                   # opens the page. add --no-browser to open it yourself
 serum auth login kimi-coding
+serum auth login meta
 serum auth login xai --api-key         # asks for a key instead
 ```
 
 - serum waits until the code is in, and says so when it ran out or was turned down. Ctrl+C stops it.
-- the login is renewed before it ends. it only goes to `https://api.x.ai` or `https://api.kimi.com`. if `models.json` sends the
+- the login is renewed before it ends. it only goes to `https://api.x.ai`, `https://api.kimi.com` or `https://api.meta.ai`. if `models.json` sends the
   provider somewhere else, use a key.
-- while you're signed in, `XAI_API_KEY` and `KIMI_API_KEY` aren't used.
-- serum has no app ID of its own at xAI and Kimi yet and uses pi's, so their pages may name another program.
+- Meta gives serum a key that lasts a day, and serum asks for the next one by itself. when the sign-in itself is over, serum says so and
+  you sign in again.
+- while you're signed in, `XAI_API_KEY`, `KIMI_API_KEY` and `META_API_KEY` aren't used.
+- serum has no app ID of its own at xAI, Kimi and Meta yet and uses pi's, so their pages may name another program, such as Muse Code at Meta.
 - nobody has signed in with a real plan yet. we tried it against pretend services.
 
 your ChatGPT plan also has the models of OpenAI's Codex. that's a provider of its own, `openai-codex`, with a login of its own:

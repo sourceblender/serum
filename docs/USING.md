@@ -250,8 +250,8 @@ tree without moving the conversation.
 | `bash` | runs a command | yes |
 | `edit` | replaces exact text in a file | yes |
 | `write` | creates a file or overwrites it | yes |
-| `grep` | searches inside files, needs `ripgrep` | no |
-| `find` | finds files by name, needs `fd` | no |
+| `grep` | searches inside files | no |
+| `find` | finds files by name | no |
 | `ls` | lists a folder | no |
 | `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
 | `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
@@ -577,6 +577,10 @@ export default function (pi) {
 
 `SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
 a program around pi, such as `createAgentSession`, isn't.
+
+many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os` and `timers/promises` are there. packages that
+need `node:http`, `node:zlib`, `AsyncLocalStorage` or `Intl` don't work yet, and the error says which one it is. for the web there's
+`fetch()`.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
 take a second or more.
@@ -1382,7 +1386,7 @@ Put this in a file named `Dockerfile.serum`:
 
 ```dockerfile
 FROM debian:12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git
 RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
 ENV PATH="/root/.local/bin:$PATH"
 WORKDIR /workspace
@@ -1446,9 +1450,16 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `Retrying (1/3) in 2s...`, or `trying again in 2 s (1 of 3)` outside the chat | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
 | text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
-| `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
+| `Can't search for the pattern` | nothing. the model asked `grep` for something it can't do, is told what, and tries another way |
 
 to stop a run, press Ctrl-C. the command it was running stops too.
+
+does the chat draw something wrong? record all it writes, and add the file to your issue if nothing in it is private:
+
+```sh
+script -q screen.log serum       # macOS
+script -q -c serum screen.log    # Linux
+```
 
 still stuck? [SUPPORT.md](../SUPPORT.md) says what to put in an issue. leave your keys out of it.
 

@@ -13,10 +13,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Changed
 
 - the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
+- `grep` and `find` don't need `ripgrep` and `fd` anymore. they search with Blood itself, find the same things, and list them in the same order every time. a pattern they can't search for is an error that says why.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
 
+- Many more npm packages work in extensions: Node's streams, `events`, `util`, `assert`, the rest of `fs`, `os` and `process`,
+  `timers/promises` and the web's `WritableStream` and `TransformStream` are there. `execa`, `winston`, `pino` and `fs-extra` are some of them.
+- Sign in to Meta with a Muse plan: `serum auth login meta` or `/login`. Serum shows a code, gets a key that lasts a day, and asks
+  for the next one by itself.
 - Extensions can wait for a program with `execSync`, `execFileSync` and `spawnSync`, and lend it the terminal with `tui.stop()` and
   `tui.start()`. With Pi's example `interactive-shell.ts`, `!vim notes.txt` opens `vim` from the chat.
 - GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
@@ -89,6 +94,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- In extensions, `os.cpus()` on Linux no longer counts one processor too many.
+- In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.
+- In extensions, `fs.open` with a callback gives the number of the open file, as in Node, and not a `FileHandle`.
+- Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again without a
+  value, and one that a `static {}` block sets, came out differently. `??` next to `yield`, minified modules and names in quotes
+  (`export { ui as "left-hand" }`) load too, so packages such as `glob` and `rimraf` work.
 - An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
   what an extension set in `process.env`.
 - An extension's own request to Cloudflare's AI Gateway sends its key where the API wants it, no longer as the gateway's token.

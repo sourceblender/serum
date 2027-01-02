@@ -302,10 +302,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     cancelled.
   - Not here yet: the settings for the shell and the prefix (`ShellOptions` takes both), the `PI_*`
     variables, which need sessions, `!` commands and Windows.
-- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), which runs ripgrep as pi does. 2,000
-  random searches of random folders gave pi's result, details and error. Different on purpose:
-  - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
-    (W67).
+- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), without ripgrep since 2027-01-02
+  (see there). Different on purpose:
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
 - 2026-12-31 — `serum.ai` (`packages/ai/providers.blood`): **the model lists of pi's 21 chat-completions
   providers**, from Ant Ling to Z.AI (pi `packages/ai/catalog` and `src/providers`). Pi's generator reads
@@ -328,9 +326,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
   - `--list-models` shows control characters and marks that turn text around as `?`.
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
-  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
-  error. Different on purpose:
-  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  for. `find` works without fd since 2027-01-02 (see there). Different on purpose:
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
@@ -513,7 +509,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A tool call that ends with another call's id or name is an error. pi gives the first call the
     second one's arguments and runs it. A server that leaves out `output_index`, as llama.cpp has, can
     cause that.
-  - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
+  - Not here yet: a service tier, `tool_choice`, long caching,
     changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
     the notice that a provider dropped reasoning, and the gateways that speak this API.
   - A text block keeps pi's `textSignature`, also in saved chats. A chat that was saved and opened again
@@ -634,7 +630,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
 - 2026-12-31 — `serum.extensions`: **extensions**, the first part (pi `core/extensions/loader.ts`). An extension is
-  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one.
+  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one. Sucrase leaves newer JavaScript
+  alone, since QuickJS knows it, and is changed in one place: it can write names in quotes (`vendor/scripts/bundle.sh`).
   `engine.blood`, `vendor/quickjs/serum_js.c` and the QuickJS beside it are adapted from
   [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4` (`js.blood`, `pi_js.c`), which takes plain
   JavaScript; the lock around the VM is ours. pi's `hello.ts` runs unchanged, also with a live model. Notes:
@@ -1687,6 +1684,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
   - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
+- 2027-01-02 · `packages/extensions/node_more.blood`, `events.blood` and `node_parts.blood`, **Node's streams, `events`, `util`, `assert`
+  and more**, for npm packages in extensions. Streams, `util.inspect`, `util.parseArgs` and `url.parse` are Node's own code, from the
+  packages in `vendor/scripts/bundle_node.ts` (all MIT), changed where Node 24 is newer. The rest is ours, written after Node 24's
+  documentation and answers: `events` with `EventTarget`, the rest of `util`, `assert`, `fs`'s streams, `cp`, `glob`, `opendir` and
+  `statfs`, the rest of `os` and `process`, `timers/promises`, `stream/consumers`, `querystring`, `perf_hooks`,
+  `diagnostics_channel`, the cursor's part of `readline`, and the web's `WritableStream` and `TransformStream`. `AbortSignal` is an
+  `EventTarget`, and a program's `stdin`, `stdout` and `stderr` are streams.
+  - `fixtures/node_streams.txt`, `node_events.txt`, `node_rest.txt` and `node_edges.txt` are what Node 24 answers to about 330 small uses,
+    and Serum's is the same.
+  - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 83 give the same. It was 41 before. The
+    others need `Intl`, `zlib`, an `http` client or `AsyncLocalStorage`.
+  - `NODE_NAMES` lists what Node 24 has in each module. A name that isn't here yet can be imported and says so when it's used. What Node
+    doesn't have either is `undefined`, since packages look around for that.
+  - Different: `process.stdin` gives nothing, because the keys are the chat's. `process.exit` and `chdir` aren't there. An open file's
+    number is only good if the extension opened it. `cp` with `dereference` and `preserveTimestamps` copies as Node does, but files
+    over 128 MiB are refused as everywhere. `util.types.isProxy` is always `false`.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -2467,6 +2480,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
   - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
     `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · From pi's `tui/src/terminal.ts`: nothing for `PI_TUI_WRITE_LOG`, a file with all that the chat writes to the terminal.
+  Blood's `terminal` writes by itself, and nobody can listen. `script`, which macOS and Linux have, records the same bytes
+  ([how](USING.md#when-it-goes-wrong)).
+- 2027-01-02 · Also in `code_sign_in.blood`: **signing in to Meta**, from pi's `ai/src/auth/oauth/meta.ts` at `65caf26a5a`. In 48
+  sign-ins and 5 renewals against a pretend Meta, Serum asks for the same at the same moment as pi 1.12.0, shows the same page and
+  ends with the same login or with none (`parity/record_meta_login.mjs`, `meta_cases_tests.blood`).
+  - The app ID is pi's until Serum has its own. It is the one of Meta's Muse Code.
+  - Different: the key only goes to `https://api.meta.ai`, and the sign-in itself only to where Meta gives out keys.
+  - Different: what Meta answers is never printed whole. pi shows the body when it makes no sense.
 - 2027-01-02 · `packages/mcp/codex_sign_in.blood`: **signing in to OpenAI Codex**, from pi's `ai/src/auth/oauth/openai-codex.ts` at
   `65caf26a5a`, in the browser or with a code, and the provider `openai-codex` with its 11 models from
   `ai/catalog/providers/openai-codex.ts` (`codex_models` in `packages/ai/gpt.blood`). `parity/record_codex_login.py` writes down what
@@ -2496,3 +2518,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
   - Different: messages aren't compressed, which pi's runtime offers the server.
   - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
+- 2027-01-02 — `serum.tools` (`packages/serum/tools/{search,file_search,grep,find}.blood`): **searching with Blood itself**. pi runs
+  ripgrep and fd, and downloads them when they're missing (C129, W67). Serum needs neither and downloads nothing: `grep` and `find`
+  are made of Blood's own packages `walk` and `regex`. Next to ripgrep 15.2.0 and fd 10.5.2, called as pi calls them, 8,000 searches
+  gave the same files and lines: 250 patterns, 130 file globs, ignore files of every kind, hidden files, links, UTF-16, broken UTF-8,
+  long lines and files with NULs. Where they differ:
+  - Results come in the order of their names. ripgrep's and fd's order changes from run to run.
+  - A pattern that `regex` doesn't read is an error that says what is wrong with it. ripgrep refuses the same ones, such as
+    `(?<=a)`, `(a)\1` and `\Z`. Only an unknown class like `[[:foo:]]` is refused here and read as plain characters there.
+    `(?!a)`, for one character, and `\p{^L}` work here and not there.
+  - A file that can't be read is named below the matches. With ripgrep it makes the whole search fail in pi.
+  - In a file that is named and has NULs in it, lines count as in any other file. ripgrep takes each NUL for a line's end.
+    Whether a folder's file with a NUL far inside still shows its first matches can change from run to run there. Here it doesn't.
+  - A glob's `[[:upper:]]` works, and `grep`'s glob `#a` is a name and not a comment.
+  - Files whose name isn't UTF-8 are left out. `read` couldn't open them either.

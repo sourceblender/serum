@@ -85,7 +85,7 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 
 	// --- Serum's part
 	const stopped = (signal, why = "Operation aborted") => { if (signal?.aborted) throw new Error(why); };
-	const here = () => ({ home: os.homedir(), searchPath: process.env.PATH ?? "", tempFolder: os.tmpdir() });
+	const here = () => ({ home: os.homedir(), searchPath: process.env.PATH ?? "", configHome: process.env.XDG_CONFIG_HOME ?? "", tempFolder: os.tmpdir() });
 	// A result as the tool gives it. `given` is a file that Serum can't reach itself.
 	const inSerum = async (tool, args, cwd, signal, more, onUpdate) => {
 		const answer = await ask("tool", { options: { tool, args, cwd, ...here(), ...more } }, [signal], onUpdate);
@@ -449,63 +449,20 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 	Object.assign(all, { createCodingTools: several(["read", "bash", "edit", "write"]), createReadOnlyTools: several(["read", "grep", "find", "ls"]), createLocalBashOperations, withFileMutationQueue });
 
 	// --- node:events and node:child_process
-	class EventEmitter {
-		#heard = new Map();
-		on(name, run) { this.#heard.set(name, [...(this.#heard.get(name) ?? []), { run }]); return this; }
-		once(name, run) { this.#heard.set(name, [...(this.#heard.get(name) ?? []), { run, once: true }]); return this; }
-		off(name, run) {
-			const left = this.#heard.get(name) ?? [], at = left.findLastIndex((one) => one.run === run);
-			if (at >= 0) this.#heard.set(name, left.toSpliced(at, 1));
-			return this;
-		}
-		addListener(name, run) { return this.on(name, run); }
-		removeListener(name, run) { return this.off(name, run); }
-		removeAllListeners(name) { if (name === undefined) this.#heard.clear(); else this.#heard.delete(name); return this; }
-		listenerCount(name) { return (this.#heard.get(name) ?? []).length; }
-		setMaxListeners() { return this; }
-		emit(name, ...args) {
-			const all = this.#heard.get(name) ?? [];
-			if (name === "error" && all.length === 0) throw args[0];
-			for (const one of all) { if (one.once) this.#heard.set(name, this.#heard.get(name).filter((other) => other !== one)); one.run.apply(this, args); }
-			return all.length > 0;
-		}
-	}
+	const { EventEmitter } = __events, streams = () => __nodeMore("stream");
 	// What one throws that hears of something is told like anything else that goes wrong beside a call.
 	const tell = (what, ...rest) => { try { what.emit(...rest); } catch (error) { trouble(error); } };
-	class Output extends EventEmitter {
-		#early = [];
-		#encoding;
-		#left = Buffer.alloc(0);
-		#isOver = false;
-		on(name, run) { super.on(name, run); if (name === "data") queueMicrotask(() => { for (const data of this.#early.splice(0)) tell(this, "data", data); }); return this; }
-		setEncoding(encoding) { this.#encoding = encoding; return this; }
-		resume() { return this; }
-		destroy() { this.removeAllListeners(); return this; }
-		give(data) {
-			let out = data;
-			if (this.#encoding) {
-				const all = Buffer.concat([this.#left, data]), whole = /^utf-?8$/i.test(this.#encoding) ? complete(all) : all.length;
-				this.#left = all.subarray(whole);
-				out = all.subarray(0, whole).toString(this.#encoding);
-			}
-			if (out.length === 0) return;
-			if (this.listenerCount("data") > 0 && this.#early.length === 0) tell(this, "data", out); else this.#early.push(out);
-		}
-		end() {
-			if (this.#left.length && this.#encoding) this.#early.push(this.#left.toString(this.#encoding));
-			if (this.listenerCount("data") > 0) for (const data of this.#early.splice(0)) tell(this, "data", data);
-			this.#isOver = true;
-			tell(this, "end");
-			tell(this, "close");
-		}
-		async *[Symbol.asyncIterator]() {
-			for (;;) {
-				while (this.#early.length) yield this.#early.shift();
-				if (this.#isOver) return;
-				await new Promise((resolve) => { const look = setInterval(() => { if (this.#early.length || this.#isOver) { clearInterval(look); resolve(); } }, 5); });
-			}
-		}
-	}
+	// What a program says, as a stream. `give` brings the next piece, and `end` is the end of it.
+	const output = () => {
+		const one = new (streams().Readable)({ read() {} });
+		return Object.assign(one, { give(data) { if (!one.destroyed) one.push(data); }, end() { if (!one.destroyed) one.push(null); } });
+	};
+	// Runs `then` when all of these are over. What nobody reads goes away, as in Node.
+	const whenOver = (all, then) => {
+		let left = all.length;
+		if (left === 0) return then();
+		for (const one of all) { if (one.closed) { if (--left === 0) then(); continue; } one.once("close", () => { if (--left === 0) then(); }); if (one.readableFlowing === null && one.listenerCount("readable") === 0) one.resume(); }
+	};
 	const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGABRT: 6, SIGKILL: 9, SIGUSR1: platformIs("darwin") ? 30 : 10, SIGUSR2: platformIs("darwin") ? 31 : 12, SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15 };
 	function platformIs(name) { return process.platform === name; }
 	const signalName = (code) => Object.keys(SIGNALS).find((name) => SIGNALS[name] === code) ?? `SIG${code}`;
@@ -537,18 +494,19 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 		const child = new ChildProcess(), typed = [], later = [];
 		child.spawnfile = command;
 		child.spawnargs = [command, ...args];
-		if (out === "pipe") child.stdout = new Output();
-		if (err === "pipe") child.stderr = new Output();
+		if (out === "pipe") child.stdout = output();
+		if (err === "pipe") child.stderr = output();
 		let id, isClosed = input !== "pipe", isRunning = false, isStopped = !!signal?.aborted;
 		const send = (what) => { if (isRunning) program.tell(id, what); else later.push(what); };
 		child.sends = (number) => send({ signal: number });
 		if (input === "pipe") {
-			child.stdin = Object.assign(new EventEmitter(), {
-				write(data, encoding, done) { send({ write: Buffer.from(data, typeof encoding === "string" ? encoding : undefined).toString("base64") }); (typeof encoding === "function" ? encoding : done)?.(); return true; },
-				end(data, encoding) { if (isClosed) return this; if (data !== undefined && typeof data !== "function") this.write(data, encoding); isClosed = true; send({ close: true }); queueMicrotask(() => tell(this, "finish")); return this; },
-				destroy() { return this.end(); },
+			child.stdin = new (streams().Writable)({
+				write(data, _encoding, done) { send({ write: data.toString("base64") }); done(); },
+				final(done) { isClosed = true; send({ close: true }); done(); },
+				destroy(error, done) { if (!isClosed) { isClosed = true; send({ close: true }); } done(error); },
 			});
 		}
+		child.stdio = [child.stdin, child.stdout, child.stderr];
 		const begin = async () => {
 			const line = shell ? [command, ...args].join(" ") : undefined;
 			const started = program.start({
@@ -577,10 +535,12 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 			}
 			child.stdout?.end();
 			child.stderr?.end();
-			tell(child, "close", child.exitCode, child.signalCode);
+			whenOver([child.stdout, child.stderr].filter(Boolean), () => tell(child, "close", child.exitCode, child.signalCode));
 		};
 		const finish = ({ code, signal: number }) => {
 			if (number) child.signalCode = signalName(number); else child.exitCode = code;
+			// Nobody reads it any more.
+			child.stdin?.destroy();
 			tell(child, "exit", child.exitCode, child.signalCode);
 		};
 		// A program is there before it's stopped, as in Node.
@@ -621,23 +581,8 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 		return Object.assign(result, { child });
 	};
 	const custom = Symbol.for("nodejs.util.promisify.custom");
+	for (const name of ["setTimeout", "setImmediate"]) Object.defineProperty(globalThis[name], custom, { configurable: true, get: () => __nodeMore("timers/promises")[name] });
 	for (const run of [exec, execFile]) Object.defineProperty(run, custom, { value: promised(run) });
-	const promisify = (run) => run[custom] ?? ((...args) => new Promise((resolve, reject) => run(...args, (error, value) => error ? reject(error) : resolve(value))));
-	promisify.custom = custom;
-	EventEmitter.EventEmitter = EventEmitter;
-	// --- Files and lines as they come. A file is read at once, and given from there.
-	fs.createReadStream = (file, options) => {
-		const { encoding, start = 0, end } = typeof options === "string" ? { encoding: options } : options ?? {}, stream = new Output();
-		stream.path = file;
-		if (encoding) stream.setEncoding(encoding);
-		fs.readFile(file, (error, data) => {
-			if (error) { tell(stream, "error", error); return tell(stream, "close"); }
-			tell(stream, "open");
-			stream.give(data.subarray(start, end === undefined ? undefined : end + 1));
-			stream.end();
-		});
-		return stream;
-	};
 	// --- Files that somebody else changes. Serum looks at them again and again.
 	const look = (at, call) => {
 		try {
@@ -705,6 +650,13 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 		Object.defineProperties(one, { isTTY: { get: () => screen() && true }, columns: { get: () => screen()?.columns }, rows: { get: () => screen()?.rows } });
 		process[name] = one;
 	}
+	Object.assign(node("node:tty"), { ReadStream: function () { return process.stdin; }, WriteStream: function (fd) { return fd === 2 ? process.stderr : process.stdout; } });
+	// The terminal's keys are the chat's, so nothing ever comes here.
+	process.stdin = Object.assign(new EventEmitter(), { fd: 0, readable: true, isRaw: false, async *[Symbol.asyncIterator]() {} });
+	Object.defineProperty(process.stdin, "isTTY", { get: () => screen() && true });
+	for (const name of ["setRawMode", "setEncoding", "resume", "pause", "ref", "unref", "unpipe", "destroy"]) process.stdin[name] = () => process.stdin;
+	process.stdin.read = () => null;
+	process.stdin.isPaused = () => true;
 
 	class Interface extends EventEmitter {
 		#lines = [];
@@ -735,7 +687,7 @@ const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trou
 			}
 		}
 	}
-	const readline = { Interface, createInterface: (input, output) => new Interface(input?.input ? input : { input, output }) };
-	return { all, modules: { readline, child_process: { spawn, exec, execFile, ChildProcess, ...waited }, events: Object.assign(EventEmitter, { __esModule: true, default: EventEmitter }), util: { promisify, TextEncoder, TextDecoder } } };
+	const readline = { Interface, ...__nodeMore.cursor, createInterface: (input, output) => new Interface(input?.input ? input : { input, output }) };
+	return { all, modules: { readline, child_process: { spawn, exec, execFile, ChildProcess, ...waited } } };
 };
 "##
