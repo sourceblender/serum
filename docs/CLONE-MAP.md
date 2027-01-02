@@ -2328,7 +2328,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
-  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+  - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
+    analytics and never asks, and `enableAnalytics` does nothing (C131, C406, T257).
 - 2027-01-02 · `packages/serum/resources/source_info.blood`: **where each extension, skill and prompt came from** (`sourceInfo`),
   from pi's `core/source-info.ts` and `findSourceInfoForPath` in `core/resource-loader.ts` at `65caf26a5a`. The same folders,
   lists and packages in pi 1.12.0 and Serum: 30 files with the same `source`, `scope`, `origin`, `baseDir` and `changelogPath`.

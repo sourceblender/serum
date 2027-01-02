@@ -308,7 +308,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T254 | matched | Device-code sign-in opens the verification page and copies the code after confirmation, and still works by hand if both fail. | - | ca/login-dialog-device-code | `sign_in_code_tests`, for the sign-ins that extensions bring |
 | T255 | matched | Sign-in dialogs keep earlier answers and instructions visible when a later prompt appears. | - | ca/suite/regressions/5433-extension-oauth-prompt-input | `brought_logins_tests "an extension's sign-in asks in the chat, and what it showed stays with each question"`, `sign_in_code_tests` |
 | T256 | matched | The Hugging Face search in `/llama` keeps the browsed model selected and accepts a typed owner/repository. | - | ca/llama-ui | `llama_page_tests "the browsed model stays selected when the next search lands, and the best match is when nobody browsed"`, `llama_page_tests "a repository typed in full counts until the user browses"` |
-| T257 | todo | First-run setup asks for the analytics opt-in and can be cancelled with Escape. | - | ca/first-time-setup, ca/first-time-setup-fork | only with experimental features, default agent dir and no settings.json |
+| T257 | different | First-run setup asks for the analytics opt-in and can be cancelled with Escape. | - | ca/first-time-setup, ca/first-time-setup-fork | As C131: Serum has no usage analytics and never asks |
 
 ## Settings screen
 
@@ -469,7 +469,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T355 | matched | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | run in tmux 3.8b with `csi-u` |
 | T356 | matched | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | run in tmux 3.8b with `extended-keys-format xterm`, which is what 3.2 to 3.4 send |
 | T357 | matched | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | serum/terminal_keys_tests "keys: tmux, Zellij and screen are told apart from a terminal", and run in a real terminal |
-| T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug. Left: try Serum in tmux 3.6, and say in docs/USING.md what helps |
+| T358 | matched | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | Pi 1.12.0 and Serum 0.2.0 in tmux built from source, inside a terminal that answers in pieces, as over a slow connection: the text shows up in both with tmux 3.6, 3.6a and 3.6b, and in neither with 3.4 and 3.7. docs/USING.md says to upgrade |
 
 ## Termux
 
