@@ -524,7 +524,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 append_chat_lines(mut lines, serum.tools.tool_display_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => screen.append_tool(mut lines, mut painted, tool, at, width),
-            TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts),
+            TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts, screen.bindings.hint("app.tools.expand")),
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
             TranscriptRow.Warning(text) => paint_lines(mut lines, mut painted, text, width, screen.look.style(.Warning)),
             TranscriptRow.News(text) => {
@@ -1033,6 +1033,8 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         if screen.select_mouse(event, std.sys.Clock.now()) {
             if !screen.selection.clicked_link.is_empty() {
                 open_web_page(screen.selection.clicked_link)
+            } else if kind == terminal.MOUSE_RELEASE && screen.selection.is_click() && screen.toggle_fold(screen.selection.anchor.row) {
+                screen.selection = TranscriptSelection {}
             } else if kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
                 let selected = screen.selection.text()
                 if !selected.is_empty() { screen.flash_copy(selected) }
@@ -1632,7 +1634,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
-        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker), ChatInquiry.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
+        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker, talk.place.clone()), ChatInquiry.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
             provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open, mail) }
         }
         // The terminal is the user's again.
@@ -1682,10 +1684,11 @@ fn reopen_prompt(event: ChatEvent, extensions: serum.extensions.Extensions, open
 }
 
 /// The end of a prompt is such an event.
-layer Show.InOrder(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show needs { Show, serum.extensions.Engine, terminal.TermWakeSys } {
+layer Show.InOrder(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, place: serum.tools.Place): Show needs { Show, serum.extensions.Engine, terminal.TermWakeSys, std.sys.Fs } {
     fn show(event: TalkEvent) {
         if event is .Settled { .. } { let _ = bring(extensions, open, output, waker) }
         Show.show(event)
+        preview_edits(event, place)
     }
 }
 
@@ -2587,9 +2590,9 @@ test "terminal tool rows show commands and paths live and after resume" {
         }))
     }
     app.draw { mut view => draw_chat(mut screen, mut view) }
-    assert app.contains("bash · printf 'checked'")
-    assert app.contains("read · src/example.blood")
-    assert app.contains("edit · src/other.blood")
+    assert app.contains("$$ printf 'checked'")
+    assert app.contains("read src/example.blood")
+    assert app.contains("edit src/other.blood")
 
     let saved: Vec<serum.ai.Message> = [.Assistant(serum.ai.AssistantMessage { content: calls })]
     for result in results {
@@ -2597,10 +2600,11 @@ test "terminal tool rows show commands and paths live and after resume" {
     }
     reset_transcript(mut screen, saved)
     app.draw { mut view => draw_chat(mut screen, mut view) }
-    assert app.contains("bash · printf 'checked'")
-    assert app.contains("read · src/example.blood")
-    assert app.contains("edit · src/other.blood")
-    assert app.contains("edit finished")
+    assert app.contains("$$ printf 'checked'")
+    assert app.contains("read src/example.blood")
+    assert app.contains("edit src/other.blood")
+    // As in pi, an edit shows what changed and not what the model is told.
+    assert !app.contains("edit finished")
     assert screen.transcript.rows.len() == 4
 }
 
@@ -2616,7 +2620,7 @@ test "extension tool drawing replaces only the parts it supplies and ignores sta
         tool_call_id: "read-1", tool_name: "read", args,
     })
     app.draw { mut view => draw_chat(mut screen, mut view) }
-    assert app.contains("read · src/example.blood")
+    assert app.contains("read src/example.blood")
     let .Some(first_view) = screen.render_job else { fail std.Malformed { at: 0 } }
     let first = first_view.clone()
     assert first.ids == ["read-1"]
@@ -2628,7 +2632,7 @@ test "extension tool drawing replaces only the parts it supplies and ignores sta
     }, active)
     app.draw { mut view => draw_chat(mut screen, mut view) }
     assert app.contains("custom read")
-    assert !app.contains("read · src/example.blood")
+    assert !app.contains("read src/example.blood")
     screen.render_dirty = true
     app.draw { mut view => draw_chat(mut screen, mut view) }
     assert app.contains("custom read")
@@ -2662,7 +2666,7 @@ test "codemode row shows script, nested progress and output in one place" {
     app.draw { mut view => draw_chat(mut screen, mut view) }
     assert app.contains("text('script body')")
     assert app.contains("… read notes.txt")
-    assert app.contains("Elapsed: running")
+    assert !app.contains("Elapsed")
     screen.transcript.mark_tool_start("script", 1_000_000_000)
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     defer std.sync.Shared.release_mutex_with(move active, |move source| {
@@ -2670,7 +2674,7 @@ test "codemode row shows script, nested progress and output in one place" {
     })
     assert show_tree_event(mut screen, .Tick(2_500_000_000), active) is .Redraw
     app.draw { mut view => draw_chat(mut screen, mut view) }
-    assert app.contains("Elapsed: 1.5s")
+    assert app.contains("Elapsed 1.5s")
 
     let result = serum.agent.AgentToolResult {
         content: [.Text { text: "Script completed\nWall time 0.4 seconds\nOutput:\n" }, .Text { text: "first line\nsecond line" }],
@@ -2683,7 +2687,7 @@ test "codemode row shows script, nested progress and output in one place" {
     assert app.contains("✓ read notes.txt 37ms")
     assert app.contains("first line") && app.contains("second line")
     assert app.contains("Full output: /tmp/full-script.txt")
-    assert app.contains("Took: 400ms")
+    assert app.contains("Took 0.4s")
     assert !app.contains("Script completed")
     assert screen.transcript.rows.len() == 1
     assert show_tree_event(mut screen, .Tick(3_500_000_000), active) is .None
@@ -2709,7 +2713,7 @@ test "codemode row shows script, nested progress and output in one place" {
     ]
     reset_transcript(mut screen, saved)
     app.draw { mut view => draw_chat(mut screen, mut view) }
-    assert app.contains("text('again')") && app.contains("Wall time 0.4 seconds")
+    assert app.contains("text('again')") && !app.contains("Wall time")
     assert app.contains("✓ read notes.txt 37ms")
 }
 
