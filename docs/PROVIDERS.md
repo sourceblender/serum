@@ -579,7 +579,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
-| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, over plain HTTP. Not yet over WebSocket, and not yet with a sign-in of its own. |
+| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, over a WebSocket or over HTTP with server-sent events. Not yet with a sign-in of its own. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |

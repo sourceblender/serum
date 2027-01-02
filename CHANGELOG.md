@@ -28,7 +28,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
 - A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with. Signing in with
-  ChatGPT for it isn't there yet.
+  ChatGPT for it isn't there yet. It keeps a WebSocket open and only sends what is new. If that fails, it goes on over HTTP.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
 - Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
@@ -85,6 +85,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Bedrock asked again.
 - Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- With `app.clear` on another key, Ctrl+C no longer closes the chat at the first press. The line on screen names the key that stops an answer.
+- `/hotkeys` shows your own key for `app.interrupt`. It always said Escape.
+- When a gateway is on plain `http://` or a private network, the message says to add `--allow-http` or `--allow-private`.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
