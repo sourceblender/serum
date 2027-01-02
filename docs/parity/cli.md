@@ -139,7 +139,7 @@ See [README.md](README.md) for how to read and update a row.
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
 | C111 | matched | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | serum/opening_tests "options of extensions: the help has them, and says what's wrong first", serum/command_line_tests |
-| C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
+| C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | `serum/command_line_tests` and `scripts/try_install.py` check the CLI and installed release version. |
 | C113 | matched | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | serum/opening_tests "options of extensions: they get what the command line says, and Serum knows which there are" |
 | C114 | matched | Rejects unknown short options with an error. | cli.md:225 | - | As C59 |
 

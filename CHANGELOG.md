@@ -10,6 +10,14 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
+Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
+`serum chat` and `serum run` commands still work. This release adds session management in the chat,
+live theme and Git branch updates, and more ways to customize the editor and tool output.
+
+Serum is still early pre-alpha. It has no built-in sandbox.
+
 ### Added
 
 - Claude works without a key on a server that has an identity, by workload identity federation.
