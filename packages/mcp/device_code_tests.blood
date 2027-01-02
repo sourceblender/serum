@@ -1,0 +1,55 @@
+/// pi `ai/test/oauth-device-code.test.ts`, on a clock that doesn't make anybody wait.
+namespace serum.mcp
+
+/// When the service was asked, in milliseconds, and how it ended. `states` are what it says, one after another.
+fn polled(pace: CodePace, states: Vec<CodeState<str>>, stop_after_ms: i64 = 0) -> str {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        scope {
+            let stop = over.token()
+            let waiting = fork { answers_of(pace, states, stop) }
+            if stop_after_ms > 0 {
+                std.sys.Clock.sleep(std.time.millis(stop_after_ms))
+                over.cancel()
+            }
+            waiting.join_ok()
+        }
+    }
+}
+
+fn answers_of(pace: CodePace, states: Vec<CodeState<str>>, stop: std.tasks.CancelToken) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now()
+    let times: Vec<str> = []
+    let ended = wait_for_code<str>(pace, stop) {
+        times.push("${(std.sys.Clock.now() - began) / 1_000_000}")
+        states.get_cloned(times.len() - 1) ?? CodeState.Pending
+    } catch {
+        GaveUp {} => "gave up",
+        Failed { why, .. } => "failed: $why",
+    }
+    "${std.text.join(times, " ")} | $ended"
+}
+
+test "a code is asked about at the pace that the service wants" {
+    let pace = CodePace { interval: .Some(2.0), expires_in: .Some(30.0) }
+    std.test.assert_eq_str("at once", polled(pace, [.Pending, .Done("token")]), "0 2000 | token")
+    std.test.assert_eq_str("waits first", polled(CodePace { waits_first: true, ..pace.clone() }, [.Done("token")]), "2000 | token")
+    std.test.assert_eq_str("no pace", polled(CodePace {}, [.Pending, .Done("token")]), "0 5000 | token")
+    std.test.assert_eq_str("never faster than once a second", polled(CodePace { interval: .Some(0.01) }, [.Pending, .Done("token")]), "0 1000 | token")
+}
+
+test "a service that says slow down is asked less often" {
+    let pace = CodePace { interval: .Some(2.0), expires_in: .Some(900.0) }
+    std.test.assert_eq_str("five seconds more", polled(pace, [.SlowDown(.None), .Pending, .Done("token")]), "0 7000 14000 | token")
+    std.test.assert_eq_str("its own pace", polled(pace, [.SlowDown(.Some(30.0)), .Done("token")]), "0 30000 | token")
+    std.test.assert_eq_str("no pace at all", polled(pace, [.SlowDown(.Some(0.0)), .Done("token")]), "0 7000 | token")
+}
+
+test "a code that ran out, was turned down or is no longer wanted ends the wait" {
+    let pace = CodePace { interval: .Some(2.0), expires_in: .Some(5.0) }
+    std.test.assert_eq_str("ran out", polled(pace, []), "0 2000 4000 | failed: Device flow timed out")
+    assert polled(pace, [.SlowDown(.None)]).starts_with("0 | failed: Device flow timed out after one or more slow_down responses.")
+    std.test.assert_eq_str("turned down", polled(pace, [.Pending, .Over(Failed { reason: Reason.Refused, why: "it was denied" })]), "0 2000 | failed: it was denied")
+    std.test.assert_eq_str("stopped", polled(CodePace { interval: .Some(5.0) }, [], 1_500), "0 | gave up")
+}

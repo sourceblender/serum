@@ -82,6 +82,21 @@ serum auth logout openai               # forgets it. do this first to change acc
 - OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
   and turns down a made-up login as expected, and that's as far as we got.
 
+a SuperGrok, X Premium or Kimi Code plan works too. here serum shows a code, and you enter it in a browser on any device:
+
+```sh
+serum auth login xai                   # opens the page. add --no-browser to open it yourself
+serum auth login kimi-coding
+serum auth login xai --api-key         # asks for a key instead
+```
+
+- serum waits until the code is in, and says so when it ran out or was turned down. Ctrl+C stops it.
+- the login is renewed before it ends. it only goes to `https://api.x.ai` or `https://api.kimi.com`. if `models.json` sends the
+  provider somewhere else, use a key.
+- while you're signed in, `XAI_API_KEY` and `KIMI_API_KEY` aren't used.
+- serum has no app ID of its own at xAI and Kimi yet and uses pi's, so their pages may name another program.
+- nobody has signed in with a real plan yet. we tried it against pretend services.
+
 in the chat, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
 what is saved and forgets the one you pick. next to each provider it says how it stands: `✓` and where its key comes from,
 `• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
@@ -99,7 +114,7 @@ your default, or else the one the provider is known for. `/model` changes it. on
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
 - saving doesn't try the key out. a llama.cpp server has to answer first, though. Vertex AI can't be saved yet, and only the
-  accounts of OpenRouter and OpenAI can be signed in to.
+  accounts of OpenRouter, OpenAI, xAI and Kimi Code can be signed in to.
 
 is a provider ready, and what is its key?
 
