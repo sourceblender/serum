@@ -302,10 +302,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     cancelled.
   - Not here yet: the settings for the shell and the prefix (`ShellOptions` takes both), the `PI_*`
     variables, which need sessions, `!` commands and Windows.
-- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), which runs ripgrep as pi does. 2,000
-  random searches of random folders gave pi's result, details and error. Different on purpose:
-  - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
-    (W67).
+- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), without ripgrep since 2027-01-02
+  (see there). Different on purpose:
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
 - 2026-12-31 — `serum.ai` (`packages/ai/providers.blood`): **the model lists of pi's 21 chat-completions
   providers**, from Ant Ling to Z.AI (pi `packages/ai/catalog` and `src/providers`). Pi's generator reads
@@ -328,9 +326,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
   - `--list-models` shows control characters and marks that turn text around as `?`.
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
-  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
-  error. Different on purpose:
-  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  for. `find` works without fd since 2027-01-02 (see there). Different on purpose:
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
@@ -401,7 +397,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: text put in the editor while a component has its place stays there. pi brings back what was there before.
   - Different: a question of Serum itself, such as one for a key, comes before any component.
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
-  - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
+  - 2027-01-02: `tui.stop()` comes back once the chat has let go of the terminal, and `tui.start()` gives it back, so pi's own example
+    `interactive-shell.ts` runs `vim` and `less` from the chat, with the same results in both. Ctrl+C is for the program meanwhile.
+  - Different: when nobody gives the terminal back, the chat does go on: at once if the component failed, and otherwise after Ctrl+C.
+    pi ends without a word.
+  - Different: until `tui.stop()`, a program with `stdio: "inherit"` gets nothing of the terminal. In pi it writes over the chat.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
@@ -676,7 +676,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `os`, `url`, `process` and `Buffer`, as far as pi's examples use them. Of 1,084 calls in Node 24 and Serum, 1,077
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
-    128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+    128 MiB is refused. `process.env` is a copy: what an
+    extension sets there, its programs see, and Serum's own tools don't. Programs
+    are looked up in the `PATH` they get, as in Node (`fixtures/pi_own_path.txt`, from pi 1.12.0).
   - `codemode` (`packages/extensions/sandbox.blood`, `prelude.blood`, `packages/serum/codemode.blood`,
     `codemode_output.blood`; pi `packages/codemode/src/sandbox.ts` and `extensions/codemode/{tool,execute}.ts`). The
     sandbox's JavaScript and the reading of a script's options are adapted from
@@ -1326,7 +1328,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
   - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
   - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
-  - Not here: GitHub Copilot, as Serum doesn't have that provider, and newer lists from pi's server.
+  - Not here: newer lists from pi's server.
 - 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
   `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
   real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
@@ -1607,7 +1609,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
     model. pi has one line for both.
   - 2027-01-02: programs run in the extensions' own engine (`packages/extensions/spawned.blood`), so they also do while it loads.
-  - Not there yet: a program connected to a file or to another stream, `fork`, and the functions that wait, such as `execSync`.
+  - 2027-01-02, `packages/extensions/waited.blood` and `vendor/quickjs/serum_run.c`: `execSync`, `execFileSync` and `spawnSync`, after
+    Node's documentation. `fixtures/node_waits.txt` is what Node 24 answers to the same 82 calls, and Serum's is the same. The ten
+    seconds that an extension may compute without a pause don't count while it waits. Different: at most three streams.
+  - Not there yet: `fork`, and `spawn` with a file or another stream.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
   sign-in page has the same parameters in both programs, but for the name of the program.
@@ -1641,20 +1646,30 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from `getApiKey` and with the registry's ends the same in both.
   - Different: an `identity` other than an agent's default is refused by name. Serum says itself who it is.
   - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
-- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
+- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 65 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
-  `core/skills.ts`, `core/tools/edit-diff.ts`, `core/trust-manager.ts`, `cli/args.ts`, `modes/rpc/rpc-client.ts` and
+  `core/skills.ts`, `core/model-resolver.ts`, `core/auth-storage.ts`, `core/resource-loader.ts`, `core/tools/{edit-diff,powershell}.ts`,
+  `core/trust-manager.ts`, `cli/args.ts`, `utils/clipboard.ts`, `modes/rpc/rpc-client.ts` and
   `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
   Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
-  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`).
+  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`). Finding a model, a key and a
+  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_one.txt`).
+  - Serum's own tools decode the pictures of `resizeImage` and `convertToPng`, with pi's rules for sizes and types. Bytes
+    differ, so a low `maxBytes` can end at another size. A limit given as `undefined` counts as left out, where pi encodes the
+    picture again. While an extension loads there is nobody to do it: that waits for `session_start`, and pi doesn't.
   - Different: a component shows its keys also over RPC, where pi leaves the place empty.
   - Not there: what runs a whole session (`createAgentSession`, `AgentSession`, `ModelRuntime`, `main`, the modes), since Serum isn't
-    a library. Not there yet: `resizeImage`, `convertToPng`, `copyToClipboard`, `readStoredCredential`, `loadProjectContextFiles`,
-    the folders of pi's docs, PowerShell's tools and the three functions that make pi's own extensions.
+    a library. Nor what only such a program uses: `createExtensionRuntime`, `discoverAndLoadExtensions`, and the functions that make
+    pi's own extensions. `getDocsPath`, `getExamplesPath`, `getReadmePath` and `getPackageDir` are missing because nothing lies
+    beside Serum's program (C428). Each says so by name when it's used.
+- 2027-01-02 · `packages/extensions/blobs.blood`, **`Blob`, `File` and `FormData`**, written after the standards and Node 24's answers
+  (`fixtures/node_forms.txt`), also as bodies of `fetch`, `Request` and `Response`, with `blob()` and `formData()`. Anthropic's npm
+  package runs on them: pi's example `custom-provider-anthropic` sends the same requests as in pi 1.12.0, but for our prompt.
+  - Different: a `Blob` holds its bytes in memory, also one made of a large file. `stream()` gives them in one piece.
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
-  - Different: `allocUnsafe` gives zeros.
+  - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -1686,8 +1701,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
-  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  Which models take it is the same for all 459 that pi lists for this API, and for GitHub Copilot's since it's here. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-02 · `packages/ai/copilot.blood`, **GitHub Copilot with a token**, from pi's `catalog/providers/github-copilot.ts`,
+  `providers/github-copilot.ts` and `api/github-copilot-headers.ts` at `65caf26a5a`. From the same models.dev list, pi's catalog code
+  makes the same 38 models (`test_data/pi_copilot_models.txt`), and 300 requests over five conversations are those of real pi 1.12.0,
+  headers too. So are its two decision models.
+  - Signing in to it is in `packages/mcp/copilot_sign_in.blood`, see there.
 - 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
   `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
   the model that answered. Anthropic's own list has it for the two models that pi has it for.
@@ -2190,12 +2210,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
     placed once more after the next one. pi writes both at once.
   - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
-  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
   - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
     writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
   - Different: the size of a cell is asked again after the window changed.
-  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode, and pictures that aren't
-    PNG in an extension's own `Image`. Those are a line of text.
+  - iTerm2 draws them between the text in the regular mode only, as in pi. It gets the file as it is.
+  - Different: what an extension draws stays a line of text when a fullscreen chat in iTerm2 is left. pi asks the extension again.
+  - Not there yet: pictures that aren't PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
@@ -2350,7 +2370,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `parity/reconcile_regular_mode.py` does the same in both.
   - The chat is drawn on a page that nobody sees, by the same code as in fullscreen. The conversation goes above that page's prompt.
     Blood's `tui` only reads the keys meanwhile. It has one empty row, where the cursor is.
-  - Different: pictures in iTerm2 are a line of text here too. Kitty's are drawn.
+  - Different: a picture is as far in as the text around it. pi starts it at the edge.
   - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
     the cursor on. Blood doesn't tell that apart from a new size.
 - 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
@@ -2388,8 +2408,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
     has on its regular screen, with the same seven effects.
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Two things around Radius that Serum leaves out.**
+  - Different: the animation that turns pi's logo into Radius's (`easter-egg-radius.ts`). pi 1.12.0 has it switched off, in
+    `RADIUS_INTRO_ENABLED`, and sends `/radius` to the model as a message. So does Serum.
+  - Different: there's no `PI_RADIUS_GATEWAY`. In pi it changes where `/bug` uploads a report. Serum's `/bug` uploads nothing.
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+- 2027-01-02 · `packages/serum/chat_status.blood`: **what the chat says while it waits to ask again, or sums something up**, from
+  pi's `components/status-indicator.ts` at `65caf26a5a`. The words and the countdown are pi's.
+  - Different: it stands on the row below the prompt, where "Running" is, and not in the prompt's upper border. It has no spinner.
+  - Different: the prompt is away while a branch is summed up, as during every move in the tree. pi leaves it there.
+  - Different: a retry that the user stopped ends with "Cancelled". pi says "Retry failed after 2 attempts: Retry cancelled".
 - 2027-01-02 · `packages/ai/codex.blood`: **the API of a ChatGPT plan**, `openai-codex-responses`, from pi's
   `api/openai-codex-responses.ts` at `65caf26a5a`. The address, the account in the token and the words for a used-up plan come from
   [pi-blood's `codex.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex.blood) at `29ad5c4`.
@@ -2397,8 +2426,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
     this API: a second at first, not half a second, and never for a quota that is used up.
   - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
-  - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
-    speak this API, with a token as its key. It was only tried against a local server with a made-up one.
+  - It was only tried against a local server with a made-up token.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
     `reasoningSummary` of an extension's own requests.
   - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
@@ -2413,6 +2441,31 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
+- 2027-01-02 · `packages/mcp/code_sign_in.blood`, `device_code.blood` and `app_ids.blood`: **signing in to xAI and Kimi Code with a
+  code**, from pi's `ai/src/auth/oauth/xai.ts`, `kimi-coding.ts` and `device-code.ts` at `65caf26a5a`. Renewals are in
+  `packages/serum/account_tokens.blood`, with ChatGPT's.
+  - The app IDs are pi's until Serum has its own. All of them are in `app_ids.blood`, and nowhere else.
+  - Different: Serum tells xAI that it's `serum` in `referrer`, where pi says `pi`.
+  - Different: a login only goes to `https://api.x.ai` or `https://api.kimi.com`, as ChatGPT's only goes to OpenAI.
+  - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
+  - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
+    `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · `packages/mcp/codex_sign_in.blood`: **signing in to OpenAI Codex**, from pi's `ai/src/auth/oauth/openai-codex.ts` at
+  `65caf26a5a`, in the browser or with a code, and the provider `openai-codex` with its 11 models from
+  `ai/catalog/providers/openai-codex.ts` (`codex_models` in `packages/ai/gpt.blood`). `parity/record_codex_login.py` writes down what
+  pi 1.12.0 asks for, and the tests hold Serum to it.
+  - The app ID is pi's until Serum has its own (`app_ids.blood`).
+  - Different: Serum tells OpenAI that it's `serum` in `originator`, where pi says `pi`.
+  - Different: what OpenAI answers is never printed whole, since it can have tokens in it. pi shows the body.
+  - Different: the login only goes to `https://chatgpt.com`.
+  - Different: the sign-in in the browser ends after five minutes, as Serum's others do. pi waits for as long as one likes.
+- 2027-01-02 · `packages/mcp/copilot_sign_in.blood`: **signing in to GitHub Copilot**, from pi's `ai/src/auth/oauth/github-copilot.ts` at
+  `65caf26a5a`. In 21 sign-ins and 4 renewals against a pretend GitHub, Serum asks for the same as pi 1.12.0, with the same headers
+  and waits, and ends with the same login or the same error (`copilot_cases_tests.blood`, `test_data/pi_copilot_renewals.jsonl`).
+  - Where requests go is put in with the token, just before they're sent, so a model's `baseUrl` stays the usual one. In pi it changes.
+  - Different: an address in the token that can't be a host is passed over.
+  - Different: pi says "Enabling models..." while it turns them on. Serum says nothing until that's done.
+  - Different: with a plan that has no models at all, `--model` finds none. pi sends the request, and Copilot says no.
 - 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
   pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
   server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed
@@ -2429,3 +2482,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/ai/patience.blood`, and "Transport" in `/settings` (C26). Extensions that answer themselves get both with the
   options, and may ask for both. Each value sent the same as in pi 1.12.0 on a local server, over the same connection.
   - Different: `transport` counts for summaries too. pi makes those with `auto`, whatever the setting says.
+  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
+- 2027-01-02 — `serum.tools` (`packages/serum/tools/{search,file_search,grep,find}.blood`): **searching with Blood itself**. pi runs
+  ripgrep and fd, and downloads them when they're missing (C129, W67). Serum needs neither and downloads nothing: `grep` and `find`
+  are made of Blood's own packages `walk` and `regex`. Next to ripgrep 15.2.0 and fd 10.5.2, called as pi calls them, 8,000 searches
+  gave the same files and lines: 250 patterns, 130 file globs, ignore files of every kind, hidden files, links, UTF-16, broken UTF-8,
+  long lines and files with NULs. Where they differ:
+  - Results come in the order of their names. ripgrep's and fd's order changes from run to run.
+  - A pattern that `regex` doesn't read is an error that says what is wrong with it. ripgrep refuses the same ones, such as
+    `(?<=a)`, `(a)\1` and `\Z`. Only an unknown class like `[[:foo:]]` is refused here and read as plain characters there.
+    `(?!a)`, for one character, and `\p{^L}` work here and not there.
+  - A file that can't be read is named below the matches. With ripgrep it makes the whole search fail in pi.
+  - In a file that is named and has NULs in it, lines count as in any other file. ripgrep takes each NUL for a line's end.
+    Whether a folder's file with a NUL far inside still shows its first matches can change from run to run there. Here it doesn't.
+  - A glob's `[[:upper:]]` works, and `grep`'s glob `#a` is a name and not a comment.
+  - Files whose name isn't UTF-8 are left out. `read` couldn't open them either.

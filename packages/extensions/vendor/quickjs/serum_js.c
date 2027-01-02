@@ -1,8 +1,10 @@
 /* The whole surface between Blood and QuickJS: evaluate code, call one global function with a
- * JSON string, and collect the strings JS passes to __send(). The only other way out is __sys() (serum_sys.c). */
+ * JSON string, and collect the strings JS passes to __send(). The only other ways out are
+ * __sys() (serum_sys.c), __run() (serum_run.c) and __terminal(). */
 #include "quickjs.h"
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -12,8 +14,13 @@ typedef SRWLOCK Lock;
 #define lock_init(l) InitializeSRWLock(l)
 #define lock_take(l) AcquireSRWLockExclusive(l)
 #define lock_give(l) ReleaseSRWLockExclusive(l)
+#define LOCK_NEW SRWLOCK_INIT
+#define nap() Sleep(2)
 #else
 #include <pthread.h>
+#include <unistd.h>
+#define LOCK_NEW PTHREAD_MUTEX_INITIALIZER
+#define nap() usleep(2000)
 typedef pthread_mutex_t Lock;
 #define lock_init(l) pthread_mutex_init(l, NULL)
 #define lock_take(l) pthread_mutex_lock(l)
@@ -21,6 +28,7 @@ typedef pthread_mutex_t Lock;
 #endif
 
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
+JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 struct File;
 void serum_js_close_all(struct File *files);
 
@@ -41,6 +49,7 @@ typedef struct {
     Msg *error;            /* the last exception, "text\x01stack" */
     JSValue recv;          /* what answers go to, once a script took __recv's place */
     struct File *files;    /* what __sys() opened and nobody closed yet */
+    int32_t wish;          /* the number of its __terminal(true), until it gives that back */
 } Vm;
 
 struct File **serum_js_files(JSContext *ctx) { return &((Vm *)JS_GetContextOpaque(ctx))->files; }
@@ -59,6 +68,103 @@ static int on_interrupt(JSContext *ctx, void *opaque) {
     (void)ctx;
     Vm *vm = opaque;
     return atomic_load(&vm->aborted) || (vm->deadline_ms && now_ms() >= vm->deadline_ms);
+}
+
+/* For serum_run.c. Waiting for somebody else isn't computing, so it doesn't count against the script. */
+int serum_js_is_over(JSContext *ctx) { return atomic_load(&((Vm *)JS_GetContextOpaque(ctx))->aborted); }
+
+void serum_js_waited(JSContext *ctx, uint64_t ms) {
+    Vm *vm = JS_GetContextOpaque(ctx);
+    if (vm->deadline_ms) vm->deadline_ms += ms;
+}
+
+/* The terminal of the program. A chat draws on it, and lets go of it while scripts want it for something else. */
+static Lock terminal = LOCK_NEW;
+static int is_drawn, is_lent, wanted;
+/* Grows with every wish, and when the chat starts or ends the lending itself: what was wanted before counts no more. */
+static int32_t wishes, settled;
+static atomic_int running;
+
+void serum_js_running(int change) { atomic_fetch_add(&running, change); }
+
+/* Whether a script waits for a program right now. */
+int32_t serum_js_waits(void) { return atomic_load(&running) > 0; }
+
+static void forget_wishes(void) {
+    wanted = 0;
+    settled = ++wishes;
+}
+
+/* A chat starts to draw, or doesn't any more. */
+void serum_js_drawn(int32_t on) {
+    lock_take(&terminal);
+    is_drawn = on;
+    is_lent = 0;
+    forget_wishes();
+    lock_give(&terminal);
+}
+
+/* The number of the last wish, while somebody wants it. */
+int32_t serum_js_wanted(void) {
+    lock_take(&terminal);
+    int32_t out = is_drawn && wanted > 0 ? wishes : 0;
+    lock_give(&terminal);
+    return out;
+}
+
+void serum_js_lend(void) {
+    lock_take(&terminal);
+    is_lent = 1;
+    lock_give(&terminal);
+}
+
+/* Takes it back, and says 0 when somebody wants it still. With `force` nobody does any more. */
+int32_t serum_js_take_back(int32_t force) {
+    lock_take(&terminal);
+    if (force) forget_wishes();
+    int32_t done = wanted == 0;
+    if (done && !force) is_lent = 0;
+    lock_give(&terminal);
+    return done;
+}
+
+static void give_back(Vm *vm) {
+    if (!vm->wish) return;
+    lock_take(&terminal);
+    if (vm->wish > settled) wanted--;
+    vm->wish = 0;
+    lock_give(&terminal);
+}
+
+/* `__terminal(true)` is back once the chat has let go of it, `__terminal(false)` at once. `__terminal(text, is_error)` writes. */
+static JSValue js_terminal(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    Vm *vm = JS_GetContextOpaque(ctx);
+    if (argc > 1) {
+        size_t len;
+        const char *text = JS_ToCStringLen(ctx, &len, argv[0]);
+        if (!text) return JS_EXCEPTION;
+        FILE *to = JS_ToBool(ctx, argv[1]) ? stderr : stdout;
+        fwrite(text, 1, len, to);
+        fflush(to);
+        JS_FreeCString(ctx, text);
+        return JS_UNDEFINED;
+    }
+    give_back(vm);
+    if (!argc || !JS_ToBool(ctx, argv[0])) return JS_UNDEFINED;
+    uint64_t began = now_ms();
+    lock_take(&terminal);
+    vm->wish = ++wishes;
+    wanted++;
+    for (;;) {
+        int waits = is_drawn && !is_lent && vm->wish > settled;
+        lock_give(&terminal);
+        if (!waits || serum_js_is_over(ctx)) break;
+        nap();
+        lock_take(&terminal);
+    }
+    serum_js_waited(ctx, now_ms() - began);
+    return JS_UNDEFINED;
 }
 
 static int push(Vm *vm, const char *s, size_t len) {
@@ -128,6 +234,7 @@ static int32_t settle(Vm *vm, JSValue v) {
 void serum_js_free(uint64_t h) {
     Vm *vm = (Vm *)(uintptr_t)h;
     if (!vm) return;
+    give_back(vm);
     if (vm->ctx) {
         JS_FreeValue(vm->ctx, vm->recv);
         JS_FreeContext(vm->ctx);
@@ -143,7 +250,7 @@ void serum_js_free(uint64_t h) {
     free(vm);
 }
 
-/* `reaches_out`: JS also gets __sys(). Scripts of the model must not. */
+/* `reaches_out`: JS also gets __sys(), __run() and __terminal(). Scripts of the model must not. */
 uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out) {
     Vm *vm = calloc(1, sizeof *vm);
     if (!vm) return 0;
@@ -163,7 +270,11 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out)
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
-    if (reaches_out) JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
+    if (reaches_out) {
+        JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
+        JS_SetPropertyStr(vm->ctx, g, "__run", JS_NewCFunction(vm->ctx, serum_js_run, "__run", 1));
+        JS_SetPropertyStr(vm->ctx, g, "__terminal", JS_NewCFunction(vm->ctx, js_terminal, "__terminal", 1));
+    }
     JS_FreeValue(vm->ctx, g);
     return (uint64_t)(uintptr_t)vm;
 }

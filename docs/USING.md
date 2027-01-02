@@ -250,8 +250,8 @@ tree without moving the conversation.
 | `bash` | runs a command | yes |
 | `edit` | replaces exact text in a file | yes |
 | `write` | creates a file or overwrites it | yes |
-| `grep` | searches inside files, needs `ripgrep` | no |
-| `find` | finds files by name, needs `fd` | no |
+| `grep` | searches inside files | no |
+| `find` | finds files by name | no |
 | `ls` | lists a folder | no |
 | `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
 | `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
@@ -300,7 +300,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
 | `terminal.imageWidthCells` | how many columns wide they are at most | `60` |
-| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 shows them once you leave the chat | `"auto"` |
+| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 draws them in the chat with `tuiMode` `regular`, and in fullscreen once you leave | `"auto"` |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
@@ -682,7 +682,7 @@ export default function (pi) {
 
 a tool with the name of one of serum's takes its place. there's one for each: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`.
 pi's own [`ssh.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/ssh.ts) runs as it is:
-`serum -e ssh.ts --ssh you@server`. `spawn`, `exec` and `execFile` from `node:child_process` are there as well, if you'd rather do it all yourself.
+`serum -e ssh.ts --ssh you@server`. `node:child_process` is there as well, except `fork`, if you'd rather do it all yourself. an extension can also lend the whole terminal to another program: pi's example `interactive-shell.ts` opens `vim` when you type `!vim notes.txt`.
 
 you can also switch tools at any other time, even from inside a tool:
 
@@ -1384,7 +1384,7 @@ Put this in a file named `Dockerfile.serum`:
 
 ```dockerfile
 FROM debian:12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git
 RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
 ENV PATH="/root/.local/bin:$PATH"
 WORKDIR /workspace
@@ -1445,10 +1445,10 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `http is not allowed` | your gateway is plain `http://`. add `--allow-http`, and `--allow-private` if it's on your own network |
 | `No model given` | add `--model`. `serum --list-models` shows the names |
 | `HTTP 401 from the provider` | the key is wrong or expired |
-| `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
+| `Retrying (1/3) in 2s...`, or `trying again in 2 s (1 of 3)` outside the chat | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
 | text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
-| `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
+| `Can't search for the pattern` | nothing. the model asked `grep` for something it can't do, is told what, and tries another way |
 
 to stop a run, press Ctrl-C. the command it was running stops too.
 

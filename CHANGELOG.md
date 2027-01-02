@@ -13,10 +13,17 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Changed
 
 - the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
+- `grep` and `find` don't need `ripgrep` and `fd` anymore. they search with Blood itself, find the same things, and list them in the same order every time. a pattern they can't search for is an error that says why.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
 
+- Extensions can wait for a program with `execSync`, `execFileSync` and `spawnSync`, and lend it the terminal with `tui.stop()` and
+  `tui.start()`. With Pi's example `interactive-shell.ts`, `!vim notes.txt` opens `vim` from the chat.
+- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
+- Sign in to GitHub Copilot: `serum auth login github-copilot` or `/login`, also at your company's GitHub Enterprise. Serum
+  shows a code, turns on the models that your plan leaves undecided, and lists only those that the plan has.
+- iTerm2 shows pictures between the text in regular mode, also those that extensions draw.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
@@ -24,6 +31,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   The terminal warns when that model switches from membership credits to pay-as-you-go in the same session, and RPC clients are told too.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
+- Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
+  `/login`. Serum shows a code to enter in a browser on any device, and renews the login by itself.
+- OpenAI Codex is a provider, for a ChatGPT Plus or Pro plan: `serum auth login openai-codex` or `/login`, in the browser or with a
+  code (`--no-browser`). It has GPT-5.6 and GPT-6 models and needs no API key.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
@@ -69,17 +80,23 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   hashes and random values.
 - Extensions can import most of `@earendil-works/pi-coding-agent` now: `generateSummary`, `compact` and what goes with them,
   `SessionManager`, `SettingsManager`, `loadSkills`, `parseArgs`, `generateDiffString` and 23 of the chat's components, such as
-  `ToolExecutionComponent` and `TreeSelectorComponent`. `Buffer` has all that Node's has, and `node:fs` can open files and read or
+  `ToolExecutionComponent` and `TreeSelectorComponent`. They can also make a picture smaller, copy text, find a model by a part of
+  its name, and read a project's instructions. `Buffer` has all that Node's has, and `node:fs` can open files and read or
   write parts of them.
+- Extensions can send forms and files: they have `Blob`, `File` and `FormData` now. So npm packages like `@anthropic-ai/sdk` work.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
+  what an extension set in `process.env`.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- While a failed request waits to be made again, the chat counts down and says which keys stop it. It showed the error with a stray
+  `\n` in it. Compaction and branch summaries say how to stop them too.
 - An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
   the first update in place of the result.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,

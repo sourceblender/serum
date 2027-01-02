@@ -88,13 +88,23 @@ const RUNTIME: str = r##"(function (send) {
 		get "pi-tui"() { return __tui().tui; },
 		get "pi-agent-core"() { return core().agent; },
 	};
+	// Serum's own tools decode pictures. Both answer `null` for one that can't be read, as in pi.
+	const pictures = {
+		async smaller(bytes, mimeType, { maxWidth, maxHeight, maxBytes, jpegQuality } = {}) {
+			return await askSerum("smaller", { context: { data: Buffer.from(bytes).toString("base64"), mimeType: mimeType || "image/png" }, options: { maxWidth, maxHeight, maxBytes, jpegQuality } }, []) ?? null;
+		},
+		async asPng(data, mimeType) {
+			if (mimeType === "image/png") return { data, mimeType };
+			return await askSerum("as-png", { context: { data } }, []) ?? null;
+		},
+	};
 	const lazily = (make) => { let made; return () => made ??= make(); };
 	const core = () => __core.start(() => modules["pi-ai"].streamSimple);
 	// Pi's catalog of models has these besides what Serum has written itself.
 	for (const name of ["AI_TELEMETRY_SCHEMA", "ModelsError", "createModels", "createProvider", "mergeHeaders"]) Object.defineProperty(__ai.models, name, { enumerable: true, get: () => modules["pi-ai"][name] });
 	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "CustomEditor", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
 		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
-	for (const name of __core.partNames) if (!Object.hasOwn(__exports, name)) Object.defineProperty(__exports, name, { enumerable: true, get: () => __core.parts((name) => builtin(name, false, true))[name] });
+	for (const name of __core.partNames) if (!Object.hasOwn(__exports, name)) Object.defineProperty(__exports, name, { enumerable: true, get: () => __core.parts((name) => name === "serum:pictures" ? pictures : builtin(name, false, true))[name] });
 	// What Serum has under a name. With `justAsk` only whether there is something, and with `late` what it lacks says so when
 	// it's used.
 	const builtin = (name, justAsk, late) => {
@@ -214,6 +224,23 @@ const RUNTIME: str = r##"(function (send) {
 		waiting.set(++lastAsk, resolve);
 		asks.push(["ask", lastAsk, what, args]);
 	});
+	// What a program gets of the environment, when it isn't just Serum's, and where it lies. Node looks in the `PATH` that the
+	// program gets, which an extension may have changed, and Serum only in its own.
+	const found = { ...__node("node:process").env };
+	// Without a PATH, the system's own folders are searched, as Node does, and never the ones Serum was started with.
+	const around = (command, cwd, env = __node("node:process").env) => {
+		const given = Object.entries({ ...env }).filter(([, value]) => value !== undefined), names = Object.keys(found);
+		if (given.length === names.length && given.every(([name, value]) => String(value) === found[name])) return { command };
+		const rest = { env: given.map(([name, value]) => `${name}=${value}`) }, own = given.find(([name]) => name === "PATH");
+		const folders = own ? String(own[1]) : "/usr/bin:/bin";
+		if (folders === found.PATH || command.includes("/")) return { command, ...rest };
+		const { accessSync, constants, statSync } = __node("node:fs"), { resolve } = __node("node:path");
+		for (const folder of folders.split(":")) {
+			const path = resolve(cwd, folder, command);
+			try { accessSync(path, constants.X_OK); if (statSync(path).isFile()) return { command, path, ...rest }; } catch {}
+		}
+		return { command, isMissing: true, ...rest };
+	};
 	// A program that runs beside the extension. `onPart` hears what comes of it, and `ended` how it ended.
 	const program = {
 		start(options, onPart) {
@@ -221,7 +248,7 @@ const RUNTIME: str = r##"(function (send) {
 				const finish = (value) => resolve(value);
 				finish.partial = onPart;
 				waiting.set(++lastAsk, finish);
-				asks.push(["ask", lastAsk, "spawn", options]);
+				asks.push(["ask", lastAsk, "spawn", { ...options, ...around(options.command, options.cwd, options.env) }]);
 			});
 			return { id: lastAsk, ended };
 		},
@@ -231,7 +258,7 @@ const RUNTIME: str = r##"(function (send) {
 		const { signal, timeout, cwd, maxBuffer } = options ?? {};
 		if (maxBuffer !== undefined && (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > 536870888))
 			throw new RangeError("maxBuffer must be an integer between 0 and 536870888 bytes");
-		const answer = host("exec", { command, args, cwd: cwd ?? facts.cwd, timeout: timeout > 0 ? Math.ceil(timeout) : undefined, maxBuffer });
+		const answer = host("exec", { ...around(command, cwd ?? facts.cwd), args, cwd: cwd ?? facts.cwd, timeout: timeout > 0 ? Math.ceil(timeout) : undefined, maxBuffer });
 		const id = lastAsk, stop = () => { if (waiting.has(id)) asks.push(["unwanted", id]); };
 		if (signal?.aborted) stop();
 		signal?.addEventListener("abort", stop, { once: true });
@@ -304,8 +331,9 @@ const RUNTIME: str = r##"(function (send) {
 	const nothing = () => {};
 	const show = (...change) => { if (facts.mode === "tui") say("show", ...change); };
 	// A component that is open counts as something that waits, so its timers go on.
-	const stage = __stage({ show, complain: (error) => complain(error), command: (name) => named_commands().find(({ typed }) => typed === name), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); }, shortcut: (key) => press([...shortcuts.keys()].find((one) => __tui().tui.matchesKey(key, one))) });
+	const stage = __stage({ show, lend: __terminal, complain: (error) => complain(error), command: (name) => named_commands().find(({ typed }) => typed === name), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); }, shortcut: (key) => press([...shortcuts.keys()].find((one) => __tui().tui.matchesKey(key, one))) });
 	delete globalThis.__stage;
+	delete globalThis.__terminal;
 	const uiOf = (path, over, wait = waitFor) => module("ctx.ui", {
 		select: (title, options, more) => wait("select", title, async () => isRemote() ? askClient(over, "select", { title, options }, more, "value") : (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined),
 		confirm: (title, message, more) => wait("confirm", title, async () => isRemote() ? askClient(over, "confirm", { title, message }, more, "confirmed", false) : (await question(path, over, { kind: "confirm", title: String(title), message: String(message ?? "") }, more)) === true),
@@ -484,9 +512,10 @@ const RUNTIME: str = r##"(function (send) {
 	Object.assign(globalThis, __web.all, { fetch: __web.fetchWith(sendRequest) });
 	delete globalThis.__web;
 	const shed = __toolshed(askSerum, program, __node, __exports, (error) => complain(error), (name, text) => {
+		if (stage.isAway()) return stage.prints(text, name !== "stdout");
 		if (facts.mode === "tui" && name === "stdout") return say("show", "raw", text);
 		if (facts.mode === "tui") logs.push(text.replace(/\n$/, "")); else logs.push({ text });
-	}, () => facts.mode === "tui" ? stage.size() : undefined);
+	}, () => facts.mode === "tui" ? stage.size() : undefined, () => facts.mode !== "tui" || stage.isAway());
 	Object.assign(__exports, shed.all);
 	// Never rejects, as in pi.
 	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
