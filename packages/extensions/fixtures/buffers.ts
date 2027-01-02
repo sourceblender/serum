@@ -42,5 +42,9 @@ export default () => {
 	tried("lengths", () => [["aé", "utf8"], ["abc", "hex"], ["YWJj", "base64"], ["YWI=", "base64"], ["ab", "utf16le"], ["é", "latin1"]].map(([text, kind]: any) => Buffer.byteLength(text, kind)));
 	tried("length of 1", () => Buffer.byteLength(1 as any));
 	tried("text", (bytes) => [bytes.toString("latin1", 3, 6), bytes.toString("hex", -3, 2), bytes.toString("hex", 8, 99), bytes.toString("hex", 5, 2), Buffer.from("aé", "utf16le").toString("ucs2"), bytes.toLocaleString("hex", 0, 2)]);
+	const long = Buffer.from("héllo wörld") as any;
+	tried("slices", () => ["ascii", "base64", "base64url", "latin1", "hex", "ucs2", "utf8"].map((name) => [long[`${name}Slice`](), long[`${name}Slice`](1, 5), long[`${name}Slice`](3, 1)]));
+	for (const [from, to] of [[-1], [2, 99], [99], [13], ["1", "3"]] as any[]) tried("slice", () => long.latin1Slice(from, to));
+	for (const [name, ...args] of [["utf8", "zz", 99], ["utf8", "zz", 1, 99], ["utf8", 5], ["latin1", "é", 2], ["hex", "ffee", 0, 1], ["ucs2", "ab", 4], ["utf8", "€", 11]] as any[]) tried(`${name}Write`, () => { const own = Buffer.from(long) as any; return [own[`${name}Write`](...args), own.toString("hex")]; });
 	tried("of", () => [Buffer.of(1, 2).toString("hex"), Buffer.copyBytesFrom(new Uint16Array([1, 2, 3]), 1, 1).toString("hex"), Buffer.isEncoding("UCS-2"), Buffer.isEncoding("x"), Buffer.poolSize]);
 };
