@@ -56,6 +56,7 @@ export default async function () {
 	] as [string, tls.TlsOptions, tls.ConnectionOptions][]) say(name, ...await pair(serves, asks, (client, peer) => [client.authorized, client.authorizationError && String(client.authorizationError), peer.authorized, String(peer.authorizationError), (peer.getPeerCertificate() as any).subject]));
 	say("asked, not needed", ...await pair({ ...here, requestCert: true, rejectUnauthorized: false, ca: ca.cert }, own, (client, peer) => [client.authorized, peer.authorized, peer.authorizationError, (peer.getPeerCertificate() as any).subject]));
 
+	say("by name, no context", ...await pair({ ...here, SNICallback: (_, done: any) => done(null, {}) }, {}));
 	{ const choose = (name: string, done: any) => name === "bad.test" ? done(new Error("no such name")) : done(null, name === "rsa.test" ? tls.createSecureContext(rsa) : undefined);
 		for (const servername of ["here.test", "rsa.test", "bad.test"]) say("by name", servername, ...await pair({ ...here, SNICallback: choose }, { servername }, (client, peer) => [(client.getPeerCertificate() as any).subject.CN, peer.servername]));
 		const server = tls.createServer(here, (one) => one.end("x")); server.addContext("*.test", rsa); server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -107,6 +108,11 @@ export default async function () {
 		const over = tls.connect({ socket: below, servername: "here.test", ca: ca.cert }); await once(over, "secureConnect"); const where = [over.authorized, over.remotePort === (server.address() as any).port, over.remoteAddress]; over.end("then"); say("over a socket", await text(over), ...where);
 		const early = net.connect((server.address() as any).port, "127.0.0.1"), soon = tls.connect({ socket: early, servername: "here.test", ca: ca.cert }); soon.end("then"); say("over one that isn't there yet", await text(soon)); server.close();
 		const [a, b] = duplexPair(), left = tls.connect({ socket: a, servername: "here.test", ca: ca.cert } as any), right = new tls.TLSSocket(b as any, { isServer: true, ...here }); right.pipe(right); left.write("through "); left.end("a pair"); say("over a stream", await text(left), left.authorized);
+		{ // Through something narrow, both ways at once
+			const [c, d] = duplexPair({ highWaterMark: 1000 }), one = tls.connect({ socket: c, servername: "here.test", ca: ca.cert } as any), other = new tls.TLSSocket(d as any, { isServer: true, ...here });
+			const much = Buffer.alloc(300_000, "0123456789abc"), all: Buffer[] = []; other.pipe(other); one.end(much); for await (const part of one) all.push(part as Buffer); say("through a narrow one", Buffer.concat(all).equals(much));
+		}
+		for (const kind of [{ encoding: "utf8" }, { readableObjectMode: true }] as any[]) { const [c, d] = duplexPair(kind), one = tls.connect({ socket: c, servername: "here.test", ca: ca.cert } as any); d.write("words"); say("over one that speaks words", failed((await once(one, "error"))[0])); d.destroy(); }
 		const upgrade = net.createServer((one) => one.once("data", (what) => { one.write(`ok ${what}`); const safe = new tls.TLSSocket(one, { isServer: true, ...here }); safe.once("secure", () => safe.end("now safe")); })); upgrade.listen(0, "127.0.0.1"); await once(upgrade, "listening");
 		const starts = net.connect((upgrade.address() as any).port, "127.0.0.1"); starts.write("STARTTLS"); const [answer] = await once(starts, "data"); starts.removeAllListeners("data"); const safe = tls.connect({ socket: starts, servername: "here.test", ca: ca.cert }); say("later on", String(answer), await text(safe)); upgrade.close();
 	}
