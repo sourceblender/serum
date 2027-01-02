@@ -8,7 +8,7 @@ struct ReadCall {
 }
 
 /// Writes `text` to `a.txt` in a fresh folder, reads it, and returns the result or the error text.
-fn read_text_file(text: [u8], call: ReadCall) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+fn read_text_file(text: [u8], call: ReadCall) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let dir = std.test.TempDir.with_prefix("serum-read")?
     let place = Place { cwd: dir.path(), home: "/nowhere" }
     let args = "{\"path\":\"${call.path}\""
@@ -20,7 +20,7 @@ fn read_text_file(text: [u8], call: ReadCall) -> std.Result<serum.agent.AgentToo
     }
     args.push("}")
     let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write(std.path.join(dir.path(), "a.txt"), text.to_vec())
-    let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try read_file(schema(args), place, ImageOptions {})
+    let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try read_file(schema(args), place, ImageOptions {}, .None)
     dir.close_quiet()
     match written {
         .Ok(_) => result,
@@ -45,7 +45,7 @@ fn numbered(n: u64) -> str {
 }
 
 test "a file that fits is returned whole, without details" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let r = (read_text_file(std.bytes.of_str("Hello\nLine 2\n"), ReadCall {})?)?
         assert serum.ai.user_block_text(r.content) == "Hello\nLine 2\n"
         assert r.details is std.json.Value.Null
@@ -54,7 +54,7 @@ test "a file that fits is returned whole, without details" {
 }
 
 test "offset and limit pick lines and say how to continue" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let text = std.bytes.of_str(numbered(100))
         let rows = [
             (ReadCall { offset: "99" }, "Line 99\nLine 100"),
@@ -72,7 +72,7 @@ test "offset and limit pick lines and say how to continue" {
 }
 
 test "a file over the line limit is cut, with pi's details" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let r = (read_text_file(std.bytes.of_str(numbered(2500)), ReadCall {})?)?
         let text = serum.ai.user_block_text(r.content)
         assert text.ends_with("\nLine 2000\n\n[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]")
@@ -83,21 +83,21 @@ test "a file over the line limit is cut, with pi's details" {
 }
 
 test "a first line over the byte limit points at bash" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let r = read_text_file(std.bytes.of_str(std.text.repeat("x", 200000)), ReadCall {})?
         assert shown(r) == "[Line 1 is 195.3KB, exceeds 50.0KB limit. Use bash: sed -n '1p' a.txt | head -c 51200]"
     }
 }
 
 test "lines that fill the byte limit exactly are still cut by bytes when more follows" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let r = read_text_file(std.bytes.of_str("${std.text.repeat("x", 51200)}\ny\nz"), ReadCall {})?
         assert shown(r).ends_with("x\n\n[Showing lines 1-1 of 3 (50.0KB limit). Use offset=2 to continue.]")
     }
 }
 
 test "characters split between chunks and invalid bytes decode as in one piece" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // 65535 bytes in short lines, so the next character straddles the first chunk.
         let bytes = std.bytes.of_str(std.text.repeat("abcd\n", 13107))
         bytes.append_cloned(std.bytes.of_str("😀 end\n"))
@@ -109,7 +109,7 @@ test "characters split between chunks and invalid bytes decode as in one piece" 
 }
 
 test "missing files and folders fail with Node's wording" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let missing = shown(read_text_file([], ReadCall { path: "/nowhere/b.txt" })?)
         assert missing == "error: ENOENT: no such file or directory, access '/nowhere/b.txt'"
         let folder = shown(read_text_file([], ReadCall { path: "." })?)
@@ -124,7 +124,7 @@ test "the declarations parse" {
 }
 
 test "an image is attached and named, whatever its extension says" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let png = image.png_encode(plain(1, 1, [255, 0, 0, 255]))?
         let result = read_text_file(png, ReadCall {})?
         let .Ok(read) = result else { fail serum.agent.ToolError { message: shown(result) } }
@@ -138,7 +138,7 @@ test "an image is attached and named, whatever its extension says" {
 }
 
 test "a damaged image is left out with a note" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let png = image.png_encode(plain(9, 9, [255, 0, 0, 255]))?
         let result = read_text_file(png.view_of()[0..40], ReadCall {})?
         assert shown(result) == "Read image file a.txt [image/png]\n[Image omitted: could not be resized below the inline image size limit.]"
@@ -168,11 +168,60 @@ test "a named pipe is opened only once" {
         let script = "mkfifo \"$1/a.txt\" && { printf 'from the pipe' > \"$1/a.txt\" & } > /dev/null 2>&1"
         let made: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: ["-c", script, "sh", dir.path()], ..std.sys.command("/bin/sh") })
         let place = Place { cwd: dir.path(), home: "/nowhere" }
-        let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = provide { Fs.OpensOnce(std.sync.Shared.new_mutex(0u64)) } {
-            try read_file(schema("{\"path\":\"a.txt\"}"), place, ImageOptions {})
+        let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = provide { Fs.OpensOnce(std.sync.Shared.new_mutex(0u64)), std.tasks.PoolTasks } {
+            try read_file(schema("{\"path\":\"a.txt\"}"), place, ImageOptions {}, .None)
         }
         dir.close_quiet()
         assert made is .Some(_)
         assert shown(result) == "from the pipe"
+    }
+}
+
+/// The pipe's writer opens it, which waits for the reader, and then says nothing for ten seconds.
+test "a read that gets no answer can be stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-pipe", { folder =>
+            let pipe = std.path.join(folder, "a.txt")
+            let made: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: [pipe.clone()], ..std.sys.command("mkfifo") })
+            assert made is .Some(_)
+            let wait = "{ exec 3> \"$1\"; : > \"$1.open\"; sleep 10; } > /dev/null 2>&1 & while [ ! -e \"$1.open\" ]; do sleep 0.01; done"
+            let place = Place { cwd: folder, home: "/nowhere" }
+            let source = std.tasks.CancelSource.new()
+            let token = source.token()
+            let result = scope {
+                let reading = fork {
+                    let end: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try read_file(schema("{\"path\":\"a.txt\"}"), place, ImageOptions {}, .Some(token))
+                    end
+                }
+                let waiting: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: ["-c", wait, "sh", pipe], ..std.sys.command("/bin/sh") })
+                assert waiting is .Some(_)
+                std.tasks.CancelSource.cancel(source)
+                std.tasks.Task.join_ok(move reading)
+            }
+            std.tasks.CancelSource.close(move source)
+            assert shown(result) == "error: Operation aborted"
+        })?
+    }
+}
+
+/// That a missing file isn't even noticed shows that the stop counts before anything is opened or started.
+test "a read that was stopped before it began does nothing, whatever the file is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-stopped", { folder =>
+            std.sys.Fs.write(std.path.join(folder, "picture"), image.png_encode(plain(1, 1, [255, 0, 0, 255]))?)?
+            std.sys.write_text(std.path.join(folder, "text"), "hi")?
+            let made: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: [std.path.join(folder, "pipe")], ..std.sys.command("mkfifo") })
+            assert made is .Some(_)
+            let source = std.tasks.CancelSource.new()
+            let token = source.token()
+            std.tasks.CancelSource.cancel(source)
+            for name in ["picture", "text", "pipe", "missing"] {
+                let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try read_file(
+                    schema("{\"path\":\"$name\"}"), Place { cwd: folder.clone(), home: "/nowhere" }, ImageOptions {}, .Some(token),
+                )
+                std.test.assert_eq_str(name, shown(result), "error: Operation aborted")
+            }
+            std.tasks.CancelSource.close(move source)
+        })?
     }
 }
