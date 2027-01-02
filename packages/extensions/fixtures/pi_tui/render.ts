@@ -1,10 +1,11 @@
 // Pi's `packages/tui/test/tui-render.test.ts` (MIT, see LICENSE-Pi), for an extension in Serum.
-// The cases about the cursor and about rows that are used again, without images. The others are about how pi writes its own
+// The cases about when to draw, the cursor, styles and rows that are used again, without images. The others are about how pi writes its own
 // main screen, which Serum does itself.
 import { type Component, CURSOR_MARKER, Input, renderFakeCursor, sliceByColumn, type Terminal, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
 
 const { assert, describe, finish, it, VirtualTerminal } = (globalThis as any).testing;
 type VirtualTerminal = any;
+type TestContext = { after: (run: () => void) => void };
 
 class TestComponent implements Component {
 	lines: string[] = [];
@@ -93,36 +94,30 @@ async function withEnv<T>(updates: Record<string, string | undefined>, run: () =
 	}
 }
 
-function getCellItalic(terminal: VirtualTerminal, row: number, col: number): number {
-	const xterm = (terminal as unknown as { xterm: XtermTerminalType }).xterm;
-	const buffer = xterm.buffer.active;
-	const line = buffer.getLine(buffer.viewportY + row);
-	assert.ok(line, `Missing buffer line at row ${row}`);
-	const cell = line.getCell(col);
-	assert.ok(cell, `Missing cell at row ${row} col ${col}`);
-	return cell.isItalic();
-}
+const getCellItalic = (terminal: VirtualTerminal, row: number, col: number): number => Number(terminal.isItalic(row, col));
 
-/** `performance.now()` and `setTimeout` on a time that only `advance` moves, so a busy machine can't delay a frame. */
+/** pi's tests stop the time with Node's mocks. Here `Date.now()` is what its screens measure with, and `restore` ends it. */
 class FakeClock {
-	private readonly timers: TestContext["mock"]["timers"];
 	private now = 1000;
+	private timers: { at: number; run: () => void }[] = [];
+	private readonly real = { now: Date.now, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 
 	constructor(t: TestContext) {
-		this.timers = t.mock.timers;
-		this.timers.enable({ apis: ["setTimeout"] });
-		t.mock.method(performance, "now", () => this.now);
+		Date.now = () => this.now;
+		globalThis.setTimeout = ((run: () => void, ms = 0) => { const timer = { at: this.now + ms, run }; this.timers.push(timer); return timer; }) as any;
+		globalThis.clearTimeout = ((timer: any) => { this.timers = this.timers.filter((one) => one !== timer); }) as any;
+		t.after(() => { Date.now = this.real.now; globalThis.setTimeout = this.real.setTimeout; globalThis.clearTimeout = this.real.clearTimeout; });
 	}
 
-	/** Pass `ms` of time without running timers, as code that blocks the thread does. */
 	block(ms: number): void {
 		this.now += ms;
 	}
 
-	/** Pass `ms` of time, then run the timers due. */
 	advance(ms: number): void {
 		this.now += ms;
-		this.timers.tick(ms);
+		const due = this.timers.filter(({ at }) => at <= this.now);
+		this.timers = this.timers.filter(({ at }) => at > this.now);
+		for (const { run } of due) run();
 	}
 }
 
@@ -138,7 +133,7 @@ class SlowComponent extends TestComponent {
 	}
 
 	override render(width: number): string[] {
-		this.renderStarts.push(performance.now());
+		this.renderStarts.push(Date.now());
 		this.clock.block(this.costMs);
 		return super.render(width);
 	}
@@ -185,6 +180,91 @@ async function nextFrameDelay(component: SlowComponent, clock: FakeClock): Promi
 	}
 	return component.renderStarts[count]! - lastFrameStart;
 }
+
+describe("TUI render scheduling", () => {
+	it("renders keyboard input without waiting for a throttled frame", async () => {
+		const terminal = new VirtualTerminal(40, 10);
+		const tui: TUI = new TuiMainScreen(terminal);
+		const component = new InputComponent();
+		component.lines = ["initial"];
+		tui.addChild(component);
+		tui.setFocus(component);
+		tui.start();
+		tui.renderNow();
+		const renderCountBeforeInput = component.renderCount;
+
+		// Queue a normal throttled render first. Keyboard input should preempt it.
+		component.lines = ["pending"];
+		tui.requestRender();
+		terminal.sendInput("first");
+		terminal.sendInput("second");
+		terminal.sendInput("typed");
+		await new Promise<void>((resolve) => process.nextTick(resolve));
+
+		assert.strictEqual(component.renderCount, renderCountBeforeInput + 1);
+		assert.deepStrictEqual(component.lines, ["typed"]);
+		tui.stop();
+	});
+
+	it("spaces out content frames by twice their median cost", async (t) => {
+		const { tui, component, clock } = startSlowTui(t);
+
+		component.lines = ["next"];
+		tui.requestRender();
+
+		// The median of the last five costs is 40 ms; the interval is measured from the start of the last frame.
+		assert.strictEqual(await nextFrameDelay(component, clock), 80);
+		tui.stop();
+	});
+
+	it("does not space out frames after a single slow frame", async (t) => {
+		// The median of the last five costs is 2 ms; their average would make the interval about 70 ms.
+		const { tui, component, clock } = startSlowTui(t, [160, 2, 2, 2, 2]);
+
+		component.lines = ["next"];
+		tui.requestRender();
+
+		assert.strictEqual(await nextFrameDelay(component, clock), 16);
+		tui.stop();
+	});
+
+	it("renders a view change at the minimum interval after expensive frames", async (t) => {
+		const { tui, component, clock } = startSlowTui(t);
+
+		tui.requestViewChange();
+
+		assert.strictEqual(await nextFrameDelay(component, clock), 16);
+		tui.stop();
+	});
+
+	it("lets a view change preempt a content frame waiting for its longer interval", async (t) => {
+		const { tui, component, clock } = startSlowTui(t);
+
+		component.lines = ["next"];
+		tui.requestRender();
+		await new Promise<void>((resolve) => process.nextTick(resolve));
+		tui.requestViewChange();
+
+		assert.strictEqual(await nextFrameDelay(component, clock), 16);
+		tui.stop();
+	});
+});
+
+describe("TUI differential rendering", () => {
+	it("resets styles after each rendered line", async () => {
+		const terminal = new VirtualTerminal(20, 6);
+		const tui: TUI = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		tui.addChild(component);
+
+		component.lines = ["\x1b[3mItalic", "Plain"];
+		tui.start();
+		await terminal.waitForRender();
+
+		assert.strictEqual(getCellItalic(terminal, 1, 0), 0);
+		tui.stop();
+	});
+});
 
 describe("TUI bounded render output", () => {
 	it("does not write duplicate cursor markers to the terminal", () => {
