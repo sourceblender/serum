@@ -844,7 +844,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/ai/radius.blood` and `packages/serum/radius_gateways.blood`: **Radius, and gateways like it**, from pi's
   `providers/radius.ts`, `providers/radius-config.ts`, `core/model-runtime.ts`, `core/model-resolver.ts` and `completeProviderAuthentication`
   in `interactive-mode.ts` at `65caf26a5a`. `radius_list.blood` is made from pi's own list of what Radius offers everyone. Real pi
-  1.12.0 and Serum ran against a made-up gateway in 33 cases: wherever both got to a model it was the same one, with the same request.
+  1.12.0 and Serum ran against a made-up gateway, 45 runs in 27 cases: wherever both got to a model from the same state it was the same one, with the same request.
   Different on purpose:
   - `RADIUS_API_KEY` is for Radius only. pi sends it to any gateway in `models.json` that has no key of its own.
   - A saved key goes only to the addresses it was saved for, also when a gateway says that its models are elsewhere.
@@ -854,6 +854,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A model that `models.json` adds to a gateway speaks `pi-messages` when it has no `api`. pi refuses the whole provider.
   - When a gateway can't be asked, its saved list still counts at the start, and the reason has the HTTP status.
   - No `!command` is run to get a key for the list.
+  - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
   Not there yet: signing in with a browser or device code, its MCP server, the notice about pay-as-you-go, and `/share` to it.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the

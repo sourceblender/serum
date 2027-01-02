@@ -532,7 +532,7 @@ looks for newer lists while you type.
 
 ## radius, and gateways like it
 
-[Radius](https://radius.pi.dev) is the gateway of the people who make Pi. it says itself which models your key may use, and which one it
+[Radius](https://radius.earendil.com) is the gateway of the people who make Pi. it says itself which models your key may use, and which one it
 recommends. with no model chosen and none saved, serum asks for that one at the start, for at most five seconds. the recommendation
 isn't saved as your choice, so it can change.
 
