@@ -787,7 +787,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             } else if screen.editing {
                 body.text(if typed_command(screen.prompt.text().trim()) is .Some((_, hidden)) { if hidden { "Enter to run · The model won't see it · Ctrl+C to clear · Esc to close" } else { "Enter to run · The model sees it with your next prompt · Ctrl+C to clear" } } else { "Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close" }, .{ dim: true })
             } else {
-                screen.extras.draw_working(screen.now_ns, !screen.extras.stage.scene.has_keys, mut body)
+                screen.extras.draw_working(screen.now_ns, !screen.extras.stage.scene.has_keys || screen.extras.stage.scene.types, mut body)
             }
         }
         if their_footer is .Some(theirs) { draw_their_lines(theirs, foot_rows, mut body) }
@@ -1020,6 +1020,147 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
     screen.notice = ""
 }
 
+/// What the user does with the keys and the mouse.
+fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, folders: serum.sessions.Folders, extended: bool) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
+    if screen.pictures.hear(event, input) { screen.render_dirty = true; return tui.Action.Redraw }
+    if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
+        screen.write_debug_log(folders.agent)
+        return tui.Action.Redraw
+    }
+    let legacy_del = screen.legacy_del(event, input)
+    if screen.search_event(event, input) { return tui.Action.Redraw }
+    if screen.stage_event(event, input) {
+        for news in screen.take_news(.None) { let _ = reply_sink.try_send((serum.extensions.TO_SCENE, news.clone())) }
+        return tui.Action.Redraw
+    }
+    if screen.copies_address(event) { return tui.Action.Redraw }
+    if screen.questions.current().is_some() {
+        if question_key(mut screen.questions, event, input, screen.bindings) is .Some(answer) {
+            let _ = reply_sink.try_send(answer)
+        }
+        return tui.Action.Redraw
+    }
+    if screen.preferences.open {
+        screen.preferences_key(event)
+        if std.mem.replace(mut screen.preferences.load_levels, false) {
+            screen.start_levels(.ConfigureLevels, prompt_sink, active)
+        }
+        screen.tell_notices(prompt_sink, active)
+        return tui.Action.Redraw
+    }
+    if screen.editing && screen.resume.is_some() {
+        let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
+        return screen.pictures.leave(if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action })
+    }
+    if screen.editing && screen.tree.is_some() {
+        return tree_chat_key(mut screen, event, input, prompt_sink, active)
+    }
+    if screen.editing && screen.model_panel.is_some() {
+        return model_chat_key(mut screen, event, input, prompt_sink, active)
+    }
+    if screen.editing && screen.checked.is_some() {
+        return checked_key(mut screen, event, input, prompt_sink, active)
+    }
+    if screen.editing && screen.scope_panel.is_some() {
+        return scope_chat_key(mut screen, event, input, prompt_sink, active)
+    }
+    if screen.prompt_mouse(event) {
+        if event is .Mouse { kind, .. } && kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
+            let text = screen.prompt_selection.text()
+            if !text.is_empty() { screen.flash_copy(text) }
+        }
+        return tui.Action.Redraw
+    }
+    if event is .Mouse { .. } && screen.scroll_wheel(event, std.sys.Clock.now()) { return tui.Action.Redraw }
+    let event = event
+    if event is .Focus { gained: false } && screen.selection.pressed {
+        screen.selection = TranscriptSelection {}
+        return tui.Action.Redraw
+    }
+    if event is .Mouse { kind, .. } {
+        if !screen.selection.pressed && screen.bar_event(event) {
+            if kind == terminal.MOUSE_PRESS { screen.selection = TranscriptSelection {} }
+            return tui.Action.Redraw
+        }
+        if screen.select_mouse(event, std.sys.Clock.now()) {
+            if !screen.selection.clicked_link.is_empty() {
+                open_web_page(screen.selection.clicked_link)
+            } else if kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
+                let selected = screen.selection.text()
+                if !selected.is_empty() { screen.flash_copy(selected) }
+            }
+            return tui.Action.Redraw
+        }
+    }
+    if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+        if picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
+        if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
+        if screen.page_key(event) { return tui.Action.Redraw }
+        if screen.completion_key(event) { return tui.Action.Redraw }
+        if !screen.menu.items.is_empty() && !screen.bindings.matches("app.clear", event) && screen.bindings.matches("tui.select.confirm", event) {
+            let submit = screen.menu.slash && screen.bindings.matches("tui.input.submit", event)
+            screen.accept_completion()
+            if !submit { return tui.Action.Redraw }
+        }
+        let route = screen.bindings.route(event, !screen.menu.items.is_empty(), screen.prompt.is_empty())
+        match route {
+            .None => return tui.Action.None,
+            .CopyReply => return screen.copy_reply(true),
+            .PasteClipboard => { let _ = clipboard_sink.try_send(screen.draft_number); return tui.Action.None },
+            .ExpandTools => return screen.toggle_tools(),
+            .Older | .Newer => {
+                let older = route is .Older
+                screen.menu = serum.completion.Menu {}
+                if older && !screen.history.browsing() { screen.snapshot() }
+                screen.browse(older)
+                return tui.Action.Redraw
+            },
+            .Key { code, mods } => event = terminal.Event.Key { code, mods, kind },
+        }
+    }
+    if !screen.editing && screen.page_key(event) { return tui.Action.Redraw }
+    let scroll = chat_key(mut screen, event)
+    if scroll is .Redraw { return scroll }
+    if !screen.editing && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.message.copy", event) {
+        return screen.copy_reply(true)
+    }
+    if screen.editing {
+        if screen.prompt.text().trim() == "/copy" && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+            return screen.copy_reply(false)
+        }
+        let typed = screen.prompt.text().trim().clone()
+        if typed is "/debug" | "/changelog" && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+            screen.stop_edit()
+            screen.draft_number += 1
+            screen.markers.clear()
+            screen.prompt.clear()
+            screen.menu = serum.completion.Menu {}
+            if typed == "/debug" { screen.write_debug_log(folders.agent) } else { screen.show_changelog() }
+            return tui.Action.Redraw
+        }
+        if (screen.prompt.text().trim() == "/resume" || screen.prompt.text().trim().starts_with("/resume "))
+            && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+            open_resume(mut screen, folders, screen.prompt.text().trim())
+            return tui.Action.Redraw
+        }
+        let revision = screen.prompt.rev()
+        let action = edit_prompt(mut screen, event, input, prompt_sink, active)
+        if event is terminal.Event.Key { kind, mods, .. } && kind != terminal.KEY_RELEASE {
+            if (mods == 0 || mods == terminal.MOD_SHIFT) && screen.editing && screen.prompt.rev() != revision && !screen.prompt.is_empty() {
+                screen.suggest(false)
+            } else { screen.menu = serum.completion.Menu {} }
+        }
+        return screen.pictures.leave(action)
+    }
+    if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
+        || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
+        || tui.matches_chord(tui.chord('q', 0), event) {
+        return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
+    }
+    tui.Action.None
+}
+
 /// Shows the terminal's own cursor in the prompt, where that's wanted.
 fn ChatScreen.place_cursor(mut screen: ChatScreen) needs { std.sys.Stdio } {
     send_to_terminal(screen.cursor_codes())
@@ -1084,6 +1225,15 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Asked { question, rows } => screen.questions.ask(question, rows),
         ChatEvent.Withdrawn(id) => screen.questions.withdraw(id),
+        ChatEvent.Extras(.Suggested { number, prefix, items, force }) => screen.suggested(number, prefix, items, force),
+        ChatEvent.Extras(.Completed { before, after, goes_on }) => screen.completed(before, after, goes_on),
+        ChatEvent.Extras(.Edited { text, version }) => {
+            screen.stop_edit()
+            screen.markers.clear()
+            screen.menu = serum.completion.Menu {}
+            screen.prompt.set_text(text)
+            screen.extras.stage.heard = version
+        },
         ChatEvent.Extras(.PromptText(text)) => { screen.snapshot(); screen.stop_edit(); screen.markers.clear(); screen.draft_number += 1; screen.prompt.set_text(text) },
         ChatEvent.Extras(.Pasted(text)) => screen.paste_prompt(text),
         ChatEvent.Clipboard { draft, found } => screen.paste_found(draft, found),
@@ -2096,7 +2246,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     few_moves = false
                     BUTTON_MOTION.turn_on()
                 }
-                send_to_terminal(screen.signs.news(screen.questions.current()))
+                send_to_terminal(screen.signs.news(screen.needs_user()))
                 send_to_terminal(screen.own_cursor.take_back())
                 draw_chat(mut screen, mut view)
                 screen.draw_overlays(mut view)
@@ -2112,6 +2262,23 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 if screen.pictures.wants_update() { let _ = inbox_sink.try_send(ChatEvent.Pictures); let _ = waker.wake() }
             },
             { mut screen, move event =>
+                if event is .Extras(.Suggest { id, before, force }) {
+                    let _ = reply_sink.try_send((serum.extensions.TO_SCENE, screen.own_suggestions(id, before, force)))
+                    return tui.Action.None
+                }
+                if event is .Extras(.Typed(codes)) {
+                    // Whoever gives a key back isn't hanging.
+                    screen.extras.stage.interrupts = 0
+                    screen.extras.stage.came_back = true
+                    let action = tui.Action.Redraw
+                    for event in screen.given_back(codes) {
+                        let input = std.bytes.of_str(codes)
+                        action = chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, folders, extended)
+                        if action is .Quit { break }
+                    }
+                    screen.extras.stage.came_back = false
+                    return action
+                }
                 if event is .Painted {
                     screen.place_cursor()
                     return tui.Action.None
@@ -2143,143 +2310,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             { mut screen, event, input =>
                 let event = usual_key(event)
                 if key_protocol.hear(event) is .Some(mode) { mode.turn_on() }
-                if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
-                if screen.pictures.hear(event, input) { screen.render_dirty = true; return tui.Action.Redraw }
-                if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
-                    screen.write_debug_log(folders.agent)
-                    return tui.Action.Redraw
-                }
-                let legacy_del = screen.legacy_del(event, input)
-                if screen.search_event(event, input) { return tui.Action.Redraw }
-                if screen.stage_event(event, input) {
-                    for news in screen.take_news(.None) { let _ = reply_sink.try_send((serum.extensions.TO_SCENE, news.clone())) }
-                    return tui.Action.Redraw
-                }
-                if screen.copies_address(event) { return tui.Action.Redraw }
-                if screen.questions.current().is_some() {
-                    if question_key(mut screen.questions, event, input, screen.bindings) is .Some(answer) {
-                        let _ = reply_sink.try_send(answer)
-                    }
-                    return tui.Action.Redraw
-                }
-                if screen.preferences.open {
-                    screen.preferences_key(event)
-                    if std.mem.replace(mut screen.preferences.load_levels, false) {
-                        screen.start_levels(.ConfigureLevels, prompt_sink, active)
-                    }
-                    screen.tell_notices(prompt_sink, active)
-                    return tui.Action.Redraw
-                }
-                if screen.editing && screen.resume.is_some() {
-                    let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
-                    return screen.pictures.leave(if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action })
-                }
-                if screen.editing && screen.tree.is_some() {
-                    return tree_chat_key(mut screen, event, input, prompt_sink, active)
-                }
-                if screen.editing && screen.model_panel.is_some() {
-                    return model_chat_key(mut screen, event, input, prompt_sink, active)
-                }
-                if screen.editing && screen.checked.is_some() {
-                    return checked_key(mut screen, event, input, prompt_sink, active)
-                }
-                if screen.editing && screen.scope_panel.is_some() {
-                    return scope_chat_key(mut screen, event, input, prompt_sink, active)
-                }
-                if screen.prompt_mouse(event) {
-                    if event is .Mouse { kind, .. } && kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
-                        let text = screen.prompt_selection.text()
-                        if !text.is_empty() { screen.flash_copy(text) }
-                    }
-                    return tui.Action.Redraw
-                }
-                if event is .Mouse { .. } && screen.scroll_wheel(event, std.sys.Clock.now()) { return tui.Action.Redraw }
-                let event = event
-                if event is .Focus { gained: false } && screen.selection.pressed {
-                    screen.selection = TranscriptSelection {}
-                    return tui.Action.Redraw
-                }
-                if event is .Mouse { kind, .. } {
-                    if !screen.selection.pressed && screen.bar_event(event) {
-                        if kind == terminal.MOUSE_PRESS { screen.selection = TranscriptSelection {} }
-                        return tui.Action.Redraw
-                    }
-                    if screen.select_mouse(event, std.sys.Clock.now()) {
-                        if !screen.selection.clicked_link.is_empty() {
-                            open_web_page(screen.selection.clicked_link)
-                        } else if kind == terminal.MOUSE_RELEASE && screen.copy_on_select {
-                            let selected = screen.selection.text()
-                            if !selected.is_empty() { screen.flash_copy(selected) }
-                        }
-                        return tui.Action.Redraw
-                    }
-                }
-                if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
-                    if picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
-                    if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
-                    if screen.page_key(event) { return tui.Action.Redraw }
-                    if screen.completion_key(event) { return tui.Action.Redraw }
-                    if !screen.menu.items.is_empty() && !screen.bindings.matches("app.clear", event) && screen.bindings.matches("tui.select.confirm", event) {
-                        let submit = screen.menu.slash && screen.bindings.matches("tui.input.submit", event)
-                        screen.accept_completion()
-                        if !submit { return tui.Action.Redraw }
-                    }
-                    let route = screen.bindings.route(event, !screen.menu.items.is_empty(), screen.prompt.is_empty())
-                    match route {
-                        .None => return tui.Action.None,
-                        .CopyReply => return screen.copy_reply(true),
-                        .PasteClipboard => { let _ = clipboard_sink.try_send(screen.draft_number); return tui.Action.None },
-                        .ExpandTools => return screen.toggle_tools(),
-                        .Older | .Newer => {
-                            let older = route is .Older
-                            screen.menu = serum.completion.Menu {}
-                            if older && !screen.history.browsing() { screen.snapshot() }
-                            screen.browse(older)
-                            return tui.Action.Redraw
-                        },
-                        .Key { code, mods } => event = terminal.Event.Key { code, mods, kind },
-                    }
-                }
-                if !screen.editing && screen.page_key(event) { return tui.Action.Redraw }
-                let scroll = chat_key(mut screen, event)
-                if scroll is .Redraw { return scroll }
-                if !screen.editing && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.message.copy", event) {
-                    return screen.copy_reply(true)
-                }
-                if screen.editing {
-                    if screen.prompt.text().trim() == "/copy" && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
-                        return screen.copy_reply(false)
-                    }
-                    let typed = screen.prompt.text().trim().clone()
-                    if typed is "/debug" | "/changelog" && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
-                        screen.stop_edit()
-                        screen.draft_number += 1
-                        screen.markers.clear()
-                        screen.prompt.clear()
-                        screen.menu = serum.completion.Menu {}
-                        if typed == "/debug" { screen.write_debug_log(folders.agent) } else { screen.show_changelog() }
-                        return tui.Action.Redraw
-                    }
-                    if (screen.prompt.text().trim() == "/resume" || screen.prompt.text().trim().starts_with("/resume "))
-                        && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
-                        open_resume(mut screen, folders, screen.prompt.text().trim())
-                        return tui.Action.Redraw
-                    }
-                    let revision = screen.prompt.rev()
-                    let action = edit_prompt(mut screen, event, input, prompt_sink, active)
-                    if event is terminal.Event.Key { kind, mods, .. } && kind != terminal.KEY_RELEASE {
-                        if (mods == 0 || mods == terminal.MOD_SHIFT) && screen.editing && screen.prompt.rev() != revision && !screen.prompt.is_empty() {
-                            screen.suggest(false)
-                        } else { screen.menu = serum.completion.Menu {} }
-                    }
-                    return screen.pictures.leave(action)
-                }
-                if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
-                    || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
-                    || tui.matches_chord(tui.chord('q', 0), event) {
-                    return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
-                }
-                tui.Action.None
+                chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, folders, extended)
             },
         )
         std.sync.Sink.release(move draw_sink)
