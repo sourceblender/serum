@@ -98,7 +98,7 @@ your default, or else the one the provider is known for. `/model` changes it. on
   LiteLLM's key yet.
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
-- saving doesn't try the key out. Vertex AI and llama.cpp can't be saved yet, and only the
+- saving doesn't try the key out. a llama.cpp server has to answer first, though. Vertex AI can't be saved yet, and only the
   accounts of OpenRouter and OpenAI can be signed in to.
 
 is a provider ready, and what is its key?
@@ -228,6 +228,8 @@ then `serum run --model house/Qwen/Qwen3.6-35B "hi"`.
 
 - it's the format of Pi's `models.json`, so yours works here. `//` comments and a comma too many are fine.
 - a server that wants no key still gets an `apiKey`. any word will do.
+- every request says that it comes from Serum: a user agent with the version, and a few more headers for OpenRouter, NVIDIA and
+  OpenCode. yours go first, so `"User-Agent": ""` says nothing about Serum.
 - `apiKey` and the values of `headers` may be a plain value, `$NAME` or `${NAME}` from the environment, or
   `!command`, which runs for every request: `"!op read op://vault/house/key"`. `$$` is a dollar and `$!` is a `!`.
 - `authHeader: true` sends the key as `Authorization: Bearer` too, for protocols that have another place for it.
@@ -432,7 +434,8 @@ pi.registerProvider(createProvider({
 ### llama.cpp
 
 a [llama.cpp](https://github.com/ggml-org/llama.cpp) server in router mode knows its own models, so there's nothing
-to write down. say where it is:
+to write down. say where it is with `/login llama.cpp` or `serum auth login llama.cpp`: it asks for the address (just
+press Enter for `http://127.0.0.1:9931`) and for a key, if yours wants one. or use the environment:
 
 ```sh
 export LLAMA_BASE_URL=http://127.0.0.1:9931
@@ -451,9 +454,21 @@ its models can also judge, for [scripts that ask them](USING.md#classify):
 - any chat model can do it too. serum has it answer with one letter or digit, and reads how likely each one was. that
   takes up to 62 options for a `choice` and 10 levels for a `score`, and text only.
 
-loading, unloading and downloading models (Pi's `/llama`) isn't here yet.
+`/llama` in the chat shows what the router has, loaded models first:
+
+- Enter on a model loads it, and you can watch it come. if others are loaded, you're asked whether they go first.
+  Enter on a loaded one unloads it, once you've said yes.
+- "Download model…" searches Hugging Face. a name like `owner/repository:Q4_K_M` works as well. pick a size, and the
+  router fetches it. some models want you to accept their terms first, and then you get the address of that page.
+- Esc asks before it stops a load or a download. the router works for others too, so only what you choose is unloaded, and
+  no file is ever deleted.
+- the search uses your Hugging Face token if there is one: `HF_TOKEN`, `HF_TOKEN_PATH`, or the file that `hf auth login`
+  writes. for a download it's the router that needs a token.
+
+don't want it? `-builtin:llama.cpp` turns the provider and `/llama` off, see [USING.md](USING.md).
+
 to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`. a `baseUrl` there goes
-before `LLAMA_BASE_URL`, and `LLAMA_API_KEY` is never sent to it unless it's the same server.
+before a saved server, and that before `LLAMA_BASE_URL`. `LLAMA_API_KEY` is never sent to it unless it's the same server.
 
 ## naming a model
 

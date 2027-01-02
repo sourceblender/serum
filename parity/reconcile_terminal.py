@@ -10,6 +10,7 @@ import pty
 import select
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import threading
@@ -398,6 +399,30 @@ def exercise(kind, binary, output):
             traces["ansi"] = trace
             print(kind, "bash output without ANSI passes")
 
+            # A saved theme changes the prompt border without a key or a /reload.
+            theme = json.loads((Path(__file__).resolve().parents[1] / "packages/extensions/fixtures/brought/themes/dusk.json").read_text())
+            path = agent / "themes" / "dusk.json"
+            path.parent.mkdir(exist_ok=True)
+            env["COLORTERM"] = "truecolor"
+            theme["colors"]["thinkingOff"] = "#0b1621"
+            path.write_text(json.dumps(theme))
+            pid, fd, trace, alive = start("--use-theme", "dusk")
+            trace.extend(wait_screen(fd, 1)[0])
+            assert b"38;2;11;22;33" in trace, (kind, "initial user theme")
+            path.write_text("{")
+            assert wait_screen(fd, 0.6)[1], (kind, "invalid theme ended the chat")
+            theme["colors"]["thinkingOff"] = "#2c3742"
+            replacement = path.with_suffix(".tmp")
+            replacement.write_text(json.dumps(theme))
+            replacement.replace(path)
+            change, alive = wait_screen(fd, 2)
+            assert alive and b"38;2;44;55;66" in change, (kind, "theme did not reload")
+            finish(pid, fd)
+            traces["theme"] = trace + change
+            path.unlink()
+            del env["COLORTERM"]
+            print(kind, "live user theme passes")
+
             # Hold the response after the tool call to test shortcuts while the prompt is locked.
             ext = agent / "expand-probe.ts"
             ext.write_text("""import { Text } from "@earendil-works/pi-tui";
@@ -449,6 +474,18 @@ export default function (pi: any) {
             finish(pid, fd)
             traces["length"] = trace
             print(kind, "output limit notice passes")
+
+            # A branch change alone must wake both the default footer and the terminal.
+            subprocess.run(["git", "init", "-q", "-b", "alpha-start"], cwd=root, check=True)
+            pid, fd, trace, alive = start()
+            trace.extend(wait_screen(fd, 1)[0])
+            assert b"alpha-start" in trace, (kind, "missing initial branch")
+            subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/beta-ready"], cwd=root, check=True)
+            change, alive = wait_screen(fd, 2)
+            assert alive and b"beta-ready" in change, (kind, "branch did not refresh while idle")
+            finish(pid, fd)
+            traces["branch"] = trace + change
+            print(kind, "live branch change passes")
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)

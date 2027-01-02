@@ -9,6 +9,8 @@ struct DrawnMarkdown {
     is_custom: bool = false,
     width: u64,
     version: u64,
+    /// How many linked files were known.
+    files: u64 = 0,
     lines: Vec<RenderLine>,
     /// Its first blocks, which a reply that grows leaves as they are.
     blocks: serum.markdown.DrawnBlocks = serum.markdown.DrawnBlocks.new(),
@@ -58,9 +60,11 @@ fn ChatScreen.reword(mut screen: ChatScreen, at: u64, number: u64, text: str) {
     let .Some(old) = screen.drawn.kept.get_cloned(at) else { return }
     if !old.is_rewritten || number < old.since || number > old.asked || number <= old.answered { return }
     old.answered = number
+    // An extension may have put links there. A reply that is still coming in has its links looked up when it's complete.
+    if !old.from.streaming { screen.files.reworded.push(text.clone()) }
     if old.shown != text {
         old.shown = text.clone()
-        old.draw(screen.look)
+        old.draw(screen.look, screen.files.known)
     }
     screen.drawn.kept[at] = old
 }
@@ -99,11 +103,21 @@ fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text:
     let is_kept = if screen.drawn.kept.get_view(at) is .Some(old) {
         old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom && old.text == text && old.from.streaming == from.streaming && (!old.is_rewritten || old.from == from)
     } else { false }
+    if is_kept && screen.drawn.kept[at].files != screen.files.known.len() {
+        // Only links can be different, so extensions aren't asked again.
+        let old = screen.drawn.kept[at].clone()
+        old.files = screen.files.known.len()
+        old.lines = []
+        old.blocks = serum.markdown.DrawnBlocks.new()
+        old.draw(screen.look, screen.files.known)
+        screen.drawn.kept[at] = old
+    }
     if !is_kept {
-        let inside = if (is_prompt || is_custom) && width > 2 { width - 2 } else { width }
+        let taken = if is_prompt || is_custom { screen.look.rows.pad * 2 } else { 0 }
+        let inside = if width > taken { width - taken } else { width }
         // Extensions get the text with its diagrams, as in pi.
         let source = screen.look.with_diagrams(text, kind, from.streaming, inside)
-        let drawn = DrawnMarkdown { text: text.clone(), is_prompt, is_custom, width, version, lines: [], from: from.clone(), is_rewritten, shown: source.clone() }
+        let drawn = DrawnMarkdown { text: text.clone(), is_prompt, is_custom, width, version, files: screen.files.known.len(), lines: [], from: from.clone(), is_rewritten, shown: source.clone() }
         if is_rewritten {
             screen.drawn.numbers += 1
             drawn.since = screen.drawn.numbers
@@ -117,11 +131,11 @@ fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text:
             }
             screen.drawn.asks.push(TextAsk { at, number: drawn.asked, row: serum.extensions.TextRow { text: source, kind, streaming: from.streaming, width: inside, entry: from.entry.clone() } })
         }
-        if screen.drawn.kept.get_view(at) is .Some(old) && old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom {
+        if screen.drawn.kept.get_view(at) is .Some(old) && old.width == width && old.version == version && old.files == screen.files.known.len() && old.is_prompt == is_prompt && old.is_custom == is_custom {
             drawn.lines = old.lines.clone()
             drawn.blocks = old.blocks.clone()
         }
-        drawn.draw(screen.look)
+        drawn.draw(screen.look, screen.files.known)
         if at < screen.drawn.kept.len() { screen.drawn.kept[at] = drawn } else { screen.drawn.kept.push(drawn) }
     }
     screen.drawn.starts.push(lines.len())
@@ -134,21 +148,24 @@ fn ChatTheme.with_diagrams(look: ChatTheme, text: str, kind: str, streaming: boo
 }
 
 /// Draws what changed of its text. The lines before that stay.
-fn DrawnMarkdown.draw(mut drawn: DrawnMarkdown, look: ChatTheme) {
-    let (lines, same) = serum.markdown.draw_markdown_again(drawn.shown, drawn.width, look.markdown_options(drawn.is_prompt, drawn.is_custom), mut drawn.blocks)
+fn DrawnMarkdown.draw(mut drawn: DrawnMarkdown, look: ChatTheme, files: Map<str, str>) {
+    let (lines, same) = serum.markdown.draw_markdown_again(drawn.shown, drawn.width, look.markdown_options(drawn.is_prompt, drawn.is_custom, files), mut drawn.blocks)
     let kept = std.num.min<u64>(same, drawn.lines.len())
     drawn.lines.truncate(kept)
     for line in lines.slice(kept, lines.len()) { drawn.lines.push(parse_render_line(line)) }
 }
 
-fn ChatTheme.markdown_lines(look: ChatTheme, text: str, is_prompt: bool, width: u64, is_custom: bool = false) -> Vec<RenderLine> {
-    serum.markdown.draw_markdown(text, width, look.markdown_options(is_prompt, is_custom)).map { line => parse_render_line(line) }
+fn ChatTheme.markdown_lines(look: ChatTheme, text: str, is_prompt: bool, width: u64, is_custom: bool = false, files: Map<str, str> = Map.new<str, str>()) -> Vec<RenderLine> {
+    serum.markdown.draw_markdown(text, width, look.markdown_options(is_prompt, is_custom, files)).map { line => parse_render_line(line) }
 }
 
-fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool) -> serum.markdown.Options {
-    let options = serum.markdown.Options { look: look.markdown.clone(), hyperlinks: look.hyperlinks }
+fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool, files: Map<str, str>) -> serum.markdown.Options {
+    let options = serum.markdown.Options {
+        look: look.markdown.clone(), hyperlinks: look.hyperlinks, files: files.clone(),
+        code_indent: look.rows.code_indent.clone(), show_urls: look.rows.link_urls,
+    }
     if is_prompt {
-        options.pad_x = 1
+        options.pad_x = look.rows.pad
         options.pad_y = 1
         options.base = [ink(look.theme, .UserMessageText)]
         options.background = ink(look.theme, .UserMessageBg)
@@ -156,7 +173,7 @@ fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool)
         options.keep_escapes = true
     }
     if is_custom {
-        options.pad_x = 1
+        options.pad_x = look.rows.pad
         options.base = [ink(look.theme, .CustomMessageText)]
         options.background = ink(look.theme, .CustomMessageBg)
     }
@@ -181,7 +198,7 @@ fn ChatScreen.append_custom(mut screen: ChatScreen, mut lines: Vec<str>, mut pai
     let background = screen.look.cell_color(.CustomMessageBg)
     let first = lines.len()
     lines.push("")
-    append_chat_lines(mut lines, " [$kind]", width)
+    append_chat_lines(mut lines, "${" ".repeat(screen.look.rows.pad)}[$kind]", width)
     lines.push("")
     paint_rows(lines, mut painted, first, lines.len(), tui.Style { background, bold: true, ..screen.look.style(.CustomMessageLabel) }, width)
     screen.append_markdown(mut lines, text, false, width, true, from)

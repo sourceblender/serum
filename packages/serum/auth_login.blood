@@ -59,12 +59,13 @@ struct Question {
     text: str,
     /// The setting the answer is for. Empty for the key, which isn't shown.
     setting: str = "",
+    /// What an empty answer means, if it's an answer.
+    usual: Option<str> = .None,
 }
 
 /// Where the key comes from some other place than a line someone types.
-const SET_UP_ELSEWHERE: [(str, str); 2] = [
+const SET_UP_ELSEWHERE: [(str, str); 1] = [
     ("google-vertex", "a Google Cloud login or GOOGLE_CLOUD_API_KEY"),
-    ("llama.cpp", "LLAMA_BASE_URL and LLAMA_API_KEY"),
 ]
 
 pub fn run_auth(command: AuthCommand) -> u8 needs { Config, Hands, serum.ai.Fetch, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -146,7 +147,31 @@ fn questions_for(provider: LoginProvider) -> Vec<Question> {
     }
 }
 
-fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+/// Where a llama.cpp router listens unless it's told otherwise (pi `DEFAULT_LLAMA_SERVER_URL`).
+const LLAMA_USUAL: str = "http://127.0.0.1:9931"
+
+fn llama_questions() -> Vec<Question> needs { std.sys.Env } {
+    let usual = llama_address(std.sys.Env.var("LLAMA_BASE_URL") ?? "") ?? LLAMA_USUAL.clone()
+    [Question { text: "Enter llama.cpp server URL (empty for $usual): ", setting: "LLAMA_BASE_URL", usual: .Some(usual) }, Question { text: "Enter API key (optional): ", usual: .Some("") }]
+}
+
+/// Saves a llama.cpp server that answers, and its key if it has one. The address has nothing of the API in it.
+fn save_llama_server(answers: Vec<(Question, str)>, folder: str, stop: std.tasks.CancelToken) -> (bool, str) needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let .Some(url) = llama_address(answers[0].1) else { return (false, "The address has to start with http:// or https://. Nothing was saved.") }
+    let key = answers[1].1.clone()
+    let there = try LlamaServer { url: url.clone(), key: key.clone() }.catalog(stop)
+    // The answer may come just as the user stops it, and then what was saved before stays.
+    if stop.is_cancelled() { return (false, LOGIN_STOPPED) }
+    if there is .Err(trouble) { return (false, "Failed to log in to $LLAMA: ${trouble.message}") }
+    let shown = if key.is_empty() { "" } else { "\"key\":${std.json.encode(key)}," }
+    let file = key_file(folder)
+    let _ = file.set(LLAMA, .Some(json_of("{\"type\":\"api_key\",$shown\"env\":{\"LLAMA_BASE_URL\":${std.json.encode(url)}}}"))) catch {
+        serum.mcp.LoginTrouble { why } => return (false, "Failed to save the server for $LLAMA: $why")
+    }
+    (true, "Saved llama.cpp server $url. Credentials saved to ${file.path}")
+}
+
+fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.ai.Fetch, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if args.api_key && args.no_browser {
         std.sys.Stdio.eprintln("--no-browser only applies to account sign-in; omit it with --api-key.")
         return 1
@@ -177,14 +202,18 @@ fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.mcp.De
     if [ACCOUNT_PROVIDER, CHATGPT].to_vec().contains(provider.id) && !args.api_key {
         return use_account(provider, origins, folder, !args.no_browser)?
     }
-    let answers = (if provider.id == AMAZON { ask_amazon()? } else { ask_all(questions_for(provider))? }) catch {
+    let answers = (if provider.id == AMAZON { ask_amazon()? } else if provider.id == LLAMA { ask_all(llama_questions())? } else { ask_all(questions_for(provider))? }) catch {
         NoAnswer { why, code } => {
             std.sys.Stdio.eprintln(why)
             return code
         }
         error => fail error,
     }
-    let (good, text) = save_answers(provider, answers, origins, folder)
+    let (good, text) = if provider.id == LLAMA {
+        let alone = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move alone)
+        save_llama_server(answers, folder, alone.token())
+    } else { save_answers(provider, answers, origins, folder) }
     if !good {
         std.sys.Stdio.eprintln(text)
         return 1
@@ -310,7 +339,7 @@ fn ask_all(questions: Vec<Question>) -> Vec<(Question, str)> needs { Hands, std.
         if !trouble.is_empty() {
             break
         }
-        out.push((question.clone(), answer))
+        out.push((question.clone(), if answer.is_empty() { question.usual.clone() ?? "" } else { answer }))
     }
     Hands.leave_keys()
     let by_signal = interrupt.close()?
@@ -348,10 +377,11 @@ fn ask_which(title: str, options: Vec<str>) -> u64 needs { Hands, std.sys.Clock,
 }
 
 fn wrong_answer(question: Question, answer: str) -> str {
+    if answer.is_empty() && question.usual.is_some() { return "" }
     if answer.is_empty() {
         return "Nothing was entered, so nothing was saved."
     }
-    if [GATEWAY_ADDRESS, AZURE_ADDRESS].to_vec().contains(question.setting) {
+    if [GATEWAY_ADDRESS, AZURE_ADDRESS, "LLAMA_BASE_URL"].to_vec().contains(question.setting) {
         let lower = std.text.lower(answer)
         if !lower.starts_with("http://") && !lower.starts_with("https://") || (try std.url.parse(answer)).is_err() {
             return "The address has to start with http:// or https://. Nothing was saved."
