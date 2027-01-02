@@ -230,12 +230,17 @@ static int32_t fail(Vm *vm) {
 }
 
 static int32_t settle(Vm *vm, JSValue v) {
-    if (JS_IsException(v)) return fail(vm);
-    JS_FreeValue(vm->ctx, v);
-    JSContext *c;
-    int r;
-    while ((r = JS_ExecutePendingJob(vm->rt, &c)) > 0) {}
-    return r < 0 ? fail(vm) : 0;
+    int32_t out;
+    if (JS_IsException(v)) out = fail(vm);
+    else {
+        JS_FreeValue(vm->ctx, v);
+        JSContext *c;
+        int r;
+        while ((r = JS_ExecutePendingJob(vm->rt, &c)) > 0) {}
+        out = r < 0 ? fail(vm) : 0;
+    }
+    JS_ClearKeptObjects(vm->rt); /* the end of a turn */
+    return out;
 }
 
 void serum_js_free(uint64_t h) {

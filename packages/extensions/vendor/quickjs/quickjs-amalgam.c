@@ -8804,6 +8804,7 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
 JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
 JS_EXTERN void JS_PinArrayBuffer(JSContext *ctx, JSValueConst obj);
+JS_EXTERN void JS_ClearKeptObjects(JSRuntime *rt);
 JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
 JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
 // returns true or false if obj is an ArrayBuffer, -1 otherwise
@@ -9559,6 +9560,8 @@ typedef struct JSClass {
 
 struct JSRuntime {
     JSMallocFunctions mf;
+    JSValue *kept; /* (Serum) what a WeakRef showed in this turn lives until its end */
+    uint32_t kept_count, kept_size, kept_turn;
     JSMallocState malloc_state;
     JSArenaState arena_state;
     const char *rt_info;
@@ -13558,6 +13561,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     bool leak = false;
     int i;
 
+    JS_ClearKeptObjects(rt);
     rt->in_free = true;
     JS_FreeValueRT(rt, rt->current_exception);
 
@@ -75607,6 +75611,7 @@ bool JS_IsSameValueZero(JSContext *ctx, JSValueConst op1, JSValueConst op2)
 typedef struct JSWeakRefData {
     JSValueConst target;
     JSValue obj;
+    uint32_t kept_in; /* (Serum) the turn that keeps the target alive */
 } JSWeakRefData;
 
 static JSWeakRefData js_weakref_sentinel;
@@ -75631,6 +75636,37 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
     *pwr = wr->next_weak_ref;
     js_free_rt(rt, wrd);
     js_free_rt(rt, wr);
+}
+
+/* (Serum) The specification's AddToKeptObjects and ClearKeptObjects: who made a WeakRef, or got its target from one, still has the
+   target for the rest of the turn. */
+static void js_weakref_keep(JSContext *ctx, JSWeakRefData *wrd)
+{
+    JSRuntime *rt = ctx->rt;
+    if (wrd->kept_in == rt->kept_turn + 1)
+        return;
+    if (rt->kept_count == rt->kept_size) {
+        uint32_t size = rt->kept_size ? rt->kept_size * 2 : 16;
+        JSValue *more = js_realloc_rt(rt, rt->kept, size * sizeof(*more));
+        if (!more)
+            return;
+        rt->kept = more;
+        rt->kept_size = size;
+    }
+    wrd->kept_in = rt->kept_turn + 1;
+    rt->kept[rt->kept_count++] = js_dup(wrd->target);
+}
+
+void JS_ClearKeptObjects(JSRuntime *rt)
+{
+    JSValue *kept = rt->kept;
+    uint32_t count = rt->kept_count;
+    rt->kept = NULL;
+    rt->kept_count = rt->kept_size = 0;
+    rt->kept_turn++;
+    while (count > 0)
+        JS_FreeValueRT(rt, kept[--count]);
+    js_free_rt(rt, kept);
 }
 
 static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
@@ -75663,6 +75699,8 @@ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
     insert_weakref_record(arg, wr);
 
     JS_SetOpaqueInternal(obj, wrd);
+    wrd->kept_in = 0;
+    js_weakref_keep(ctx, wrd);
     return obj;
 }
 
@@ -75673,6 +75711,7 @@ static JSValue js_weakref_deref(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_EXCEPTION;
     if (wrd == &js_weakref_sentinel)
         return JS_UNDEFINED;
+    js_weakref_keep(ctx, wrd);
     return js_dup(wrd->target);
 }
 
