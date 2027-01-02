@@ -1,0 +1,143 @@
+/// serum — leaves the terminal to something else for a while: an editor for what is being written (Ctrl+G), or the shell
+/// (Ctrl+Z). After pi's `external-editor.ts` and `handleCtrlZ`, with parts of pi-blood's `app.blood`.
+namespace serum
+
+/// What to write in an editor of the user's own.
+@derive(std.Eq)
+enum Errand {
+    Prompt,
+    /// The answer to the question of an extension with this id.
+    Answer(str),
+}
+
+/// The setting goes before the variables (pi `getExternalEditorCommand`).
+fn editor_command(setting: Option<str>, windows: bool) -> str needs { std.sys.Env } {
+    if setting is .Some(command) && !command.trim().is_empty() { return command.clone() }
+    for name in ["VISUAL", "EDITOR"] {
+        if std.sys.Env.var(name) is .Some(command) && !command.is_empty() { return command }
+    }
+    if windows { "notepad" } else { "nano" }
+}
+
+/// The program and its arguments. Windows keeps programs in folders with spaces, so quotes hold words together there.
+fn editor_words(command: str, windows: bool) -> Vec<str> {
+    if !windows { return command.trim().split(" ").filter { word => !word.is_empty() } }
+    let words: Vec<str> = []
+    let word = ""
+    let parts = command.split("\"")
+    for i in 0..parts.len() {
+        if i % 2 == 1 { word.push(parts[i]); continue }
+        let pieces = parts[i].split(" ")
+        for k in 0..pieces.len() {
+            if k > 0 && !word.is_empty() { words.push(std.mem.take(mut word)) }
+            word.push(pieces[k])
+        }
+    }
+    if !word.is_empty() { words.push(word) }
+    words
+}
+
+/// Has the user edit `text` in a file that only they can read, and gives what it became, or why it stays as it was.
+fn edit_outside(command: str, text: str, folder: str, windows: bool) -> Result<str, str> needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let Result.Ok(random) = try std.sys.Random.bytes(6) else { return .Err("External editor failed: no random name; prompt unchanged") }
+    let private = std.path.join(folder, "serum-editor-${std.enc.hex_str(random)}")
+    if (try std.os.mkdir(private, 0o700)) is .Err(error) {
+        let why = if error.code == std.os.ENOENT { "ENOENT: no such file or directory" } else { "error ${error.code}" }
+        return .Err("External editor failed: $why: $private; prompt unchanged")
+    }
+    let file = std.path.join(private, "prompt.md")
+    let edited = edit_file(command, text, file, windows)
+    // Editors leave things behind, such as backups.
+    let _ = try std.sys.Fs.remove_tree(private)
+    edited
+}
+
+fn edit_file(command: str, text: str, file: str, windows: bool) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if (try std.sys.write_text(file, text)) is .Err(error) { return .Err("External editor failed: ${error.kind.message()}; prompt unchanged") }
+    let words = editor_words(command, windows)
+    if words.is_empty() { return .Err("Failed to launch external editor: $command") }
+    send_to_terminal("Launching external editor: ${terminal.sanitize_visible(command)}\r\nSerum will resume when the editor exits.\r\n")
+    let start = std.sys.command(words[0])
+    start.args = words[1..].to_vec()
+    start.args.push(file.clone())
+    let Result.Ok(status) = try uses_terminal(start) else { return .Err("Failed to launch external editor: $command") }
+    match status {
+        .Code { code: 0 } => (),
+        .Code { code } => return .Err("External editor exited with code $code; prompt unchanged"),
+        .Signal { number } => return .Err("External editor exited with signal $number; prompt unchanged"),
+        .Unknown => return .Err("External editor failed; prompt unchanged"),
+    }
+    let Result.Ok(written) = try std.sys.Fs.read(file) else { return .Err("External editor failed: its file can't be read; prompt unchanged") }
+    let now = std.text.from_utf8_lossy(written)
+    if now.starts_with("\u{feff}") { now = now["\u{feff}".len()..].clone() }
+    if now.ends_with("\n") { now = now[..now.len() - 1].clone() }
+    .Ok(now)
+}
+
+/// Runs a program that has the terminal to itself, and waits for it. It stays in Serum's own process group: the terminal stops
+/// any other that reads from it.
+fn uses_terminal(start: std.sys.Command) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(start, options)?
+    std.sys.IoChild.wait(move child)?
+}
+
+/// Ctrl+G where something longer is written: the prompt, or an answer of many lines. The chat then lets go of the terminal, and
+/// [[serum.ChatScreen.run_errand]] comes next.
+fn ChatScreen.asks_for_editor(mut screen: ChatScreen, event: terminal.Event) -> bool {
+    let terminal.Event.Key { kind, .. } = event else { return false }
+    if kind == terminal.KEY_RELEASE || !screen.bindings.matches("app.editor.external", event) { return false }
+    if screen.questions.current() is .Some(asked) {
+        if !(asked.ask is .Lines { .. }) || asked.hidden { return false }
+        screen.errand = .Some(.Answer(asked.id.clone()))
+        return true
+    }
+    if !screen.can_write() { return false }
+    screen.errand = .Some(.Prompt)
+    true
+}
+
+fn ChatScreen.run_errand(mut screen: ChatScreen, errand: Errand) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let windows = std.os.windows()
+    let text = if errand is .Answer(_) { screen.questions.line.text() } else { screen.expanded_prompt() }
+    screen.edited(errand, edit_outside(editor_command(screen.editor, windows), text, std.sys.temp_dir(), windows))
+}
+
+/// Puts back what came out of the editor.
+fn ChatScreen.edited(mut screen: ChatScreen, errand: Errand, result: Result<str, str>) {
+    match (errand, result) {
+        (_, .Err(why)) => screen.notice = why.clone(),
+        (.Prompt, .Ok(text)) => {
+            screen.snapshot()
+            screen.stop_edit()
+            screen.markers.clear()
+            screen.draft_number += 1
+            screen.menu = serum.completion.Menu {}
+            screen.prompt.set_text(text.clone())
+        },
+        (.Answer(id), .Ok(text)) => if screen.questions.current() is .Some(asked) && asked.id == id { screen.questions.line.set_text(text.clone()) },
+    }
+}
+
+/// Ctrl+Z: Serum and what it runs stop until the shell's `fg`. The screen library gives the terminal back on the signal and
+/// takes it again after that, so that a `kill -TSTP` from elsewhere does the same. `stop` sends the signal.
+fn ChatScreen.suspend(mut screen: ChatScreen, windows: bool, stop: || -> bool) -> tui.Action needs { std.sys.Clock, std.sys.Stdio } {
+    if windows {
+        screen.notice = "Suspend to background is not supported on Windows"
+        return .Redraw
+    }
+    send_to_terminal(screen.own_cursor.lift())
+    // A terminal forgets them with the screen they are on, and then they are sent again.
+    let _ = screen.pictures.leave(.Quit)
+    if !stop() { screen.notice = "Suspend failed" }
+    send_to_terminal(screen.signs.resuming.tell_again(now_seconds()))
+    .Redraw
+}
+
+/// Stops the whole group, as the terminal's own Ctrl+Z would: a script or a package runner around Serum has to stop too, or
+/// the shell wouldn't get its turn. Comes back after `fg`.
+fn stop_group() -> bool needs { std.sys.Process } {
+    let start = std.sys.command("/bin/sh")
+    start.args = ["-c", "kill -TSTP 0"]
+    (try uses_terminal(start)) is .Ok(_)
+}

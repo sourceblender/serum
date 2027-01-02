@@ -13,6 +13,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Added
 
 - Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
+- `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
+  progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
+- After `/resume`, the chat says "Resumed session".
 - Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
   get Serum's name as well. Headers in `models.json` go first.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
@@ -170,6 +173,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Stopping Serum also works while it reads something that never answers, such as a pipe nobody writes to.
 - A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
