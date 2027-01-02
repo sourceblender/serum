@@ -1,0 +1,207 @@
+/// `/tree` and `/compact` while an answer is being given, after pi's `interactive-mode-tree-navigation.test.ts` and
+/// `7253-manual-compact-during-response.test.ts`.
+namespace serum
+
+/// What goes to the conversation next, for the tests.
+fn sent_command(prompts: std.sync.Channel<ChatCommand>) -> str {
+    let .Ok(command) = prompts.try_recv() else { return "-" }
+    match command {
+        .Prompt(text) => "prompt $text",
+        .OpenTree => "tree",
+        .Navigate { id, leaving } => "go $id ${leaving.summarize}",
+        .Label { id, text } => "label $id ${text ?? "-"}",
+        .TakeBack => "take back",
+        _ => "other",
+    }
+}
+
+fn is_stopped(active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool needs { std.tasks.Tasks } {
+    active.with_mutex { slot => if slot is .Some(source) { source.token().is_cancelled() } else { false } }
+}
+
+fn tree_of_two() -> serum.sessions.TreeView needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { serum.sessions.SessionError, std.json.Bad } {
+    let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+    let _ = session.add_message(std.json.Value.parse(r#"{"role":"user","content":"hello"}"#)?)?
+    let _ = session.add_message(std.json.Value.parse(r#"{"role":"user","content":"again"}"#)?)?
+    serum.sessions.tree_view(session, .Default, .None, "")
+}
+
+test "crossing: /compact stops the answer and goes next, and the draft written meanwhile stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = answering_chat("/compact the plan")
+        assert edit_prompt(mut screen, pressed(terminal.KEY_ENTER), [], sink, active) is .Redraw
+        assert is_stopped(active) && screen.prompt.is_empty() && screen.queue.leaving.is_empty()
+        // Not before the answer has ended.
+        assert !screen.go_after(sink, active)
+        std.test.assert_eq_str("early", sent_command(prompts), "-")
+        screen.prompt.set_text("a draft")
+        show_chat(mut screen, .Settled { aborted: true }, 1, active)
+        assert screen.go_after(sink, active) && !screen.go_after(sink, active)
+        std.test.assert_eq_str("sent", sent_command(prompts), "prompt /compact the plan")
+        assert screen.working() && !is_stopped(active) && screen.prompt.text() == "a draft"
+        // Only the command itself is one, and while the extensions start nothing is stopped.
+        let other = answering_chat("/compactly")
+        assert !other.cross("/compactly", active) && !is_stopped(active)
+        other.queue.starting = true
+        assert !other.cross("/compact", active) && !is_stopped(active)
+        other.queue.starting = false
+        other.editing = true
+        assert !other.cross("/compact", active) && !other.cross("/tree", active)
+    }
+}
+
+test "crossing: /tree shows what there is during an answer, and choosing stops it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let view = tree_of_two()?
+        let app = tui.TestApp.new<ChatEvent>(60, 20)
+        let screen = answering_chat("/tree")
+        let _ = edit_prompt(mut screen, pressed(terminal.KEY_ENTER), [], sink, active)
+        assert leaving_words(screen) == ["tree"].to_vec() && screen.prompt.is_empty() && !is_stopped(active)
+        // It isn't a message that waits.
+        assert screen.queue.is_empty()
+        let ticket = screen.queue.leaving[0].ticket
+        screen.queue.leaving.clear()
+        show_chat(mut screen, .Taken { ticket, how: .Tree { view, skips_question: true } }, 1, active)
+        assert screen.in_tree() && screen.working() && screen.queue.sent.is_empty()
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        assert app.contains("again")
+        // A label needs no stop.
+        let _ = tree_chat_key(mut screen, pressed('L', terminal.MOD_SHIFT), [], sink, active)
+        let _ = tree_chat_key(mut screen, pressed('x'), std.bytes.of_str("x"), sink, active)
+        let _ = tree_chat_key(mut screen, pressed(terminal.KEY_ENTER), [], sink, active)
+        assert leaving_words(screen).len() == 1 && leaving_words(screen)[0].starts_with("label ") && leaving_words(screen)[0].ends_with(" x")
+        assert screen.in_tree() && screen.after.is_none()
+        let .Label { id, .. } = screen.queue.leaving[0].how.clone() else { return }
+        let given = TalkEvent.Taken { ticket: screen.queue.leaving[0].ticket, how: .Labeled { id, label: .Some(serum.sessions.Label { text: "x", timestamp: "" }) } }
+        show_chat(mut screen, move given, 1, active)
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        assert app.contains("[x]")
+        screen.queue.leaving.clear()
+        // What waits for the model comes back into the prompt.
+        screen.queue.steering = ["look at b too"]
+        let _ = tree_chat_key(mut screen, pressed(terminal.KEY_UP), [], sink, active)
+        let _ = tree_chat_key(mut screen, pressed(terminal.KEY_ENTER), [], sink, active)
+        assert leaving_words(screen) == ["<"].to_vec() && !screen.in_tree() && screen.after is .Some(.Navigate { .. })
+        std.test.assert_eq_str("early", sent_command(prompts), "-")
+        show_chat(mut screen, .Settled { aborted: true }, 1, active)
+        assert screen.go_after(sink, active)
+        assert sent_command(prompts).starts_with("go ")
+        assert screen.notice == "Opening selected point…" && !screen.working()
+    } }
+}
+
+test "crossing: nobody goes elsewhere in the tree while the conversation is summed up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let view = tree_of_two()?
+        for (reason, refuses) in [("manual", true), ("threshold", false)] {
+            let screen = answering_chat()
+            show_chat(mut screen, .ShorteningStart { reason: reason.clone() }, 1, active)
+            screen.choose_place(view, true)
+            let _ = tree_chat_key(mut screen, pressed(terminal.KEY_UP), [], sink, active)
+            let _ = tree_chat_key(mut screen, pressed(terminal.KEY_ENTER), [], sink, active)
+            std.test.assert_msg((screen.notice == SUMS_UP) == refuses && screen.after.is_none() == refuses && screen.tree.is_none() == refuses, "$reason: ${screen.notice}")
+        }
+    } }
+}
+
+test "crossing: /tree that came too late for the answer opens after it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = answering_chat()
+        screen.queue.put(.Steer, "too late")
+        screen.queue.put(.Tree, "")
+        let left = screen.queue.sent.clone()
+        screen.queue.sent.clear()
+        show_chat(mut screen, .Settled { aborted: false }, 1, active)
+        screen.queue_over(left, sink)
+        assert screen.later == ["too late"].to_vec() && screen.go_after(sink, active)
+        std.test.assert_eq_str("sent", sent_command(prompts), "tree")
+        assert !screen.editing && !screen.working()
+    }
+}
+
+test "crossing: what is sent during a summary goes on when that has ended, however it ended" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for aborted in [false, true] {
+            let prompts = std.sync.Channel.unbounded<ChatCommand>()
+            let sink = prompts.sink()
+            let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+            defer std.sync.Shared.release_mutex_with(move active, |move source| {
+                if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+            })
+            defer std.sync.Channel.release(move prompts)
+            defer std.sync.Sink.release(move sink)
+            let screen = answering_chat()
+            show_chat(mut screen, .Settled { aborted: false }, 1, active)
+            submit_chat(mut screen, "/compact", sink, active, false)
+            std.test.assert_eq_str("summary", sent_command(prompts), "prompt /compact")
+            // It counts from the command on, and not from the summary's first word.
+            for (text, follows) in [("one", false), ("two", true), ("three", false)] {
+                screen.prompt.set_text(text.clone())
+                screen.say_beside(follows)
+            }
+            assert screen.queue.leaving.is_empty() && screen.notice == "Queued message for after compaction"
+            assert screen.queue.lines("Alt+Up", 6).slice(0, 3) == ["Steering: one", "Steering: three", "Follow-up: two"].to_vec()
+            show_chat(mut screen, .ShorteningEnd { reason: "manual", result: .None, aborted, will_retry: false, error: .None }, 1, active)
+            assert !screen.send_held(sink, active)
+            show_chat(mut screen, .Settled { aborted }, 1, active)
+            assert screen.send_held(sink, active) && !screen.send_held(sink, active)
+            std.test.assert_eq_str("first", sent_command(prompts), "prompt one")
+            assert leaving_words(screen) == ["+two", ">three"].to_vec() && screen.working()
+            // From now on they go along with the answer.
+            screen.prompt.set_text("four")
+            let _ = edit_prompt(mut screen, pressed(terminal.KEY_ENTER), [], sink, active)
+            assert leaving_words(screen).len() == 3 && screen.queue.held.is_empty()
+        }
+    }
+}
+
+test "crossing: what waits for a summary can be taken back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = answering_chat()
+        screen.queue.sums_up = true
+        for (text, follows) in [("later", true), ("now", false)] {
+            screen.prompt.set_text(text.clone())
+            screen.say_beside(follows)
+        }
+        screen.prompt.set_text("draft")
+        screen.take_back(true, sink)
+        assert screen.prompt.text() == "now\n\nlater\n\ndraft" && screen.queue.is_empty()
+        assert screen.notice == "Restored 2 queued messages to editor"
+    }
+}

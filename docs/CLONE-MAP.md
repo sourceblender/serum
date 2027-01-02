@@ -2140,8 +2140,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. It uses the queue that `--mode rpc` has. `parity/reconcile_queue.py` types the same into both.
   - Different: Ctrl+C with an empty prompt stops the answer, as it did before. In pi only Esc does.
   - Different: no more than six lines of what waits are shown, and none in a low window, so that the conversation stays in sight.
-  - Not there yet: the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them beside
-    it. Here the command stays in the prompt, and the chat says that it has to wait.
+  - Not there yet: most of the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them
+    beside it. Here the command stays in the prompt, and the chat says that it has to wait. `/tree` and `/compact` don't wait.
+- 2027-01-02 · `packages/serum/chat_crossing.blood`: **`/tree` and `/compact` while an answer is being given**, from
+  `showTreeSelector`, `handleCompactCommand`, `queueCompactionMessage` and `flushCompactionQueue` in pi's
+  `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  - Different: Ctrl+C with an empty prompt stops a summary. In pi only Esc does. Both still send the messages that waited for it.
+  - Different: the question about a summary of the branch comes before the answer is stopped, and not after.
 - 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
   (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
   `pi-codemode`. Eric chose to leave that out for now.
@@ -2175,6 +2180,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
   [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
   `parity/reconcile_step_out.py` does the same in both.
+- 2027-01-01 · `packages/serum/hotkeys.blood` and `prompt_completion.blood`: **`/hotkeys`, and what the menu after `/` says**, from
+  `handleHotkeysCommand` and `createBaseAutocompleteProvider` in pi's `interactive-mode.ts`. The list is the same. An extension suggests arguments for its commands with `getArgumentCompletions`, in its own VM,
+  and only those commands are asked. Only what an extension completes waits 20 ms while the user types on: Serum's own search is over
+  before the next key. `/bug` says that it makes a report, not that it sends one.
   - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
     twice still do.
   - The temporary folder is called `serum-editor-…`.
@@ -2182,6 +2191,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · A client over RPC that stops reading (C237), in `parity/reconcile_rest.py`, next to pi 1.12.0.
+  - Different: a `bash` command of the client waits once nobody takes its output, and goes on when the client reads again. pi
+    lets it run to its end. The client gets the same lines either way.
 - 2027-01-02 · Login and logout in a single chat (M37).
   - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
     (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
