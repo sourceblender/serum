@@ -1328,7 +1328,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
   - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
   - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
-  - Not here: GitHub Copilot, as Serum doesn't have that provider, and newer lists from pi's server.
+  - Not here: newer lists from pi's server.
 - 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
   `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
   real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
@@ -1695,7 +1695,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
-  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  Which models take it is the same for all 459 that pi lists for this API, and for GitHub Copilot's since it's here. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
 - 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
   `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
