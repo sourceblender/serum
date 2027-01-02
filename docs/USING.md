@@ -923,6 +923,10 @@ which has to be a project you trust. npm and git do the work, so you need them i
 an address with a password or token in it is refused, since settings and messages would show it. for a private repository,
 set up a git credential helper, or use ssh: `serum install git:git@github.com:me/kit`.
 
+to try one without installing it, name it for one run: `serum -e npm:@me/tool`, or `-e git:github.com/me/kit`. your settings
+stay as they are. serum keeps it in `~/.serum/agent/tmp/extensions`, and looks for a newer one on each start, unless you named
+an exact version or commit.
+
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
