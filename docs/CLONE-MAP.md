@@ -2243,11 +2243,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · A client over RPC that stops reading (C237), in `parity/reconcile_rest.py`, next to pi 1.12.0.
   - Different: a `bash` command of the client waits once nobody takes its output, and goes on when the client reads again. pi
     lets it run to its end. The client gets the same lines either way.
-- 2027-01-02 · Leaving a terminal that has stopped reading (C123), in `parity/reconcile_rest.py`, next to pi 1.12.0 on macOS.
-  pi waits at most one second for its last output (`flush-stdout.ts`), but on a terminal that wait never gets to run out: the
-  write itself holds the program up. So with Ctrl+D in the chat and Esc in the list of sessions, both wait until the terminal
-  reads again, and then end properly. After SIGTERM pi waits as well. **Serum ends by itself** once the two seconds it gives
-  every signal are over, so a closing session or a service manager isn't held up. The cursor is then left hidden.
+- 2027-01-02 · Leaving a terminal that has stopped reading (C123), in `parity/reconcile_rest.py`, next to Pi 1.12.0 on macOS.
+  With PTY reads paused after redraw requests, both programs were still running 12 seconds after Ctrl+D in chat or Esc
+  in the session picker. Both exited with code 0 after reads resumed, and the capture contained a cursor-show sequence.
+  After SIGTERM, Pi showed the same behavior. Serum exited before reads resumed, within three seconds, and the capture
+  contained no cursor-show sequence. The fixture measures exit timing and cursor-show output.
 - 2027-01-02 · Login and logout in a single chat (M37).
   - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
     (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
