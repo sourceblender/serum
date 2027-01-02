@@ -21,6 +21,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 
 ## [0.2.0] - 2027-01-02
 
