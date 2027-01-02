@@ -1392,6 +1392,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `HTTP 401 from the provider` | the key is wrong or expired |
 | `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
+| text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
 | `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
 
 to stop a run, press Ctrl-C. the command it was running stops too.
