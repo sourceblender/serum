@@ -925,8 +925,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - After leaving a conversation and coming back, the first prompt also waits for a server whose tools `tool_search` had
     found there. pi's documentation says they stay. In pi 1.12.0 they were gone in each of five tries with `-c -p`,
     because the prompt is sent before the server is back.
-  Not here yet: `--mode rpc`, following changed tools, `/mcp`, signing in, and the servers of a
-  project.
+  `--mode rpc`, changed tools, `/mcp`, signing in and a project's servers came later, each with its own entry.
 - 2027-01-01 — **extensions switch tools** (`packages/serum/tool_switch.blood`; pi `_applyToolLoadout`,
   `_restoreToolsFromTranscript`, `_recordThinkingLevel` and `_installAgentNextTurnRefresh` in `core/agent-session.ts`):
   `pi.getActiveTools`, `getAllTools` and `setActiveTools`. The next request has the chosen tools and a system prompt that
@@ -1037,7 +1036,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   it is clear; otherwise the chat asks. Different on purpose:
   - `/mcp logout` connects again at once, so the server is seen to need a sign-in. Pi only leaves the connection.
   - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
-  Not here yet: `/mcp` over RPC.
+- 2027-01-01 · `packages/serum/mcp_outside.blood`: **`/mcp` over RPC and with `-p`**, from the command in pi's
+  `extensions/mcp/index.ts`. 22 lines over RPC, sign-ins included, were sent to pi 1.12.0 and to Serum: the same kinds of replies in
+  the same order, apart from the words that the chat has as well. Different on purpose:
+  - `serum -p /mcp` prints what came of it, and ends with 1 when that is an error. Pi's `docs/mcp.md` says that it prints the
+    status, but pi 1.12.0 prints nothing and ends with 0. With `--mode json` it goes to stderr, so stdout only has events.
+  - `serum -p "/mcp login x"` says which command signs in without a chat. Pi says nothing.
+  - The servers that are still starting are waited for, so the status is never "connecting".
+  Not here yet: pi tells an RPC client once, after the start, which servers need attention.
 - 2027-01-01 · `packages/serum/mcp_menu.blood`, `Fleet.put` in `packages/mcp/fleet.blood`: **the menu of `/mcp`**, from
   `manage` in pi's `extensions/mcp/index.ts` and `updateMcpServerConfig` in its `config.ts`. It turns servers on and off, also
   for one trusted project, and changes how their tools are offered. `test_data/pi_server_changes.jsonl` has 188 files that
@@ -1440,7 +1446,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
   - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
     They're there when it's done. pi has them at once.
-  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
+  - Not there yet: `clientRegistration: "cimd"`.
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.

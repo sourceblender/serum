@@ -960,6 +960,11 @@ in the chat, `/mcp` lists your servers and how they're doing. pick one to sign i
 it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
 project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
 
+`serum -p /mcp` prints the same list, and `serum -p "/mcp reconnect tickets"` or `"/mcp logout tickets"` does that. signing in
+from a script's side is `serum mcp login tickets`. over RPC, send `/mcp`, `/mcp login` and the others as a `prompt`. the
+answer comes as a `notify`. a sign-in also sends an `input`: answer it with the address the browser ended up at, or
+just let the browser finish.
+
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
