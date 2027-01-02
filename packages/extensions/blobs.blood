@@ -1,0 +1,166 @@
+/// `Blob`, `File` and `FormData` for extensions, and how a form is sent and read. Messages and edge cases are those of
+/// Node 24. `web.blood` uses them for the bodies of requests and answers.
+namespace serum.extensions
+
+const BLOBS: str = r##"globalThis.__blobs = (Buffer, streamOf) => {
+	"use strict";
+	const wrong = (message, code = "ERR_INVALID_ARG_TYPE") => Object.assign(new TypeError(message), { code });
+	const inside = new WeakMap(), bytesIn = (blob) => inside.get(blob);
+	const ends = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
+	const whole = (value) => String(value).toWellFormed();
+	const cleanType = (type) => /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : "";
+
+	// A half goes to the even one.
+	const nearest = (n) => { const low = Math.floor(n), rest = n - low; return rest > 0.5 || rest === 0.5 && low % 2 !== 0 ? low + 1 : low; };
+
+	class Blob {
+		#type;
+		constructor(parts = [], options = {}) {
+			if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") throw wrong("Value cannot be converted to sequence.");
+			if (options !== null && typeof options !== "object" && typeof options !== "function") throw wrong(`The "options" argument must be a dictionary. Received type ${typeof options} (${typeof options === "string" ? `'${options}'` : String(options)})`);
+			const { type = "", endings = "transparent" } = options ?? {};
+			if (endings !== "transparent" && endings !== "native") throw wrong(`The property 'options.endings' is invalid. Received '${endings}'`, "ERR_INVALID_ARG_VALUE");
+			const all = [];
+			for (const part of parts) {
+				if (inside.has(part)) all.push(bytesIn(part));
+				else if (part instanceof ArrayBuffer) all.push(Buffer.from(part));
+				else if (ArrayBuffer.isView(part)) all.push(Buffer.from(new Uint8Array(part.buffer, part.byteOffset, part.byteLength)));
+				else all.push(Buffer.from(endings === "native" ? whole(part).replace(/\r\n|\r|\n/g, "\n") : whole(part)));
+			}
+			inside.set(this, Buffer.concat(all));
+			this.#type = cleanType(String(type));
+		}
+		get size() { return bytesIn(this).length; }
+		get type() { return this.#type; }
+		slice(from = 0, to = this.size, type = "") {
+			const at = (n) => { n = nearest(Number(n)) || 0; return n < 0 ? Math.max(this.size + n, 0) : Math.min(n, this.size); };
+			const part = new Blob([], { type });
+			inside.set(part, bytesIn(this).subarray(at(from), at(to)));
+			return part;
+		}
+		async bytes() { return new Uint8Array(bytesIn(this)); }
+		async arrayBuffer() { return (await this.bytes()).buffer; }
+		async text() { return new TextDecoder().decode(bytesIn(this)); }
+		stream() { return streamOf(bytesIn(this)); }
+	}
+	class File extends Blob {
+		#name;
+		#changed;
+		constructor(parts, name, options = {}) {
+			if (arguments.length < 2) throw wrong('The "fileBits" and "fileName" arguments must be specified', "ERR_MISSING_ARGS");
+			super(parts, options);
+			const { lastModified } = options ?? {};
+			this.#name = whole(name);
+			this.#changed = lastModified === undefined ? Date.now() : Number(lastModified) || 0;
+		}
+		get name() { return this.#name; }
+		get lastModified() { return this.#changed; }
+	}
+
+	class FormData {
+		#all = [];
+		constructor(form) { if (form !== undefined) throw new TypeError("FormData constructor: Argument 1 could not be converted to: undefined."); }
+		#needs(given, count, what) { if (given < count) throw new TypeError(`FormData.${what}: ${count} argument${count > 1 ? "s" : ""} required, but${given ? " only" : ""} ${given} found.`); }
+		#entry(given, what) {
+			this.#needs(given.length, 2, what);
+			const [name, value, file] = given;
+			if (!inside.has(value)) {
+				if (given.length > 2) throw new TypeError(`FormData.${what}: Expected value ("${typeof value === "string" ? `"${value}"` : String(value)}") to be an instance of Blob.`);
+				return [whole(name), whole(value)];
+			}
+			if (value instanceof File && file === undefined) return [whole(name), value];
+			const made = new File([value], file === undefined ? "blob" : file, { type: value.type, ...(value instanceof File && { lastModified: value.lastModified }) });
+			return [whole(name), made];
+		}
+		append(...given) { this.#all.push(this.#entry(given, "append")); }
+		set(...given) {
+			const entry = this.#entry(given, "set"), at = this.#all.findIndex(([name]) => name === entry[0]);
+			if (at < 0) this.#all.push(entry);
+			else this.#all = [...this.#all.slice(0, at), entry, ...this.#all.slice(at + 1).filter(([name]) => name !== entry[0])];
+		}
+		get(...given) { this.#needs(given.length, 1, "get"); return this.#all.find(([name]) => name === whole(given[0]))?.[1] ?? null; }
+		getAll(...given) { this.#needs(given.length, 1, "getAll"); return this.#all.filter(([name]) => name === whole(given[0])).map(([, value]) => value); }
+		has(...given) { this.#needs(given.length, 1, "has"); return this.#all.some(([name]) => name === whole(given[0])); }
+		delete(...given) { this.#needs(given.length, 1, "delete"); this.#all = this.#all.filter(([name]) => name !== whole(given[0])); }
+		forEach(run, self) { for (const [name, value] of this) run.call(self, value, name, this); }
+		*entries() { for (let i = 0; i < this.#all.length; i++) yield [...this.#all[i]]; }
+		*keys() { for (const [name] of this.entries()) yield name; }
+		*values() { for (const [, value] of this.entries()) yield value; }
+		[Symbol.iterator]() { return this.entries(); }
+	}
+	for (const [name, Kind] of Object.entries({ Blob, File, FormData })) Object.defineProperty(Kind.prototype, Symbol.toStringTag, { value: name, configurable: true });
+
+	// A form as it is sent, and the type that goes with it.
+	const sent = (form) => {
+		const line = `----formdata-undici-0${String(Math.floor(Math.random() * 1e11)).padStart(11, "0")}`, all = [];
+		const quoted = (text) => text.replace(/\n/g, "%0A").replace(/\r/g, "%0D").replace(/"/g, "%22");
+		for (const [name, value] of form) {
+			const head = `--${line}\r\nContent-Disposition: form-data; name="${quoted(ends(name))}"`;
+			if (typeof value === "string") all.push(Buffer.from(`${head}\r\n\r\n${ends(value)}\r\n`));
+			else all.push(Buffer.from(`${head}; filename="${quoted(value.name)}"\r\nContent-Type: ${value.type || "application/octet-stream"}\r\n\r\n`), bytesIn(value), Buffer.from("\r\n"));
+		}
+		return { bytes: Buffer.concat([...all, Buffer.from(`--${line}--\r\n`)]), type: `multipart/form-data; boundary=${line}` };
+	};
+
+	// What a `Content-Type` says: `{ kind, more }`, or nothing when it isn't one.
+	const typeOf = (header) => {
+		const [kind] = (header ?? "").split(";", 1), more = new Map();
+		if (!/^[\t ]*[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+[\t ]*$/.test(kind)) return;
+		for (const [, name, quotedText, plain] of header.slice(kind.length).matchAll(/;[\t\n\r ]*([^=;]*)(?:=(?:"((?:[^"\\]|\\.)*)"?[^;]*|([^;]*)))?/gs)) {
+			const value = quotedText?.replace(/\\(.)/gs, "$1") ?? plain?.trimEnd();
+			if (name && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) && (value || quotedText !== undefined) && !more.has(name.toLowerCase())) more.set(name.toLowerCase(), value);
+		}
+		return { kind: kind.trim().toLowerCase(), more };
+	};
+	// The same, as a blob made of an answer names its type.
+	const typeText = (header) => {
+		const type = typeOf(header);
+		if (!type) return "";
+		return type.kind + [...type.more].map(([name, value]) => `;${name}=${/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(value) ? value : `"${value.replace(/(["\\])/g, "\\$1")}"`}`).join("");
+	};
+
+	// The form in `bytes`, which came with this `Content-Type`.
+	const read = (bytes, header) => {
+		const type = typeOf(header), form = new FormData();
+		if (type?.kind === "application/x-www-form-urlencoded") {
+			for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) form.append(name, value);
+			return form;
+		}
+		if (type?.kind !== "multipart/form-data") throw new TypeError('Content-Type was not one of "multipart/form-data" or "application/x-www-form-urlencoded".');
+		const bad = (why) => { throw new TypeError("Failed to parse body as FormData.", { cause: new TypeError(why) }); };
+		const limit = type.more.get("boundary");
+		if (limit === undefined) bad("missing boundary in content-type header");
+		const all = Buffer.from(bytes), line = Buffer.from(`--${limit}`), starts = (text, at) => all.subarray(at, at + text.length).equals(Buffer.from(text));
+		let at = all.indexOf(line);
+		if (at < 0) bad("no boundary found in multipart body");
+		const plain = (text) => text.replace(/%0A/gi, "\n").replace(/%0D/gi, "\r").replace(/%22/g, '"');
+		for (;;) {
+			at += line.length;
+			if (starts("--", at)) return form;
+			if (!starts("\r\n", at)) bad("expected CRLF");
+			at += 2;
+			let name, file, kind;
+			for (;;) {
+				const end = all.indexOf("\r\n", at);
+				if (end < 0) bad("expected CRLF");
+				if (end === at) break;
+				const text = all.toString("utf8", at, end), [, key, value] = /^([^:]+):[\t ]*(.*?)[\t ]*$/s.exec(text) ?? bad("expected a header");
+				if (key.toLowerCase() === "content-disposition") {
+					if (!/^form-data\b/i.test(value)) bad("expected form-data for content-disposition header");
+					name = /;[\t ]*name="([^"]*)"/i.exec(value)?.[1];
+					file = /;[\t ]*filename="([^"]*)"/i.exec(value)?.[1];
+				} else if (key.toLowerCase() === "content-type") kind = value;
+				at = end + 2;
+			}
+			if (name === undefined) bad("header name is null");
+			at += 2;
+			const end = all.indexOf(Buffer.concat([Buffer.from("\r\n"), line]), at);
+			if (end < 0) bad("expected boundary after body");
+			const data = all.subarray(at, end);
+			form.append(plain(name), file === undefined ? data.toString() : new File([data], plain(file), { type: kind ?? "text/plain" }));
+			at = end + 2;
+		}
+	};
+	return { all: { Blob, File, FormData }, bytesIn, sent, read, typeText };
+};
+"##

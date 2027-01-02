@@ -1660,6 +1660,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     a library. Nor what only such a program uses: `createExtensionRuntime`, `discoverAndLoadExtensions`, and the functions that make
     pi's own extensions. `getDocsPath`, `getExamplesPath`, `getReadmePath` and `getPackageDir` are missing because nothing lies
     beside Serum's program (C428). Each says so by name when it's used.
+- 2027-01-02 · `packages/extensions/blobs.blood`, **`Blob`, `File` and `FormData`**, written after the standards and Node 24's answers
+  (`fixtures/node_forms.txt`), also as bodies of `fetch`, `Request` and `Response`, with `blob()` and `formData()`. Anthropic's npm
+  package runs on them: pi's example `custom-provider-anthropic` sends the same requests as in pi 1.12.0, but for our prompt.
+  - Different: a `Blob` holds its bytes in memory, also one made of a large file. `stream()` gives them in one piece.
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
