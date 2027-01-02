@@ -97,6 +97,20 @@ serum auth login xai --api-key         # asks for a key instead
 - serum has no app ID of its own at xAI and Kimi yet and uses pi's, so their pages may name another program.
 - nobody has signed in with a real plan yet. we tried it against pretend services.
 
+your ChatGPT plan also has the models of OpenAI's Codex. that's a provider of its own, `openai-codex`, with a login of its own:
+
+```sh
+serum auth login openai-codex               # opens the page
+serum auth login openai-codex --no-browser  # shows a code to enter on any device
+serum -p --model openai-codex/gpt-6.2-sol "hi"
+```
+
+- the browser comes back to port 1455 on this machine. when something else has that port, such as OpenAI's own Codex, or the
+  browser is on another machine, paste the address you end up at, or only the code in it.
+- there is no API key for it, and the login only goes to `https://chatgpt.com`. it's renewed before it ends.
+- serum has no app ID of its own here either and uses pi's, which is the one of OpenAI's Codex. nobody has signed in with a real
+  plan yet.
+
 in the chat, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
 what is saved and forgets the one you pick. next to each provider it says how it stands: `✓` and where its key comes from,
 `• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
@@ -114,7 +128,7 @@ your default, or else the one the provider is known for. `/model` changes it. on
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
 - saving doesn't try the key out. a llama.cpp server has to answer first, though. Vertex AI can't be saved yet, and only the
-  accounts of OpenRouter, OpenAI, xAI and Kimi Code can be signed in to.
+  accounts of OpenRouter, OpenAI (ChatGPT and Codex), xAI and Kimi Code can be signed in to.
 
 is a provider ready, and what is its key?
 
@@ -576,7 +590,6 @@ providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
-| `openai-codex` | `openai-codex-responses` |
 | `google-ai-ultra` | `google-interactions` |
 | `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
@@ -594,7 +607,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
-| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, over a WebSocket or over HTTP with server-sent events. Not yet with a sign-in of its own. |
+| `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, for OpenAI Codex, over a WebSocket or over HTTP with server-sent events. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |

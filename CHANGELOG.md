@@ -26,6 +26,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
   `/login`. Serum shows a code to enter in a browser on any device, and renews the login by itself.
+- OpenAI Codex is a provider, for a ChatGPT Plus or Pro plan: `serum auth login openai-codex` or `/login`, in the browser or with a
+  code (`--no-browser`). It has GPT-5.6 and GPT-6 models and needs no API key.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
