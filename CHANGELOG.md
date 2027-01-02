@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
+  account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
