@@ -23,13 +23,22 @@ def main() -> int:
         surfaces = {
             "packages/serum/package.blood": r'^    version: "([^"]+)"$',
             "packages/extensions/exports.blood": r'\bVERSION: "([^"]+)"',
-            "packages/mcp/connection.blood": r'Client\.Config\.new\("serum", "([^"]+)"\)',
         }
         wrong = []
         for path, pattern in surfaces.items():
             actual = version_in(path, pattern)
             if actual != expected:
                 wrong.append(f"{path}: {actual} (expected {expected})")
+        connection_path = "packages/mcp/connection.blood"
+        connection = (ROOT / connection_path).read_text()
+        if "const CLIENT_VERSION:" in connection:
+            actual = version_in(connection_path, r'^const CLIENT_VERSION: str = "([^"]+)"$')
+            if 'Client.Config.new("serum", CLIENT_VERSION.clone())' not in connection:
+                wrong.append(f"{connection_path}: MCP client does not use CLIENT_VERSION")
+        else:
+            actual = version_in(connection_path, r'Client\.Config\.new\("serum", "([^"]+)"\)')
+        if actual != expected:
+            wrong.append(f"{connection_path}: {actual} (expected {expected})")
         changelog = (ROOT / "CHANGELOG.md").read_text()
         if not re.search(rf'^## \[{re.escape(expected)}\] - \d{{4}}-\d{{2}}-\d{{2}}$', changelog, re.MULTILINE):
             wrong.append(f"CHANGELOG.md: no dated section for {expected}")
