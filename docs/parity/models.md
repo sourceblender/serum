@@ -128,7 +128,7 @@ See [README.md](README.md) for how to read and update a row.
 | M103 | matched | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
 | M104 | matched | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
 | M105 | matched | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | Serum: `ai/azure_tests.blood` |
-| M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
+| M106 | matched | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | `azure_cloudflare_tests.blood`: 51 requests that pi 1.12.0 sent with the same files and variables |
 | M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
 | M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
 | M109 | matched | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | serum/bedrock_login_tests "a saved token, profile or existing login is what the next prompt uses"; 12 setups with pi and Amazon's library |
@@ -137,8 +137,8 @@ See [README.md](README.md) for how to read and update a row.
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | matched | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | ai/bedrock_tests "a failure keeps Amazon's status, code and request ID"; 29 answers with pi and Amazon's library |
 | M114 | different | Bedrock: a custom fetch is rejected | - | ai/fetch-option | Serum is a program, not a TypeScript library. No HTTP client can be passed in |
-| M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
-| M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
+| M115 | matched | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | `azure_cloudflare_tests.blood`: 51 requests that pi 1.12.0 sent with the same files and variables |
+| M116 | matched | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | `azure_cloudflare_tests.blood`: 51 requests that pi 1.12.0 sent with the same files and variables |
 | M117 | different | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Serum is a program, not a TypeScript library. It runs inside a Cloudflare Worker, and Serum doesn't |
 | M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
 | M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
