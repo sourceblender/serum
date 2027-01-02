@@ -32,6 +32,7 @@ JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 int serum_js_zip_begin(JSContext *ctx);
 int serum_js_net_begin(JSContext *ctx);
 int serum_js_tls_begin(JSContext *ctx);
+int serum_js_wasm_begin(JSContext *ctx);
 struct File;
 void serum_js_close_all(struct File *files);
 
@@ -72,6 +73,9 @@ static int on_interrupt(JSContext *ctx, void *opaque) {
     Vm *vm = opaque;
     return atomic_load(&vm->aborted) || (vm->deadline_ms && now_ms() >= vm->deadline_ms);
 }
+
+/* For serum_wasm.c, whose loops QuickJS doesn't see. */
+int serum_js_is_late(JSContext *ctx) { return on_interrupt(ctx, JS_GetContextOpaque(ctx)); }
 
 /* For serum_run.c. Waiting for somebody else isn't computing, so it doesn't count against the script. */
 int serum_js_is_over(JSContext *ctx) { return atomic_load(&((Vm *)JS_GetContextOpaque(ctx))->aborted); }
@@ -273,7 +277,7 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out)
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
-    if (reaches_out && !serum_js_zip_begin(vm->ctx) && !serum_js_net_begin(vm->ctx) && !serum_js_tls_begin(vm->ctx)) {
+    if (reaches_out && !serum_js_zip_begin(vm->ctx) && !serum_js_net_begin(vm->ctx) && !serum_js_tls_begin(vm->ctx) && !serum_js_wasm_begin(vm->ctx)) {
         JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
         JS_SetPropertyStr(vm->ctx, g, "__run", JS_NewCFunction(vm->ctx, serum_js_run, "__run", 1));
         JS_SetPropertyStr(vm->ctx, g, "__terminal", JS_NewCFunction(vm->ctx, js_terminal, "__terminal", 1));
