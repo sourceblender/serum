@@ -1688,9 +1688,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   1.5.7 (`vendor/zlib`, `vendor/brotli`, `vendor/zstd`, unchanged, except that Zstandard keeps
   the words of its errors; zlib's `gz…` files are left out). What goes around it is ours, after Node 24's `lib/zlib.js`, and works in the same steps, so that
   streams cut their pieces where Node cuts them.
-  - `fixtures/node_zip.txt` is what Node 24 answers to 104 uses, and Serum's is the same, to the byte also for packed data.
+  - `fixtures/node_zip.txt` is what Node 24 answers to 105 uses, and Serum's is the same, to the byte also for packed data.
   - Different: Brotli and Zstandard can be read but not written, and `createBrotliCompress` and its kin say so when they're used.
     What Node does in its other threads happens in between here, piece by piece.
+- 2027-01-02 · `packages/extensions/node_net.blood` and `vendor/quickjs/serum_net.c`, **`node:net`** and **`node:dns`** for extensions,
+  written after Node 24's `lib/net.js`. The sockets are the system's. None of them makes a script wait: Serum asks which are ready,
+  every millisecond while something happens and every ten otherwise.
+  - `fixtures/node_net.txt` is what Node 24 says, and Serum's is the same.
+  - Different: `dns` asks the system (`getaddrinfo`), also for `resolve4` and `resolve6`. Other kinds of records (`MX`, `TXT`) are refused by name.
+    `BlockList`, `SocketAddress`, sockets of an open file, and a local address of one's own aren't there.
+- 2027-01-02 · `packages/extensions/node_http_parts.blood` and `node_http.blood`, **`node:http`** for extensions. The first is Node's own
+  `http`, v24.24.0, file by file (`vendor/scripts/bundle_http.ts`). The second has what those files ask for inside Node, and what
+  reads HTTP, in the place of `llhttp`: ours, and as strict. Of 150,000 damaged messages 33 are judged otherwise.
+  - `fixtures/node_http.txt` is what Node 24 says, and Serum's is the same.
+  - Of the 101 npm packages that are compared with pi, 96 do the same. `undici`, `got` and `cheerio` need `node:http2`, `cross-spawn`
+    doesn't load in pi either, and `yargs` only names another program.
+  - Different: `node:https` and `node:tls` aren't there yet. `bytesParsed` of a refused message names the start of the line, not the byte.
 - 2027-01-02 · `packages/extensions/node_more.blood` (`hooks`), **`AsyncLocalStorage`** and the rest of `node:async_hooks` for extensions.
   The code is ours, and QuickJS got one addition for it. A context now has one value, `async_context`, which goes along with promises:
   each reaction keeps the value from when it was made, and it's there again while the reaction runs (`promise_reaction_job`,
