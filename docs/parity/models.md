@@ -407,19 +407,19 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M320 | todo | /login llama.cpp stores the router URL (default http://127.0.0.1:9931) and an optional API key | llama-cpp.md:63 | ca/llama-extension | - |
+| M320 | matched | /login llama.cpp stores the router URL (default http://127.0.0.1:9931) and an optional API key | llama-cpp.md:63 | ca/llama-extension | `llama_tests "a server is saved with its key once it answers, and goes before the environment"`, `llama_tests "a server that doesn't answer, or refuses the key, isn't saved"` |
 | M321 | matched | LLAMA_BASE_URL and LLAMA_API_KEY configure the router without /login | llama-cpp.md:63 | ca/llama-extension | `llama_tests` |
 | M322 | matched | The provider stays inactive until it is configured | - | ca/llama-extension | `llama_tests` |
-| M323 | todo | /llama loads an unloaded model with progress and unloads a loaded one | llama-cpp.md:85, llama-cpp.md:24, models.md:37 | ca/llama-extension | - |
-| M324 | todo | /llama searches Hugging Face and downloads a chosen repository and quantization with progress | llama-cpp.md:85 | ca/llama-extension, ca/llama-ui | needs network |
-| M325 | todo | /llama accepts an exact owner/repository[:quant] | llama-cpp.md:85 | ca/llama-ui | - |
-| M326 | todo | Escape during a load or download asks to confirm cancellation | llama-cpp.md:85 | - | - |
-| M327 | todo | Hugging Face search uses HF_TOKEN, then the standard token files, or no authentication | llama-cpp.md:85 | ca/llama-extension | - |
-| M328 | todo | Pi warns before downloading a gated repository and links to its access page | llama-cpp.md:85 | ca/llama-extension | test covers reading the access requirement |
-| M329 | todo | When other models are loaded Pi asks whether to unload them first; it never deletes model files | llama-cpp.md:85 | - | - |
+| M323 | matched | /llama loads an unloaded model with progress and unloads a loaded one | llama-cpp.md:85, llama-cpp.md:24, models.md:37 | ca/llama-extension | `llama_command_tests "an unloaded model is loaded with its progress, and a loaded one unloaded once the user says so"` |
+| M324 | matched | /llama searches Hugging Face and downloads a chosen repository and quantization with progress | llama-cpp.md:85 | ca/llama-extension, ca/llama-ui | `llama_command_tests "a model is searched, its quantization chosen and the download shown"` |
+| M325 | matched | /llama accepts an exact owner/repository[:quant] | llama-cpp.md:85 | ca/llama-ui | `llama_page_tests "a repository typed in full counts until the user browses"`, `llama_command_tests "file names give their quantization, and names of repositories are told from searches"` |
+| M326 | matched | Escape during a load or download asks to confirm cancellation | llama-cpp.md:85 | - | `llama_command_tests "Escape asks before it stops a load or a download"` |
+| M327 | matched | Hugging Face search uses HF_TOKEN, then the standard token files, or no authentication | llama-cpp.md:85 | ca/llama-extension | `llama_command_tests "the token for Hugging Face is the environment's, or in the first file that has one"` |
+| M328 | matched | Pi warns before downloading a gated repository and links to its access page | llama-cpp.md:85 | ca/llama-extension | `llama_command_tests "a gated repository is named with its page before anything is downloaded"` |
+| M329 | matched | When other models are loaded Pi asks whether to unload them first; it never deletes model files | llama-cpp.md:85 | - | `llama_command_tests "with other models loaded the user says whether they go first"`, `llama_command_tests "what made room for a model that doesn't load comes back"` |
 | M330 | matched | /model lists loaded and sleeping models, and unloaded ones when router autoload is on | llama-cpp.md:85, llama-cpp.md:24, models.md:270 | ca/llama-extension | `llama_tests`; unloaded ones with autoload |
-| M331 | todo | Entries are labelled preset, models-dir, hf cache, "same repo as" or "draft for", with loaded models first | llama-cpp.md:85 | ca/llama-model-kind, ca/llama-ui | made and searched by `--list-models`; no list shows them yet |
-| M332 | todo | If the router disconnects /llama offers Retry and Close, without replaying the operation | llama-cpp.md:85 | - | - |
+| M331 | matched | Entries are labelled preset, models-dir, hf cache, "same repo as" or "draft for", with loaded models first | llama-cpp.md:85 | ca/llama-model-kind, ca/llama-ui | `llama_page_tests "the list has loaded models first, then by rank and ID, with where each is from"` |
+| M332 | matched | If the router disconnects /llama offers Retry and Close, without replaying the operation | llama-cpp.md:85 | - | `llama_command_tests "a router that went away can be asked again, and nothing is done twice"` |
 | M333 | matched | /thinking offers the effort levels the chat template reports, or off and medium for older servers and on/off templates | llama-cpp.md:110 | ca/llama-extension | `llama_tests` |
 | M334 | matched | An unloaded model keeps the thinking levels found while it last ran | llama-cpp.md:110 | ca/llama-extension | `llama_tests` |
 | M335 | matched | Native decision models on llama.cpp 0.6.0 or later appear only as classifiers and use /v1/systemone | llama-cpp.md:119 | ca/llama-extension | `llama_tests`: pi's own entries for a catalog, and a script that asks one |
@@ -428,7 +428,7 @@ See [README.md](README.md) for how to read and update a row.
 | M338 | matched | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | side by side with pi; `ai/llama_decisions_tests`; an extension sets it in `extension_models_tests` |
 | M339 | matched | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: the prompts are pi's |
 | M340 | matched | An unreachable router is reported with the server address and the cause | llama-cpp.md:137 | ca/llama-extension | `llama_tests` |
-| M341 | todo | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | `-builtin:llama.cpp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"`; `/llama` isn't there yet |
+| M341 | matched | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | `-builtin:llama.cpp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"`; `/llama`: `llama_tests "/llama is for the router's models, unless the part is off or an extension has a command of that name"` |
 | M342 | matched | A router preset's section name is the model ID in /model, for example from an NVIDIA RTX recipe | nvidia-rtx-llama-cpp.md:92, nvidia-rtx-llama-cpp.md:14, nvidia-rtx-llama-cpp.md:80 | - | `llama_tests` |
 
 ## Mcp config

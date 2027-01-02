@@ -408,3 +408,84 @@ test "a model that was on another server isn't asked" {
         std.test.assert_eq_str("", result.error ?? "", "laya was on another llama.cpp server. Look up the models again.")
     } }
 }
+
+/// What `/login llama.cpp` with these answers said and saved, and the server that is used then with `env`.
+fn saved_server(answers: Vec<str>, env: Vec<(str, str)>, status: u16 = 200) -> (str, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-llama-login")?
+    defer { let _ = try home.close() }
+    let vars = env.clone()
+    vars.push(("HOME", home.path().clone()))
+    let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), serum.ai.Fetch.Router([("/models", status, "{\"data\":[]}")], asked) } {
+        let questions = llama_questions()
+        let given: Vec<(Question, str)> = []
+        for i in 0..answers.len() { given.push((questions[i].clone(), if answers[i].is_empty() { questions[i].usual.clone() ?? "" } else { answers[i].clone() })) }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        let (_, said) = save_llama_server(given, folder, stop.token())
+        let file = std.sys.Fs.read_text(std.path.join(folder, "auth.json")) ?? ""
+        let known = ModelsFile { stored: read_stored_keys() }
+        let used = if llama_server(known) is .Some(server) { "${server.url} ${server.key}" } else { "none" }
+        (said.replace(home.path(), "~"), file.replace("\n", "").replace(" ", ""), used)
+    }
+}
+
+test "a server is saved with its key once it answers, and goes before the environment" {
+    provide { std.sys.Host } {
+        let env: Vec<(str, str)> = [("LLAMA_BASE_URL", "http://127.0.0.1:1111"), ("LLAMA_API_KEY", "env-key")]
+        let (said, file, used) = saved_server(["$BOX/v1/", "secret"], env.clone())?
+        std.test.assert_eq_str("said", said, "Saved llama.cpp server $BOX. Credentials saved to ~/.serum/agent/auth.json")
+        std.test.assert_eq_str("file", file, "{\"llama.cpp\":{\"type\":\"api_key\",\"key\":\"secret\",\"env\":{\"LLAMA_BASE_URL\":\"$BOX\"}}}")
+        std.test.assert_eq_str("used", used, "$BOX secret")
+        // The environment's key isn't for another server.
+        let (_, file, used) = saved_server([BOX, ""], env.clone())?
+        assert !file.contains("\"key\"") && used == "$BOX "
+        // An empty address is the environment's, or the one a router usually has.
+        assert saved_server(["", ""], env)?.2 == "http://127.0.0.1:1111 env-key"
+        assert saved_server(["", ""], [])?.2 == "$LLAMA_USUAL "
+    }
+}
+
+test "a server that doesn't answer, or refuses the key, isn't saved" {
+    provide { std.sys.Host } {
+        let (said, file, used) = saved_server([BOX, "wrong"], [], 401)?
+        std.test.assert_msg(said.starts_with("Failed to log in to llama.cpp: ") && file.is_empty() && used == "none", said)
+        assert saved_server(["ftp://x", ""], [])?.0.contains("has to start with http://")
+    }
+}
+
+test "what stands in auth.json for llama.cpp is checked like the rest" {
+    for (key, url, want) in [
+        ("$$KEY", BOX, "http://192.168.1.9:9931 from-env"), ("", "nowhere", "trouble"), ("!echo k", BOX, "trouble"), ("only", "", " only"),
+    ] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KEY", "from-env")])?) } {
+            let stored = saved_llama(StoredKey { key: key.clone(), settings: [("LLAMA_BASE_URL", url.clone())] })
+            let got = if stored.trouble.is_empty() { "${stored.setting("LLAMA_BASE_URL")} ${stored.setting("LLAMA_API_KEY")}" } else { "trouble" }
+            std.test.assert_eq_str("$key $url", got, want)
+        }
+    }
+}
+
+test "/llama is for the router's models, unless the part is off or an extension has a command of that name" {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Channel.release(move prompts)
+    defer std.sync.Sink.release(move sink)
+    for (text, has_llama, want) in [("/llama", true, "models"), ("/llama x", true, "models"), ("/llamas", true, "prompt"), ("/llama", false, "prompt")] {
+        let screen = ChatScreen { editing: true, has_llama }
+        submit_chat(mut screen, text, sink, active)
+        release_chat(active)
+        let got = match prompts.try_recv() {
+            .Ok(.Llama) => "models",
+            .Ok(.Prompt(_)) => "prompt",
+            _ => "",
+        }
+        std.test.assert_eq_str(text, got, want)
+    }
+}
