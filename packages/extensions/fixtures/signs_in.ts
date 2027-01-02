@@ -26,6 +26,15 @@ export default function (pi: ExtensionAPI) {
 	const corp = { name: "Corp", baseUrl: "https://corp.test/v1", api: "openai-completions", models: [model("m")], oauth } as any;
 	pi.registerProvider("corp", corp);
 	pi.registerProvider("both", { name: "Both Ways", baseUrl: "https://both.test/v1", apiKey: "$BOTH_KEY", api: "openai-completions", models: [model("n")], oauth: { ...oauth, name: "Both Plan" } } as any);
+	// Shows a code, and is let in a moment later. "never" isn't, and doesn't listen to its signal either.
+	pi.registerProvider("device", { name: "Device", baseUrl: "https://device.test/v1", api: "openai-completions", models: [model("d")], oauth: { ...oauth, name: "Device Plan", async login(calls: any) {
+		const domain = await calls.onPrompt({ message: "Enterprise domain (blank for device.test)" });
+		if (domain === "never") calls.onDeviceCode({ userCode: "WXYZ", verificationUri: "file:///tmp/a\u0007b", openBrowserOnConfirm: false, copyCodeOnConfirm: false });
+		else calls.onDeviceCode({ userCode: "ABCD-EFGH", verificationUri: "https://device.test/go\u001b]52", copyCodeOnConfirm: domain !== "page" });
+		await new Promise((done) => domain !== "never" && setTimeout(done, 50));
+		if (domain === "ask") await calls.onPrompt({ message: "Name this login:" });
+		return { access: "a", refresh: "r", expires: Date.now() + 3_600_000 };
+	} } } as any);
 	pi.registerCommand("corp-key", {
 		handler: async (_args, ctx) => {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.modelRegistry.find("corp", "m") as any) as any;
