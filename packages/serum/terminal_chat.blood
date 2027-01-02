@@ -116,6 +116,8 @@ enum ChatEvent {
     Reworded(Vec<(u64, u64, str)>),
     /// A frame is out, and the pictures in it are to follow.
     Pictures,
+    /// A frame that had to wait is due.
+    Frame,
     /// What Ctrl+V found.
     Clipboard { draft: u64, found: ClipboardFind },
     /// Something was printed that isn't part of the conversation.
@@ -190,6 +192,7 @@ layer Show.Afterwards: Show needs { std.sys.Stdio } {
 const STARTING: str = "Starting the extensions…"
 
 struct ChatScreen {
+    pace: FramePace = FramePace {},
     /// An extension brought a `/mcp` of its own, which goes before the built-in one (pi `core/resource-loader.ts`).
     has_own_mcp: bool = false,
     /// `/llama` is Serum's: the part is on, and no extension has a command of that name.
@@ -1498,7 +1501,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Over => (),
         ChatEvent.Close => return .Quit,
-        ChatEvent.Painted => return .None,
+        ChatEvent.Painted | ChatEvent.Frame => return .None,
         ChatEvent.Pictures => return .None,
     }
     if screen.quits && screen.editing { .Quit } else { .Redraw }
@@ -2314,12 +2317,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let caps = terminal.caps_from_env()
     let abilities = TerminalAbilities.find(wishes, { => tmux_passes_links() })
     abilities.tell(mut caps)
-    let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, caps, display)
-    runtime.keys.cursor.options.esc_timeout_ns = escape_wait_ns()
     let (key_protocol, few_moves) = (KeyProtocol {}, in_multiplexer())
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return ChatFinished { code: 1, opened: true } }
+    let runtime = open_runtime(display, caps, wake.waker())
+    runtime.keys.cursor.options.esc_timeout_ns = escape_wait_ns()
     let inbox = std.sync.Channel.unbounded<ChatEvent>()
     let prompts = std.sync.Channel.unbounded<ChatCommand>()
     let prompt_sink = prompts.sink()
@@ -2331,6 +2334,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let draw_sink = drawings.sink()
     let clipboard = std.sync.Channel.unbounded<u64>()
     let clipboard_sink = clipboard.sink()
+    let frames = std.sync.Channel.unbounded<u64>()
+    let frame_sink = frames.sink()
     let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
@@ -2395,7 +2400,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         state.first_images = given.images.clone()
         state.later = args.later.clone()
         if watched {
-            if extended && start_chat_command(.Begin, prompt_sink, active) {
+            if (extended || came.is_some()) && start_chat_command(.Begin, prompt_sink, active) {
                 state.editing = false
                 state.queue.starting = true
                 state.notice = STARTING
@@ -2406,6 +2411,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let paster = fork {
             let output = inbox_sink.share()
             provide { std.sys.Env.Fixed(environment.with_mutex { vars => vars.clone() }) } { serve_clipboard(clipboard, output, waker, reading) }
+            std.sync.Sink.release(move output)
+        }
+        let framer = fork {
+            let output = inbox_sink.share()
+            serve_frames(frames, output, waker)
             std.sync.Sink.release(move output)
         }
         let worker = fork {
@@ -2445,6 +2455,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let redraws = RedrawLog.from_variables(folders.agent)
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view =>
+                let began = std.sys.Clock.now()
                 screen.was_drawn = true
                 screen.cols = view.cols
                 screen.rows = view.rows
@@ -2473,8 +2484,10 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
                 screen.pictures.ask()
                 if screen.pictures.wants_update() { let _ = inbox_sink.try_send(ChatEvent.Pictures); let _ = waker.wake() }
+                screen.pace.drew(began, std.sys.Clock.now())
             },
             { mut screen, move event =>
+                if event is .Frame { return if screen.pace.is_due() { tui.Action.Redraw } else { tui.Action.None } }
                 if event is .Extras(.Suggest { id, before, force }) {
                     let _ = reply_sink.try_send((serum.extensions.TO_SCENE, screen.own_suggestions(id, before, force)))
                     return tui.Action.None
@@ -2497,6 +2510,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     return tui.Action.None
                 }
                 let begun = event is .Begun
+                let moves = event is .Tick
                 let over = event is .Over
                 let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
                 if event is .Pictures {
@@ -2525,9 +2539,10 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     screen.queue_over(left, prompt_sink)
                     send_next(mut screen, prompt_sink, active, false)
                 }
-                screen.pictures.leave(action)
+                screen.in_pace(screen.pictures.leave(action), moves, frame_sink)
             },
             { mut screen, event, input =>
+                screen.pace.typed()
                 let event = usual_key(event)
                 if key_protocol.hear(event) is .Some(mode) { mode.turn_on() }
                 chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders)
@@ -2545,6 +2560,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         std.sync.Channel.close(prompts)
         reading.cancel()
         std.sync.Channel.close(clipboard)
+        std.sync.Channel.close(frames)
+        std.tasks.Task.join_ok(move framer)
         std.tasks.Task.join_ok(move paster)
         let left = std.tasks.Task.join_ok(move worker)
         // What was saved here counts for the next one, whoever saved it.
@@ -2574,6 +2591,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Channel.release(move drawings)
     std.sync.Sink.release(move clipboard_sink)
     std.sync.Channel.release(move clipboard)
+    std.sync.Sink.release(move frame_sink)
+    std.sync.Channel.release(move frames)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)
     OpenChat.leave(move open_chat)

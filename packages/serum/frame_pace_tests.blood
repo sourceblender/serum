@@ -1,0 +1,104 @@
+/// Mirrors pi `packages/tui/test/tui-render.test.ts` ("TUI render scheduling").
+namespace serum
+
+const MS: u64 = 1_000_000
+
+/// A chat whose last frames took so many milliseconds each, and the time when the last one began.
+fn paced(costs: Vec<u64>) -> (FramePace, u64) {
+    let pace = FramePace {}
+    let (now, began): (u64, u64) = (1000 * MS, 0)
+    for cost in costs {
+        began = now
+        now += cost * MS
+        pace.typed()
+        pace.drew(began, now)
+    }
+    (pace, began)
+}
+
+/// Milliseconds from the start of the last frame to the next one, asked for right after the last one ended.
+fn next_frame(mut pace: FramePace, began: u64, ended: u64, moves: bool) -> u64 {
+    match pace.ask(ended, moves) {
+        .Now => (ended - began) / MS,
+        .In(wait) => (ended + wait - began) / MS,
+    }
+}
+
+// The median of these costs, 40 ms, is neither the last cost nor the average, and the last is shorter than the minimum.
+test "frames with something new are spaced out by twice their median cost" {
+    let (pace, began) = paced([30, 40, 80, 40, 2])
+    std.test.assert_eq_str("the wait", "${next_frame(mut pace, began, began + 2 * MS, false)}", "80")
+}
+
+test "frames are not spaced out after a single slow one" {
+    let (pace, began) = paced([160, 2, 2, 2, 2])
+    std.test.assert_eq_str("the wait", "${next_frame(mut pace, began, began + 2 * MS, false)}", "16")
+}
+
+test "frames wait for a tenth of a second at most, and the first for nothing" {
+    let (pace, began) = paced([300, 300, 300])
+    std.test.assert_eq_str("the wait", "${pace.interval(false) / MS}", "100")
+    assert pace.ask(began + 300 * MS, false) is .Now
+    let fresh = FramePace {}
+    assert fresh.ask(5, false) is .Now
+}
+
+test "a frame that only moves things waits for the minimum after slow frames" {
+    let (pace, began) = paced([30, 40, 80, 40, 2])
+    std.test.assert_eq_str("the wait", "${next_frame(mut pace, began, began + 2 * MS, true)}", "16")
+}
+
+test "a frame that only moves things goes before one that waits for longer" {
+    let (pace, began) = paced([30, 40, 80, 40, 2])
+    std.test.assert_eq_str("something new", "${next_frame(mut pace, began, began + 2 * MS, false)}", "80")
+    std.test.assert_eq_str("something that moves", "${next_frame(mut pace, began, began + 2 * MS, true)}", "16")
+}
+
+test "a key draws at once, and the frame that waited isn't drawn again" {
+    let (pace, began) = paced([30, 40, 80, 40, 2])
+    assert pace.ask(began + 2 * MS, false) is .In(_)
+    assert pace.is_due()
+    pace.typed()
+    pace.drew(began + 3 * MS, began + 4 * MS)
+    assert !pace.is_due()
+}
+
+test "only frames with something new count for the cost" {
+    let (pace, began) = paced([30, 40, 80, 40, 2])
+    for at in 1u64..=5 {
+        let _ = pace.ask(began + at * 100 * MS, true)
+        pace.drew(began + at * 100 * MS, began + at * 100 * MS)
+    }
+    std.test.assert_eq_str("the interval", "${pace.interval(false) / MS}", "80")
+}
+
+// Mirrors "renders keyboard input without waiting for a throttled frame", and the frames that pi draws as one.
+test "news that comes in together becomes one frame, and the chat hears when it's due" {
+    provide { std.sys.Host, std.tasks.PoolTasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let waker = wake.waker()
+        let (frames, inbox) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<ChatEvent>())
+        let (sink, output) = (frames.sink(), inbox.sink())
+        let screen = ChatScreen {}
+        let began = std.sys.Clock.now()
+        screen.pace.drew(began, began)
+        scope {
+            let framer = fork { serve_frames(frames, output, waker) }
+            for _ in 0u64..3 { assert screen.in_pace(tui.Action.Redraw, false, sink) is .None }
+            assert inbox.recv_timeout(5_000_000_000) is .Ok(ChatEvent.Frame)
+            assert std.sys.Clock.now() - began >= MIN_FRAME_NS
+            assert screen.pace.is_due()
+            assert inbox.recv_timeout(60_000_000) is .Err(_)
+            std.sync.Channel.close(frames)
+            std.tasks.Task.join_ok(move framer)
+        }
+        // By now the next frame is due, so news is drawn at once.
+        assert screen.in_pace(tui.Action.Redraw, false, sink) is .Redraw
+        assert screen.in_pace(tui.Action.Quit, false, sink) is .Quit
+        std.sync.Sink.release(move sink)
+        std.sync.Sink.release(move output)
+        std.sync.Channel.release(move frames)
+        std.sync.Channel.release(move inbox)
+    }
+}
