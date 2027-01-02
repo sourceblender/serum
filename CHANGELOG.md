@@ -19,6 +19,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
   at once. `get_state` says `isCompacting` then.
 
+### Fixed
+
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+
 ## [0.2.0] - 2027-01-02
 
 Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
