@@ -453,6 +453,7 @@ fn StreamState.consume_bedrock_event(mut state: StreamState, event: http.SseEven
         },
     }
     if event.event == AWS_EXCEPTION {
+        state.trouble_code = event.id.clone()
         let why = litellm_string_field(said, "message")
         state.failure = Option.Some("${bedrock_trouble(event.id)}: ${if why.is_empty() { event.data } else { why }}")
         return false
@@ -627,6 +628,7 @@ fn StreamState.finish_bedrock(mut state: StreamState, outcome: WireOutcome, abor
     if aborted {
         state.abort_event()
     } else if trouble is .Some(text) {
+        state.note_bedrock_failure(outcome)
         state.fail_event(with_retention_hint(text))
     } else {
         state.read_cut_off_calls()
@@ -634,6 +636,60 @@ fn StreamState.finish_bedrock(mut state: StreamState, outcome: WireOutcome, abor
         state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
     }
     Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// The longest code or id that is kept. Part of an id is no id, so a longer one is left out.
+const LONGEST_CODE: u64 = 200
+
+/// Notes what Amazon said about a failure, for whoever asks Amazon about it (pi `appendBedrockFailureDiagnostic`).
+fn StreamState.note_bedrock_failure(mut state: StreamState, outcome: WireOutcome) {
+    let head = state.head.clone()
+    let was_refused = head.status != 0 && (head.status < 200 || head.status >= 300)
+    let code = if was_refused { refused_code(head, outcome.failure ?? "") } else { stream_code(state.trouble_code) }
+    let id = head_value(head, ["x-amzn-requestid", "x-amzn-request-id", "x-amz-request-id"])
+    let details: Vec<(str, std.json.Value)> = []
+    if was_refused { details.push(("status", std.json.Value.from_u64(head.status.to_u64()))) }
+    // All of Amazon's own end like this. Others say nothing about the request.
+    if code.ends_with("Exception") && code.len() <= LONGEST_CODE { details.push(("errorCode", std.json.Value.Str { value: code })) }
+    if !id.is_empty() && id.len() <= LONGEST_CODE { details.push(("requestId", std.json.Value.Str { value: id })) }
+    if details.is_empty() { return }
+    state.diagnostics.push(Diagnostic { kind: "bedrock_response_failure", when: state.timestamp, details: object_of(details) })
+}
+
+/// The first of `names` that the answer has.
+fn head_value(head: WireHead, names: Vec<str>) -> str {
+    for name in names {
+        for (key, value) in head.headers {
+            if std.text.lower(key) == name { return value.trim().clone() }
+        }
+    }
+    ""
+}
+
+/// What a refusal is called: in its headers, or else in its body. It can have a namespace, a link and other names with it.
+fn refused_code(head: WireHead, failure: str) -> str {
+    let code = head_value(head, ["x-amzn-errortype"])
+    if code.is_empty() {
+        let start = failure.find("{") ?? return ""
+        let said = std.json.Value.parse(failure[start..]) catch { std.json.Bad { .. } => return "" }
+        code = litellm_string_field(said, "code")
+        if code.is_empty() { code = litellm_string_field(said, "__type") }
+    }
+    let plain = code.split(",")[0].split(":")[0].clone()
+    let parts = plain.split("#")
+    if parts.len() > 1 { parts[1].clone() } else { plain }
+}
+
+/// What the trouble in a stream is called. Amazon's library has the kinds it knows with a capital letter.
+fn stream_code(kind: str) -> str {
+    match kind {
+        "internalServerException" => "InternalServerException",
+        "modelStreamErrorException" => "ModelStreamErrorException",
+        "validationException" => "ValidationException",
+        "throttlingException" => "ThrottlingException",
+        "serviceUnavailableException" => "ServiceUnavailableException",
+        _ => kind.clone(),
+    }
 }
 
 /// What to send, or why nothing can be.
@@ -675,9 +731,10 @@ pub fn stream_bedrock(
     let outcome = WireOutcome {}
     while !options.is_cancelled() {
         let asked = RequestOptions { loose_tools, ..options.clone() }
+        state.with_mutex { current => current.head = WireHead {} }
         outcome = match bedrock_request(model, context, asked) {
             .Err(why) => WireOutcome { failure: Option.Some(why.clone()) },
-            .Ok(request) => Wire.send(request, options.signal, |_head: WireHead| {}, |event: http.SseEvent| -> bool {
+            .Ok(request) => Wire.send(request, options.signal, |head: WireHead| { state.with_mutex { current => current.head = head.clone() } }, |event: http.SseEvent| -> bool {
                 let produced = state.with_mutex { current => current.push_bedrock_event(event) }
                 for one in produced.events {
                     let _ = events.try_send(one.clone())
