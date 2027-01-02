@@ -7,6 +7,7 @@ import fcntl, http.server, json, os, pty, select, signal, struct, sys, tempfile,
 from pathlib import Path
 
 ALT_ENTER, ALT_ENTER_OLD, ALT_UP, ESC = b"\x1b[13;3u", b"\x1b\r", b"\x1b[1;3A", b"\x1b"
+REBOUND = "Alt+Enter when idle, with another submit key"
 EARLY = "sent before startup is over"
 # What is typed while the first answer is held, and what is typed once that is over or stopped.
 CASES = {
@@ -16,6 +17,7 @@ CASES = {
     "stopped with Esc": ([b"steer", b"\r", b"follow", ALT_ENTER, b"draft", ESC], [b"\r"]),
     "draft kept": ([b"half a "], [b"thought", b"\r"]),
     "Alt+Enter when idle": ([], [b"second", ALT_ENTER]),
+    REBOUND: ([], [b"second", ALT_ENTER]),
     # An extension takes its time to start.
     EARLY: ([b"early", b"\r"], []),
 }
@@ -26,7 +28,7 @@ def words(message):
     return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
 
 
-def run(binary, during, after, early=False):
+def run(binary, during, after, early=False, keys="{}"):
     asked, held, release = [], threading.Event(), threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -65,6 +67,7 @@ def run(binary, during, after, early=False):
             "models": [{"id": "m", "contextWindow": 128000, "maxTokens": 8192}]}}}))
         env = {"PATH": os.environ["PATH"], "HOME": path, "TERM": "xterm-256color",
                "PI_CODING_AGENT_DIR": str(agent), "SERUM_CODING_AGENT_DIR": str(agent)}
+        (agent / "keybindings.json").write_text(keys)
         command = [binary, "--model", "fixture/m"]
         if early:
             slow = Path(path) / "slow.ts"
@@ -87,7 +90,7 @@ def run(binary, during, after, early=False):
                         return
 
         read(3)
-        for key in [] if early else [b"one", b"\r"]:
+        for key in [] if early else [b"one", b"\r" if keys == "{}" else b"\x1bOQ"]:
             os.write(fd, key)
             read(0.3)
         for _ in range(0 if early else 100):
@@ -116,7 +119,7 @@ def main():
     binaries = sys.argv[1:]
     failed = False
     for name, (during, after) in CASES.items():
-        results = [run(os.path.abspath(binary), during, after, name == EARLY)[0] for binary in binaries]
+        results = [run(os.path.abspath(binary), during, after, name == EARLY, '{"tui.input.submit":"f2"}' if name == REBOUND else "{}")[0] for binary in binaries]
         same = all(one == results[0] for one in results)
         failed |= not same
         print(f"{'same' if same else 'DIFFERENT'}: {name}")
