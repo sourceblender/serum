@@ -71,6 +71,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `ToolExecutionComponent` and `TreeSelectorComponent`. They can also make a picture smaller, copy text, find a model by a part of
   its name, and read a project's instructions. `Buffer` has all that Node's has, and `node:fs` can open files and read or
   write parts of them.
+- Extensions can send forms and files: they have `Blob`, `File` and `FormData` now. So npm packages like `@anthropic-ai/sdk` work.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
