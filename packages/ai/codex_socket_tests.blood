@@ -1,0 +1,349 @@
+/// A ChatGPT plan's API over a WebSocket, as in pi (`test/openai-codex-stream.test.ts`). Nothing here leaves the machine, and the
+/// token is made up.
+namespace serum.ai
+
+/// The other end of every connection.
+struct SocketDesk {
+    /// What comes after each message: answer N for message N.
+    answers: Vec<Vec<Heard>> = [],
+    /// Why no connection can be opened, if so.
+    refusal: str = "",
+    opened: Vec<Dial> = [],
+    said: Vec<(u64, str)> = [],
+    closed: Vec<u64> = [],
+    coming: Vec<Heard> = [],
+}
+
+layer Sockets.Scripted(move desk: std.sync.Shared<std.sync.Mutex<SocketDesk>>): Sockets needs { std.sys.Clock } {
+    fn open(dial: Dial, stop: Option<std.tasks.CancelToken>) -> Result<u64, str> {
+        desk.with_mutex { mut d =>
+            d.opened.push(dial.clone())
+            if d.refusal.is_empty() { .Ok(d.opened.len()) } else { .Err(d.refusal.clone()) }
+        }
+    }
+
+    fn say(number: u64, text: str, stop: Option<std.tasks.CancelToken>) -> Option<str> {
+        desk.with_mutex { mut d =>
+            d.coming = d.answers.get_cloned(d.said.len()) ?? []
+            d.said.push((number, text.clone()))
+            .None
+        }
+    }
+
+    fn hear(number: u64, wait_ms: u64) -> Heard {
+        let next = desk.with_mutex { mut d => if d.coming.is_empty() { Option<Heard>.None } else { d.coming.try_remove(0) } }
+        if next is .Some(heard) { return heard.clone() }
+        std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+        Heard.Nothing
+    }
+
+    fn close(number: u64) { desk.with_mutex { mut d => d.closed.push(number) } }
+}
+
+layer std.sys.Random.Ones: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { Vec.filled(n, 1) }
+}
+
+fn heard_text(text: str) -> Heard { Heard.Said { text: text.clone() } }
+
+/// An answer with `word` in it, and the events of one over HTTP.
+fn answer_events(number: u64, word: str) -> Vec<str> {
+    [
+        "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_$number\"}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_$number\",\"summary\":[]}}",
+        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_$number\",\"summary\":[],\"encrypted_content\":\"secret\"}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"msg_$number\",\"role\":\"assistant\",\"content\":[]}}",
+        "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"delta\":\"$word\"}",
+        "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"msg_$number\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"$word\",\"annotations\":[]}]}}",
+        "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_$number\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":8}}}",
+    ]
+}
+
+fn answer(number: u64, word: str) -> Vec<Heard> { answer_events(number, word).map { text => heard_text(text) } }
+
+fn plan_model() -> Model { Model { id: "gpt-5.5", provider: "plan", api: CODEX_API, base_url: "https://h.test", abilities: Abilities { reasoning: .Some(true) } } }
+
+/// One turn of a session: what the model said, after `seconds`.
+struct Turn {
+    words: str,
+    session: Option<str> = Option.Some("s1"),
+    account: str = "acc_test",
+    wait_s: i64 = 0,
+    base: str = "https://h.test",
+    /// Something else in the token, as after it was renewed.
+    token: str = "1",
+    headers: Vec<(str, str)> = [],
+    /// Another first message than the one that was sent.
+    first: str = "",
+}
+
+struct Talk {
+    replies: Vec<AssistantMessage> = [],
+    /// How often each of them began.
+    starts: Vec<u64> = [],
+    over_http: u64 = 0,
+}
+
+/// What a request over HTTP gets.
+fn by_http() -> std.sync.Shared<std.sync.Mutex<WireScript>> { wire_script(answer_events(99, "by http").map { event => "data: $event\n\n" }) }
+
+bundle Quiet = { std.sys.Clock.Test, std.sys.Random.Ones, std.tasks.Tasks.Deterministic }
+
+/// Has a conversation.
+fn talk(turns: Vec<Turn>) -> Talk needs { Wire, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let out = Talk {}
+    let run = std.tasks.CancelSource.new()
+    defer { std.tasks.CancelSource.close(move run) }
+    provide { Wire.Patient(Patience { idle_ms: 1000 }, run.share()) } {
+        let messages: Vec<Message> = []
+        for turn in turns {
+            std.sys.Clock.sleep(std.time.seconds(turn.wait_s))
+            messages.push(user_context(turn.words).messages[0].clone())
+            let sent = messages.clone()
+            if !turn.first.is_empty() { sent[0] = user_context(turn.first).messages[0].clone() }
+            let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+            let sink = channel.sink()
+            let claims = "{\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"${turn.account}\"},\"jti\":${turn.token}}"
+            let reply = stream_reply(Model { base_url: turn.base.clone(), headers: turn.headers.clone(), ..plan_model() }, TranscriptContext { messages: sent }, RequestOptions { api_key: made_up_token(claims), session_id: turn.session.clone() }, sink)
+            std.sync.Sink.release(move sink)
+            let events = std.sync.Channel.into_vec(move channel)
+            out.starts.push(events.filter({ event => event is AssistantEvent.Start { .. } }).len())
+            if words_of(reply) == "by http" { out.over_http += 1 }
+            messages.push(Message.Assistant(reply.clone()))
+            out.replies.push(reply)
+        }
+    }
+    out
+}
+
+/// What went out on which connection: the answer it goes on from, and how many items came with it.
+fn went_out(desk: std.sync.Shared<std.sync.Mutex<SocketDesk>>) -> str {
+    let all = desk.with_mutex { d => d.said.clone() }
+    std.text.join(all.map { one =>
+        let body = std.json.Value.parse(one.1) ?? std.json.Value.Null
+        let previous = litellm_string_field(body, "previous_response_id")
+        "${one.0}:${if previous.is_empty() { "all" } else { previous }}+${inside(body, "input").len()}"
+    }, " ")
+}
+
+fn words_of(reply: AssistantMessage) -> str {
+    let out = ""
+    for part in reply.content {
+        if part is .Text { text, .. } { out.push(text) }
+    }
+    out
+}
+
+fn new_desk(answers: Vec<Vec<Heard>>) -> std.sync.Shared<std.sync.Mutex<SocketDesk>> { std.sync.Shared.new_mutex(SocketDesk { answers: answers.clone() }) }
+
+test "socket: a session keeps its connection and only sends what is new" {
+    let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b" }, Turn { words: "c" }]) }
+    std.test.assert_eq_str("sent", went_out(desk), "1:all+1 1:resp_1+1 1:resp_2+1")
+    assert done.replies.map({ reply => words_of(reply) }) == ["one", "two", "three"].to_vec()
+    assert done.starts == [1u64, 1, 1].to_vec() && done.over_http == 0
+    assert done.replies.all({ reply => reply.diagnostics.is_empty() })
+    let first = desk.with_mutex { d => d.said[0].1.clone() }
+    assert first.starts_with("{\"type\":\"response.create\",\"model\":\"gpt-5.5\"")
+    let dial = desk.with_mutex { d => d.opened[0].clone() }
+    for (name, wanted) in [("openai-beta", "responses_websockets=2026-02-06"), ("session-id", "s1"), ("x-client-request-id", "s1"), ("chatgpt-account-id", "acc_test")] {
+        assert dial.headers.filter({ header => header.0 == name }).map({ header => header.1.clone() }) == [wanted.clone()].to_vec()
+    }
+    assert header_of(dial.headers, "accept").is_none() && header_of(dial.headers, "content-type").is_none()
+}
+
+test "socket: everything goes out again when the conversation isn't the same any more" {
+    let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", first: "other" }, Turn { words: "c", first: "other" }]) }
+    std.test.assert_eq_str("sent", went_out(desk), "1:all+1 1:all+4 1:resp_2+1")
+}
+
+test "socket: each session and account has its own connection, and a request on its own keeps none" {
+    let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three"), answer(4, "four")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", session: .Some("s2") }, Turn { words: "c", account: "other" }, Turn { words: "d", session: .None }]) }
+    std.test.assert_eq_str("sent", went_out(desk), "1:all+1 2:all+4 3:all+7 4:all+10")
+    assert desk.with_mutex { d => d.closed.clone() } == [4u64].to_vec()
+}
+
+test "socket: another address, sign-in or header gets a connection of its own" {
+    for (name, other) in [
+        ("address", Turn { words: "b", base: "https://other.test" }),
+        ("token", Turn { words: "b", token: "2" }),
+        ("header", Turn { words: "b", headers: [("x-team", "blue")] }),
+    ] {
+        let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three")])
+        defer std.sync.Shared.release_mutex(move desk)
+        let again = Turn { words: "c", ..other.clone() }
+        let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, other.clone(), again]) }
+        std.test.assert_eq_str(name, went_out(desk), "1:all+1 2:all+4 2:resp_2+1")
+        let (opened, closed) = desk.with_mutex { d => (d.opened.clone(), d.closed.clone()) }
+        assert closed == [1u64].to_vec() && opened.len() == 2
+        assert opened[0].url.starts_with("https://h.test/") && opened[1].url.starts_with("${other.base}/")
+        assert opened[0].url != opened[1].url || opened[0].headers != opened[1].headers
+    }
+}
+
+test "socket: one address that fails doesn't leave another one to HTTP" {
+    let desk = new_desk([[Heard.Ended { why: "WebSocket closed 1011" }], answer(1, "one")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", base: "https://other.test" }, Turn { words: "c" }]) }
+    assert done.replies.map({ reply => words_of(reply) }) == ["by http", "one", "by http"].to_vec()
+}
+
+test "socket: an old connection isn't used again" {
+    let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", wait_s: 290 }, Turn { words: "c", wait_s: 301 }]) }
+    std.test.assert_eq_str("idle", went_out(desk), "1:all+1 1:resp_1+1 2:all+7")
+    assert desk.with_mutex { d => d.closed.clone() } == [1u64].to_vec()
+
+    let (answers, turns): (Vec<Vec<Heard>>, Vec<Turn>) = ([], [])
+    for at in 1..=11 {
+        answers.push(answer(at, "x"))
+        turns.push(Turn { words: "a", wait_s: 280 })
+    }
+    let long = new_desk(answers)
+    defer std.sync.Shared.release_mutex(move long)
+    let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(long.share()), Wire.Socketed(SocketLife {}) } { talk(turns) }
+    // 45 minutes are 2700 seconds.
+    assert long.with_mutex { d => d.opened.len() } == 2
+}
+
+test "socket: a connection that fails before the answer leaves the session to HTTP" {
+    let gone = Heard.Ended { why: "WebSocket closed 1011 going down" }
+    for (refusal, why) in [("", "WebSocket closed 1011 going down"), ("WebSocket error: HTTP 426", "WebSocket error: HTTP 426"), ("", "WebSocket idle timeout after 1000ms")] {
+        let answers: Vec<Vec<Heard>> = if why.contains("idle") { [] } else { [[gone.clone()]] }
+        let desk = std.sync.Shared.new_mutex(SocketDesk { answers, refusal: refusal.clone() })
+        defer std.sync.Shared.release_mutex(move desk)
+        let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b" }]) }
+        assert done.over_http == 2 && done.starts == [1u64, 1].to_vec() && words_of(done.replies[0]) == "by http"
+        assert desk.with_mutex { d => d.opened.len() } == 1 && done.replies[1].diagnostics.is_empty()
+        let note = done.replies[0].diagnostics[0].clone()
+        assert note.kind == "provider_transport_failure" && note.error == .Some(why.clone())
+        let bytes = inside(note.details, "requestBytes").as_u64() ?? 0
+        std.test.assert_eq_str("details", note.details.encode(), "{\"configuredTransport\":\"auto\",\"fallbackTransport\":\"sse\",\"eventsEmitted\":false,\"phase\":\"before_message_stream_start\",\"requestBytes\":$bytes}")
+        assert bytes > 100
+    }
+}
+
+test "socket: a connection that fails in the middle of an answer ends it" {
+    let half = answer(1, "half").slice(0, 5)
+    half.push(Heard.Ended { why: "WebSocket closed 1012 restart" })
+    let desk = new_desk([half])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b" }]) }
+    let first = done.replies[0].clone()
+    assert words_of(first) == "half" && first.stop_reason == StopReason.Error && first.error_message == .Some("WebSocket closed 1012 restart")
+    assert inside(first.diagnostics[0].details, "fallbackTransport").is_null() && inside(first.diagnostics[0].details, "eventsEmitted") == .Bool { value: true }
+    assert is_retryable(first) && done.over_http == 1 && words_of(done.replies[1]) == "by http"
+}
+
+test "socket: what the server forgot goes out whole, once, on a new connection" {
+    let lost: Vec<Heard> = [heard_text("{\"type\":\"error\",\"error\":{\"code\":\"previous_response_not_found\",\"message\":\"gone\"}}")]
+    let desk = new_desk([answer(1, "one"), lost, answer(2, "two")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b" }]) }
+    std.test.assert_eq_str("sent", went_out(desk), "1:all+1 1:resp_1+1 2:all+4")
+    assert words_of(done.replies[1]) == "two" && done.replies[1].diagnostics.is_empty() && done.over_http == 0
+}
+
+test "socket: too many connections are tried once more, and then it's HTTP" {
+    let limit: Vec<Heard> = [heard_text("{\"type\":\"error\",\"code\":\"websocket_connection_limit_reached\",\"message\":\"Limit\"}")]
+    let desk = new_desk([limit.clone(), limit.clone()])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }]) }
+    std.test.assert_eq_str("sent", went_out(desk), "1:all+1 2:all+1")
+    assert done.over_http == 1 && done.replies[0].diagnostics[0].error == .Some("Codex error: Limit")
+}
+
+test "socket: a refusal is the reply, and doesn't count against the connection" {
+    for (event, wanted) in [
+        ("{\"type\":\"error\",\"code\":\"usage_limit_reached\",\"message\":\"Used up\"}", "Codex error: Used up"),
+        ("{\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"It failed\"}}}", "It failed"),
+        ("{nope", "Invalid Codex WebSocket JSON"),
+    ] {
+        let desk = new_desk([[heard_text(event)], answer(1, "fine")])
+        defer std.sync.Shared.release_mutex(move desk)
+        let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b" }]) }
+        std.test.assert_eq_str("error", done.replies[0].error_message ?? "", wanted)
+        assert done.over_http == 0 && words_of(done.replies[1]) == "fine" && done.replies[0].diagnostics.is_empty()
+        assert desk.with_mutex { d => d.opened.len() } == 2
+    }
+}
+
+/// Answers one connection: shakes hands, says `greeting`, and closes with 1012 when a message came.
+fn greet(listener: std.os.Fd, greeting: str) -> str needs { std.sys.Net } fails { std.sys.IoError, std.NotFound } {
+    let caller = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move caller)
+    let heard = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(heard.view_of()).contains("\r\n\r\n") {
+        if std.sys.Net.recv_upto(caller, mut heard, 4096)? == 0 { return "" }
+    }
+    let head = std.text.from_utf8_lossy(heard.view_of())
+    let at = head.find("Sec-WebSocket-Key: ")? + 19
+    let key = head[at..head.find_from("\r\n", at)?].clone()
+    std.sys.Net.send(caller, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n"))?
+    std.sys.Net.send(caller, http.ws_encode_frame(true, 1, std.bytes.of_str(greeting), .None).view_of())?
+    let message = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(caller, mut message, 4096)?
+    let why: std.bytes.Bytes = std.bytes.Bytes.new()
+    why.push_u16_be(1012)
+    why.push_str("restart")
+    std.sys.Net.send(caller, http.ws_encode_frame(true, 8, why.view_of(), .None).view_of())?
+    head
+}
+
+test "sockets: a real one is opened, heard and closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, serum.proxy.Proxies.None, Sockets.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let run = std.tasks.CancelSource.new()
+        defer { std.tasks.CancelSource.close(move run) }
+        let long = "x".repeat(70_000)
+        scope {
+            let other = fork { greet(listener, long) catch { std.sys.IoError { .. } | std.NotFound { .. } => "broken" } }
+            let opened = Sockets.open(Dial { url: "http://127.0.0.1:$port/codex", headers: [("x-a", "1")], allow_http: true, allow_private_ips: true }, .Some(run.token()))
+            let number = opened.ok() ?? 0
+            assert number == 1
+            let first = heard_within(number)
+            assert first is .Said { text } && text == long
+            assert Sockets.say(number, "hello", .Some(run.token())).is_none()
+            let last = heard_within(number)
+            assert last is .Ended { why } && why == "WebSocket closed 1012 restart"
+            Sockets.close(number)
+            let head = other.join_ok()
+            assert head.starts_with("GET /codex HTTP/1.1\r\n") && std.text.lower(head).contains("\r\nx-a: 1\r\n")
+        }
+    }
+}
+
+fn heard_within(number: u64) -> Heard needs { Sockets } {
+    for _ in 0..50 {
+        let heard = Sockets.hear(number, 100)
+        if !(heard is .Nothing) { return heard }
+    }
+    Heard.Nothing
+}
+
+test "sockets: nobody has to wait for a server that says nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, serum.proxy.Proxies.None, Sockets.Live } {
+        // It takes the call and never answers.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let dial = Dial { url: "http://127.0.0.1:${std.sys.Net.local_port(listener)?}", allow_http: true, allow_private_ips: true, connect_ms: 60_000 }
+        let run = std.tasks.CancelSource.new()
+        defer { std.tasks.CancelSource.close(move run) }
+        let began = std.sys.Clock.now()
+        scope {
+            let stopping = fork { if !run.token().wait_timeout(100_000_000) { run.cancel() } }
+            assert Sockets.open(dial, .Some(run.token())) is .Err("Request was aborted")
+            stopping.join_ok()
+        }
+        assert std.sys.Clock.now() - began < 20_000_000_000
+        assert Sockets.open(Dial { connect_ms: 100, ..dial.clone() }, .None) is .Err("WebSocket connect timeout after 100ms")
+    }
+}

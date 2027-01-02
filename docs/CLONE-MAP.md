@@ -852,7 +852,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, its MCP server, the notice about pay-as-you-go, and `/share` to it.
+  Not there yet: signing in with a browser or device code, the notice about pay-as-you-go, and `/share` to it.
+- 2027-01-01 · `packages/serum/radius_mcp.blood`: **Radius's MCP server comes with the login**, from pi's `core/radius-mcp.ts` and
+  `cli/auth-login.ts`. `serum auth login radius` adds it to the global `mcp.json`, or makes an entry with that address use the
+  login.
+  - Different: an entry that can't be used still keeps its name. Pi only sees the good ones, and would write over it.
+  - Different: when `models.json` sends the `radius` key to another address, nothing is added, because the server wouldn't get
+    the key.
+  - Different: `/login` in the chat asks pi's question about the server after a typed key as well. pi asks only after a sign-in with the
+    browser, which Serum doesn't have for Radius yet. Serum leaves the `/reload` that connects to the server to the user.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -2363,7 +2371,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
     this API: a second at first, not half a second, and never for a quota that is used up.
   - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
-  - Not there yet: WebSockets, which pi tries first. Serum always does what pi does with `"transport": "sse"`.
   - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
     speak this API, with a token as its key. It was only tried against a local server with a made-up one.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
@@ -2389,3 +2396,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `curl` does the download, as in the installer, and the newest version comes from GitHub's API, which allows 60
     questions an hour from one address. pi reads it off a redirect.
   - Not here: pi's advice for Android, where Serum doesn't run.
+- 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
+  pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
+  server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed
+  one is called come from [pi-blood's `codex_ws.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex_ws.blood) at
+  `29ad5c4`. Next to pi 1.12.0 on a local server, 14 situations gave the same messages on the same connections, and the same
+  replies.
+  - Different: a connection that is cut without a word is "WebSocket closed 1006", and one that can't be opened says why. pi says
+    "WebSocket error" for both. The note on the reply has no `name`, `stack` or `code` of a JavaScript error.
+  - Different: a connection is only used again for the same address, sign-in and headers, and a failure counts for one address.
+    pi goes by the session and the account alone.
+  - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
+  - Different: messages aren't compressed, which pi's runtime offers the server.
+  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
