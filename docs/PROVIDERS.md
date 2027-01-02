@@ -547,6 +547,9 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
   here. a key you saved with `/login` doesn't: save it again for the new address.
 - serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
 - signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
+- `serum auth login radius` also adds Radius's own MCP server to the `mcp.json` for all your projects, and that server then uses
+  the same login. if the file has that server already, it only gets the login, in place of a sign-in of its own. another server of
+  yours that is called `radius` stays as it is. `/login radius` in the chat asks you first.
 
 ## what it can't talk to yet
 
