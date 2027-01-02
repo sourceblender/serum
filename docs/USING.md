@@ -245,6 +245,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
+| `notices.cacheMisses` | tells you under a reply when much of the conversation was paid for again instead of read from the provider's cache, with what likely caused it: another model, or a long break | `false` |
+| `notices.compactionCosts` | tells you under a summary of the conversation or of a branch what it cost | `false` |
+| `notices.reasoningDrops` | tells you when Anthropic or OpenAI left earlier reasoning out of a request, and why | `false` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
 | `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
 | `codemode.mode` | `only` gives the model `codemode` and nothing else. it reaches the other tools from scripts | `on` |
@@ -450,7 +453,11 @@ export default function (pi) {
 ```
 
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
-sent. if a `tool_call` handler breaks, the tool doesn't run.
+sent. if a `tool_call` handler breaks, the tool doesn't run. `context` doesn't show the system prompt;
+`context_with_system` shows everything, and has the last word.
+
+`message_update` comes for every piece of an answer: `message` is the answer so far, and
+`assistantMessageEvent` what was just added.
 
 `input` gets what you typed before anything else does, and `before_agent_start` what the model is told:
 
