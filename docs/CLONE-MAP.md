@@ -1601,6 +1601,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
   - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
   - Not there yet: pi's `CustomEditor` and its other components.
+- 2027-01-02 · `packages/extensions/pi_core.blood`, **pi's package for agents, for extensions**: `@earendil-works/pi-agent-core` 1.12.0, those
+  functions of `@earendil-works/pi-ai` 1.12.0 that need no provider, and `typebox/value` and `typebox/compile` 1.3.27. Bundled by
+  `vendor/scripts/bundle_core.ts` and not edited, except that event streams and the reader of unfinished JSON are Serum's, so there is
+  one of each. `core.blood` starts it when an extension first asks for it. `fixtures/own_agent.ts` says the same in pi 1.12.0 and
+  here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
+  from `getApiKey` and with the registry's ends the same in both.
+  - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
+  - Not there yet: Codex's and Google's Interactions API, `pi-ai/providers/all`, and 90 names of `@earendil-works/pi-coding-agent`.
+- 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
+  RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
+  Random bytes come from the system. There are no ciphers, signatures or keys.
 - 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
   `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
   `core/extensions/runner.ts` at `65caf26a5a`: `renderCall`, `renderResult`, `renderShell`, `pi.registerToolRenderer()`,

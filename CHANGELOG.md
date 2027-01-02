@@ -52,6 +52,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
 - Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
   `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
+- Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
+  also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, `node:crypto` for hashes and random
+  values, `TextEncoder` and `TextDecoder`.
 
 ### Fixed
 
