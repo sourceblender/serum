@@ -1183,7 +1183,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A mode that doesn't exist is an error. pi reports success and writes it to the file.
   - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
     the mode holds until the program ends, and the file stays as it is.
-  - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
+  - Nothing else in the file changes, but for old names, which get today's then, as in pi: see `old_settings.blood` below.
 
 - 2027-01-01 · `ThinkingBudgets` in `packages/ai/compat.blood` and the setting `thinkingBudgets`: **how many tokens a model may
   think with**, from pi's `api/simple-options.ts` and `getGoogleBudget`. `ai/test_data/pi_budgets.jsonl` has 370 requests of
@@ -1295,6 +1295,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
   - Not here yet: completing a provider's name.
+- 2027-01-01 · Settings under the names they had once: `packages/serum/resources/old_settings.blood`, from `migrateSettings` in pi's
+  `core/settings-manager.ts`. `queueMode`, `websockets`, `showCacheMissNotices`, `skills` as an object and `retry.maxDelayMs` count as
+  before, and any save gives the file today's names. `serum/test_data/pi_old_settings.jsonl` has 34 files as pi 1.12.0 read and saved
+  them, and Serum does the same with each.
+  - Different: a wrong value is named as it's written in the file (`queueMode`), and doesn't count. Pi says nothing and keeps it.
+  - `transport` gets its name too, but nothing here goes by it yet (C382).
 - 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
   `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
   set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
