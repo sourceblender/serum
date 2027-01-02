@@ -108,6 +108,13 @@ export default async function () {
 	readline.moveCursor(to, 0, -2); readline.moveCursor(to, -1, 3); readline.moveCursor(to, 0, 0); readline.cursorTo(to, 2, 1);
 	say("moves", String(to.read()));
 
+	// --- Node's modules in packages that esbuild bundled
+	const toESM = (module: any) => { const made: any = module.__esModule ? {} : Object.defineProperty({}, "default", { value: module, enumerable: true }); for (const key of Object.getOwnPropertyNames(module)) if (!Object.hasOwn(made, key)) Object.defineProperty(made, key, { get: () => module[key], enumerable: Object.getOwnPropertyDescriptor(module, key)!.enumerable }); return made; };
+	for (const [name, key] of [["path", "join"], ["fs", "readFileSync"], ["os", "homedir"], ["events", "once"], ["util", "inspect"], ["stream", "Readable"], ["url", "parse"], ["assert", "ok"], ["crypto", "createHash"], ["child_process", "spawn"], ["buffer", "Buffer"], ["fs/promises", "readFile"], ["readline", "createInterface"], ["tty", "isatty"], ["process", "cwd"]]) {
+		const made = toESM(process.getBuiltinModule(name));
+		say(`bundled ${name}`, typeof made.default?.[key], typeof made[key], Object.keys(made).includes(key));
+	}
+
 	// --- Folders
 	const tree = path.join(folder, "tree"), deep = path.join(tree, "a", "b");
 	fs.mkdirSync(deep, { recursive: true });
