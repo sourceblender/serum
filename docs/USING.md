@@ -528,6 +528,25 @@ it can be more than one file, too: import your other files (`./words.ts`), JSON,
 packages with native code don't work, and neither does WebAssembly. while an extension loads it can read files and run programs, but
 serum's own tools and models answer it from `session_start` on.
 
+an extension can ask the web with `fetch()`, also while it loads:
+
+```ts
+export default async function (pi) {
+  const answer = await fetch("http://localhost:1234/v1/models");
+  const { data } = await answer.json();
+  pi.registerProvider("local", {
+    baseUrl: "http://localhost:1234/v1", apiKey: "none", api: "openai-completions",
+    models: data.map(({ id }) => ({
+      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
+  });
+}
+```
+
+it goes [through your proxy](#go-through-a-proxy), like what serum sends itself. as in pi, an extension may reach any address, also on
+your own network and without encryption, and nobody asks you first. so only run extensions you trust.
+
 an extension can also watch what happens and step in. this one keeps your agent off production:
 
 ```ts
