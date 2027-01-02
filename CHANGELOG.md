@@ -90,8 +90,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
-- Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again, and a default on a
-  `public` or `private` parameter, could come out differently. `??` next to `yield`, minified modules and names in quotes
+- Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again without a
+  value, and one that a `static {}` block sets, came out differently. `??` next to `yield`, minified modules and names in quotes
   (`export { ui as "left-hand" }`) load too, so packages such as `glob` and `rimraf` work.
 - An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
   what an extension set in `process.env`.
