@@ -19,6 +19,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
 ## [0.2.0] - 2027-01-02
 
