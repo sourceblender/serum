@@ -44,7 +44,7 @@ export default async function () {
 	say("entered", await outside, mine.getStore());
 	await new Promise<void>((done) => setTimeout(() => { mine.enterWith("timer"); setTimeout(() => { heard.length = 0; heard.push(mine.getStore()); done(); }, 1); }, 1));
 	say("from a timer", heard, mine.getStore(), await new Promise((done) => setTimeout(() => done(mine.getStore()), 1)));
-	say("exit", mine.run(1, () => [mine.exit(has), has()]), other.run("stays", () => mine.run(1, () => mine.exit(has))), mine.run(1, () => { mine.disable(); return has(); }), other.run(undefined, has));
+	say("exit", mine.run(1, () => [mine.exit(has), has()]), other.run("stays", () => mine.run(1, () => mine.exit(has))), mine.run(1, () => { mine.disable(); return has(); }), other.run("stays", () => mine.run(1, () => { mine.disable(); return has(); })), other.run(undefined, has));
 	say("many", await Promise.all(Array.from({ length: 200 }, (_, i) => mine.run(i, async () => { for (let n = 0; n < 5; n++) { await (n % 2 ? sleep(0) : null); if (mine.getStore() !== i) return "mixed up"; } return "own"; }))).then((all) => new Set(all).size === 1 && all[0]));
 	const failing = mine.run("failing", async () => { try { await Promise.reject(new Error("no")); } catch { return mine.getStore(); } });
 	say("failing", await failing);
