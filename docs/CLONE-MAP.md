@@ -2482,7 +2482,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/ai/patience.blood`, and "Transport" in `/settings` (C26). Extensions that answer themselves get both with the
   options, and may ask for both. Each value sent the same as in pi 1.12.0 on a local server, over the same connection.
   - Different: `transport` counts for summaries too. pi makes those with `auto`, whatever the setting says.
-  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
 - 2027-01-02 — `serum.tools` (`packages/serum/tools/{search,file_search,grep,find}.blood`): **searching with Blood itself**. pi runs
   ripgrep and fd, and downloads them when they're missing (C129, W67). Serum needs neither and downloads nothing: `grep` and `find`
   are made of Blood's own packages `walk` and `regex`. Next to ripgrep 15.2.0 and fd 10.5.2, called as pi calls them, 8,000 searches

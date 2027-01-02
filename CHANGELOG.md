@@ -38,8 +38,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
-- A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with. Signing in with
-  ChatGPT for it isn't there yet. It keeps a WebSocket open and only sends what is new. If that fails, it goes on over HTTP.
+- A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with.
+  It keeps a WebSocket open and only sends what is new. If that fails, it goes on over HTTP.
   The settings `transport` and `websocketConnectTimeoutMs` say otherwise.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
