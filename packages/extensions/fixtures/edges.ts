@@ -44,6 +44,10 @@ export default async function () {
 	web.destroy(new Error("enough"));
 	await new Promise((done) => setTimeout(done, 20));
 	say("given up", why);
+	const early: unknown[] = [], idle = new TransformStream({ start(to) { early.push(to.desiredSize); }, transform(one, to) { early.push(`transform ${one}`); to.enqueue(one); } }), push = idle.writable.getWriter();
+	early.push(push.desiredSize); void push.write(1); await new Promise((done) => setTimeout(done, 20));
+	early.push(push.desiredSize, "reading"); early.push((await idle.readable.getReader().read()).value);
+	say("not before somebody reads", early);
 	const order: string[] = [], through = new TransformStream({ transform(one, to) { order.push(`transform ${one}`); to.enqueue(one); } }, undefined, { highWaterMark: 1 }), into = through.writable.getWriter();
 	for (const one of ["a", "b", "c"]) void into.write(one).then(() => order.push(`written ${one}`));
 	await new Promise((done) => setTimeout(done, 20));
