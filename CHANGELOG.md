@@ -16,6 +16,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
+- `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
@@ -72,6 +73,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   words, `"phrases"` and `re:patterns`.
 - What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
+- Extensions can show screens of their own in the chat with `ctx.ui.custom()`: in place of the prompt, or as overlays on top of
+  it. `setHeader`, `setFooter` and `setWidget` take components too, and `getEditorText` and the switch for full tool output work.
+  Ctrl+C three times closes one that hangs.
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills, prompt files and themes, and install what's missing.
