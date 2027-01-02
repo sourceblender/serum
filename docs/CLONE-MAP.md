@@ -2451,7 +2451,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · From pi's `tui/src/terminal.ts`: nothing for `PI_TUI_WRITE_LOG`, a file with all that the chat writes to the terminal.
   Blood's `terminal` writes by itself, and nobody can listen. `script`, which macOS and Linux have, records the same bytes
   ([how](USING.md#when-it-goes-wrong)).
-- 2027-01-02 · Also in `code_sign_in.blood`: **signing in to Meta**, from pi's `ai/src/auth/oauth/meta.ts` at `65caf26a5a`. In 47
+- 2027-01-02 · Also in `code_sign_in.blood`: **signing in to Meta**, from pi's `ai/src/auth/oauth/meta.ts` at `65caf26a5a`. In 48
   sign-ins and 5 renewals against a pretend Meta, Serum asks for the same at the same moment as pi 1.12.0, shows the same page and
   ends with the same login or with none (`parity/record_meta_login.mjs`, `meta_cases_tests.blood`).
   - The app ID is pi's until Serum has its own. It is the one of Meta's Muse Code.
