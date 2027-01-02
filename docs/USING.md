@@ -334,6 +334,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+| `transport` | how to reach a provider that offers a WebSocket and plain HTTP, which is the API of a ChatGPT plan: `"auto"`, `"sse"` for HTTP, `"websocket"`, or `"websocket-cached"`, which only sends what is new, as `"auto"` does | `"auto"` |
+| `websocketConnectTimeoutMs` | how long a WebSocket may take to open, before it's HTTP. `0` or `"disabled"` is no limit | `15000` |
 | `httpProxy` | the [proxy](#go-through-a-proxy), where `HTTP_PROXY` or `HTTPS_PROXY` isn't set. only your own settings count, not a project's | none |
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as `terminal.hyperlinks` and `terminal.trueColor` for one time, with `1`, `0` or

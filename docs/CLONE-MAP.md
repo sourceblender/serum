@@ -1363,7 +1363,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   before, and any save gives the file today's names. `serum/test_data/pi_old_settings.jsonl` has 34 files as pi 1.12.0 read and saved
   them, and Serum does the same with each.
   - Different: a wrong value is named as it's written in the file (`queueMode`), and doesn't count. Pi says nothing and keeps it.
-  - `transport` gets its name too, but nothing here goes by it yet (C382).
 - 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
   `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
   set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
@@ -1645,7 +1644,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   one of each. `core.blood` starts it when an extension first asks for it. `fixtures/own_agent.ts` says the same in pi 1.12.0 and
   here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
   from `getApiKey` and with the registry's ends the same in both.
-  - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
+  - Different: an `identity` other than an agent's default is refused by name. Serum says itself who it is.
   - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
 - 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 65 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
@@ -2479,7 +2478,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     pi goes by the session and the account alone.
   - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
   - Different: messages aren't compressed, which pi's runtime offers the server.
-  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.
+- 2027-01-02 · The settings **`transport` and `websocketConnectTimeoutMs`** (C382, C385), in `packages/serum/settings.blood` and
+  `packages/ai/patience.blood`, and "Transport" in `/settings` (C26). Extensions that answer themselves get both with the
+  options, and may ask for both. Each value sent the same as in pi 1.12.0 on a local server, over the same connection.
+  - Different: `transport` counts for summaries too. pi makes those with `auto`, whatever the setting says.
 - 2027-01-02 — `serum.tools` (`packages/serum/tools/{search,file_search,grep,find}.blood`): **searching with Blood itself**. pi runs
   ripgrep and fd, and downloads them when they're missing (C129, W67). Serum needs neither and downloads nothing: `grep` and `find`
   are made of Blood's own packages `walk` and `regex`. Next to ripgrep 15.2.0 and fd 10.5.2, called as pi calls them, 8,000 searches
