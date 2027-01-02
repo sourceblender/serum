@@ -6,6 +6,10 @@ namespace serum
 /// The requests that change to another session.
 const RPC_MOVES: [str; 4] = ["new_session", "switch_session", "fork", "clone"]
 
+/// Whether the conversation goes on in another session, or afresh. Only a command of an extension can have it reloaded: it
+/// waits in line here when it runs beside the conversation. A client's own `reload` is no request at all.
+fn RpcRequest.is_move(request: RpcRequest) -> bool { request.command == "reload" || RPC_MOVES.to_vec().contains(request.command) }
+
 /// A session that takes the place of this one.
 struct RpcMove {
     request: RpcRequest,
@@ -18,8 +22,60 @@ struct RpcMove {
     previous: Option<str> = .None,
     /// Why it's the session before again.
     failed: Option<str> = .None,
+    /// The project got something to guard in the meantime, and it was saved that it's trusted.
+    saved_trust: bool = false,
     /// The command that wanted it, and goes on there.
     guest: Option<RpcGuest> = .None,
+    /// It's the same session, with everything around it read again.
+    kept: Option<Kept> = .None,
+}
+
+/// What a conversation keeps when it's reloaded.
+struct Kept {
+    /// The names of the tools that are on, and of those that are on when nobody says otherwise.
+    tools: Vec<str>,
+    usual: Vec<str>,
+    model: Option<serum.ai.Model>,
+    level: str,
+    waiting: Waiting,
+    /// Whether the project in `folder` is trusted. A reload asks nobody.
+    folder: str = "",
+    trusted: bool = false,
+}
+
+/// The options for the session that `change` goes to. A conversation that is reloaded keeps its model, whatever the command
+/// line says.
+fn RunOptions.going_to(options: RunOptions, change: Option<RpcMove>) -> RunOptions {
+    let now = options.clone()
+    if change is .Some(to) && to.kept.is_some() {
+        now.may_lack_extensions = true
+        now.may_lack_model = true
+    }
+    if change is .Some(to) && to.kept is .Some(kept) && now.trust.given.is_none() {
+        now.trust.known = now.trust.known.filter { one => one.0 != kept.folder }
+        now.trust.known.push((kept.folder.clone(), kept.trusted))
+    }
+    if change is .Some(to) && to.kept is .Some(kept) && kept.model is .Some(model) {
+        now.overrides.model = model.id.clone()
+        now.provider = model.provider.clone()
+        now.thinking = kept.level.clone()
+    }
+    now
+}
+
+/// Takes over what a conversation had before it was reloaded. As in pi, the tools of extensions are on again, and so are those
+/// that the settings have added.
+fn Talk.keep(mut t: Talk, kept: Kept) {
+    t.record.waiting = kept.waiting.clone()
+    let names = kept.tools.clone()
+    for name in t.usual_tools {
+        if !kept.usual.contains(name) { names.push(name.clone()) }
+    }
+    for tool in t.extension_tools {
+        if tool.starts_on() { names.push(tool.name.clone()) }
+    }
+    t.tools = tools_named(names, t.known_tools)
+    t.restored = .Some(kept.tools.clone())
 }
 
 /// A command of an extension that wants another session.
@@ -141,6 +197,17 @@ fn RpcDesk.decide(mut d: RpcDesk, plan: RpcPlan) -> Option<str> {
     }
 }
 
+/// Changes to the session that a command wanted which an extension sent. What was decided before it goes first.
+fn RpcDesk.follow(mut d: RpcDesk, change: RpcMove) {
+    if d.is_deciding || d.next.is_some() { return }
+    if change.guest is .Some(guest) {
+        d.guest = .Some(RpcGuest { request: RpcRequest { id: .None, command: "prompt", value: guest.request.value.clone(), is_sent: true }, left: guest.left.clone() })
+    }
+    d.held.append_cloned(d.work.filter { one => one.command == "prompt" })
+    d.work.retain { one => one.command != "prompt" }
+    d.next = .Some(change.clone())
+}
+
 /// Makes the session that the client wants instead of this one.
 fn Talk.plan_move(mut t: Talk, request: RpcRequest) -> RpcPlan needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     t.record.save_notes(t.extensions)
@@ -149,6 +216,7 @@ fn Talk.plan_move(mut t: Talk, request: RpcRequest) -> RpcPlan needs { serum.ext
 
 fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
     let now = t.record.session
+    if request.command == "reload" { return t.reload() }
     if request.command == "new_session" {
         return RpcMove { request: request.clone(), session: now.successor(filled(serum.ai.field_text(request.value, "parentSession")))?, reason: "new" }
     }
@@ -188,6 +256,14 @@ fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Cl
 /// Ends this conversation for the one that `change` is about.
 fn Talk.leave(mut t: Talk, mut change: RpcMove, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let previous = t.record.session.file.clone()
+    if change.reason == "reload" {
+        t.end(.None, mut interrupt, change.reason)
+        t.record.save_notes(t.extensions)
+        let _ = t.take_choice()
+        change.session = t.record.session.clone()
+        change.kept = .Some(Kept { tools: t.tools.map { tool => tool.name.clone() }, usual: t.usual_tools.clone(), model: if t.lacks_model.is_none() { .Some(t.model.clone()) } else { .None }, level: t.level_name(), folder: t.place.cwd.clone(), trusted: t.trusted, waiting: std.mem.replace(mut t.record.waiting, Waiting {}) })
+        return
+    }
     t.end(change.session.file, mut interrupt, change.reason)
     // The same file has grown since.
     let file = change.session.file.clone() ?? ""
@@ -223,8 +299,8 @@ fn rpc_run_command(extensions: serum.extensions.Extensions, desk: view std.sync.
         d.has_news = true
         // Nobody has time for it during an answer.
         let is_busy = d.is_answering || d.is_compacting
-        if !is_busy { d.over.push(handled.clone()) }
-        is_busy
+        if !is_busy && !request.is_sent { d.over.push(handled.clone()) }
+        is_busy && !request.is_sent
     }
     if now { rpc_tell(gate, handled, lost) }
     let _ = bell.try_send(())
@@ -250,12 +326,15 @@ fn rpc_leave(extensions: serum.extensions.Extensions, guest: RpcGuest, desk: vie
     if desk.with_mutex({ d => d.next.is_some() }) { return .Beaten }
     desk.with_mutex { d => d.is_deciding = true }
     let request = move_wish(guest.left)
-    let (name, event) = before_move(request)
-    let heard = extensions.emit(name, event, .Some(stop))
-    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
-    if saved_flag(heard.value, "cancel") {
-        desk.with_mutex { d => d.is_deciding = false }
-        return .Stays("")
+    // Nobody is asked about a reload.
+    if request.command != "reload" {
+        let (name, event) = before_move(request)
+        let heard = extensions.emit(name, event, .Some(stop))
+        for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+        if saved_flag(heard.value, "cancel") {
+            desk.with_mutex { d => d.is_deciding = false }
+            return .Stays("")
+        }
     }
     desk.with_mutex { d =>
         d.guest = .Some(guest.clone())

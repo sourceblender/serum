@@ -1,5 +1,6 @@
-/// Commands of extensions that change the session. `session_commands.ts` ran in real pi 1.12.0, and `pi_session_commands.txt` has
-/// what it heard (`@`), its errors (`!`), the events (`-`), what the model was sent (`>`) and the saved sessions (`=`).
+/// Commands of extensions that change or reload the session. `session_commands.ts` and `reload_commands.ts` ran in real pi
+/// 1.12.0. `pi_session_commands.txt` and `pi_reload_commands.txt` have what they heard (`@`), their errors (`!`), the events
+/// (`-`), what the model was sent (`>`) and the saved sessions (`=`).
 namespace serum
 
 fn command_reply(at: u64) -> Vec<str> {
@@ -20,7 +21,7 @@ fn command_file(name: str, text: str) -> str fails { std.json.Bad } {
             "message" => {
                 let message = saved_field(entry, "message") ?? std.json.Value.Null
                 let role = saved_text(message, "role")
-                if role != "system" { said.push("$role:${ender_text(saved_field(message, "content") ?? std.json.Value.Null)}") }
+                if role != "system" { said.push("$role:${ender_text(saved_field(message, "content") ?? std.json.Value.Null).trim()}") }
             }
             "model_change" | "thinking_level_change" => (),
             kind => said.push("$kind:${serum.ai.field_text(entry, "customType") ?? saved_text(entry, "name")}"),
@@ -29,7 +30,8 @@ fn command_file(name: str, text: str) -> str fails { std.json.Bad } {
     "= $name from $from ${std.text.join(said, "|")}"
 }
 
-fn command_run(way: str, prompts: Vec<str>) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+/// With `reloads` it is `reload_commands.ts`, in a place of its own, because that file changes what is around it.
+fn command_run(way: str, prompts: Vec<str>, reloads: bool = false) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let home = std.r#test.TempDir.with_prefix("serum-commands")?
     defer { let _ = try home.close() }
     let folder = std.path.join(home.path(), "saved")
@@ -40,11 +42,20 @@ fn command_run(way: str, prompts: Vec<str>) -> Vec<str> needs { serum.extensions
         std.sys.write_text("$folder/$name.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"cwd\":${json_string(cwd)}}\n{\"type\":\"message\",\"id\":\"aaaaaaaa\",\"parentId\":null,\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"old\"}],\"timestamp\":1}}\n")?
     }
     std.sys.write_text("$folder/bad.jsonl", "{\"nope\":1}\n")?
+    let extension = "packages/extensions/fixtures/session_commands.ts"
+    if reloads {
+        let source = std.sys.Fs.read("packages/extensions/fixtures/reload_commands.ts")?
+        extension = "${home.path()}/ext.ts"
+        std.sys.Fs.write(extension, source)?
+        std.sys.Fs.make_dir_all("${home.path()}/work")?
+        std.sys.write_text("${home.path()}/.serum/agent/settings.json", "{}")?
+        std.sys.write_text("$folder/s.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"22222222-2222-4222-8222-222222222222\",\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"cwd\":${json_string("${home.path()}/work")}}\n")?
+    }
     let script = serum.ai.wire_script_turns([command_reply(1), command_reply(2), command_reply(3)])
     defer std.sync.Shared.release_mutex(move script)
-    let asked = prompts.map { one => if one == "go" { "/go $way" } else { one.clone() } }
+    let asked = prompts.map { one => if one == "go" { "/go $way" } else { one.replace("_", " ") } }
     let (code, out, told) = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
-        let code = run(RunOptions { prompt: asked[0].clone(), later: asked.slice(1, asked.len()), mode: "json", no_mcp: true, settings: .Some(Settings {}), overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some("$folder/s.jsonl"), folder: .Some(folder.clone()) }, extensions: ["packages/extensions/fixtures/session_commands.ts"] })?
+        let code = run(RunOptions { prompt: asked[0].clone(), later: asked.slice(1, asked.len()), mode: "json", no_mcp: true, settings: if reloads { .None } else { .Some(Settings {}) }, overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some("$folder/s.jsonl"), folder: .Some(folder.clone()) }, extensions: [extension.clone()] })?
         (code, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
     }
     let lines = told.lines().filter { line => line.starts_with("@ ") }
@@ -73,39 +84,77 @@ fn command_run(way: str, prompts: Vec<str>) -> Vec<str> needs { serum.extensions
     lines
 }
 
+/// Runs all that is in the recording, and compares every line.
+fn replay_commands(file: str, reloads: bool = false) needs { std.test.Asserts, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let want = std.sys.Fs.read_text("packages/serum/test_data/$file")?.lines()
+    let got: Vec<str> = []
+    for line in want {
+        if !line.starts_with("# ") { continue }
+        got.push(line.clone())
+        let words = line.split(" ")
+        got.append_cloned(command_run(words[1], words.slice(2, words.len()), reloads)?)
+    }
+    for at in 0..std.num.min<u64>(got.len(), want.len()) {
+        // Only the name of the program differs.
+        std.test.assert_eq_str("line ${at + 1}", got[at].replace("valid serum session", "valid pi session"), want[at])
+    }
+    std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+}
+
 test "session commands: a command begins, forks and resumes sessions, and the prompts after it go on there, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { replay_commands("pi_session_commands.txt")? }
+}
+
+test "session commands: a command reloads what is around the session, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { replay_commands("pi_reload_commands.txt", true)? }
+}
+
+test "session commands: a reload waits for nothing, so it's refused while the model is at work or the conversation is summed up" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
-        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_session_commands.txt")?.lines()
-        let got: Vec<str> = []
-        for line in want {
-            if !line.starts_with("# ") { continue }
-            got.push(line.clone())
-            let words = line.split(" ")
-            got.append_cloned(command_run(words[1], words.slice(2, words.len()))?)
+        for (way, line) in [
+            ("waiting", "! Wait for the current response to finish before reloading."),
+            ("busy", "@ busy threw Wait for the current response to finish before reloading."),
+            ("sums", "@ sums threw Wait for compaction to finish before reloading."),
+        ] {
+            let said = command_run(way, ["a", "go"], true)?
+            assert said.contains(line) && !said.contains("@ session_shutdown reload ")
         }
-        for at in 0..std.num.min<u64>(got.len(), want.len()) {
-            // Only the name of the program differs.
-            std.test.assert_eq_str("line ${at + 1}", got[at].replace("valid serum session", "valid pi session"), want[at])
-        }
-        std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+    }
+}
+
+test "session commands: a reload leaves the conversation open, even when its model or an extension is gone" {
+    provide { std.sys.Host } {
+        let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+        let kept = Kept { tools: [], usual: [], model: .None, level: "off", waiting: Waiting {}, folder: "/work", trusted: true }
+        let change = RpcMove { request: RpcRequest { id: .None, command: "reload", value: std.json.Value.Null }, session: session.clone(), reason: "reload", kept: .Some(kept) }
+        let (reloaded, moved) = (RunOptions {}.going_to(.Some(change.clone())), RunOptions {}.going_to(.Some(RpcMove { kept: .None, ..change.clone() })))
+        assert reloaded.may_lack_model && reloaded.may_lack_extensions
+        assert reloaded.trust.known == [("/work", true)].to_vec()
+        let told = RunOptions { trust: TrustAsk { given: .Some(false) } }
+        assert told.going_to(.Some(change.clone())).trust.known.is_empty() && moved.trust.known.is_empty()
+        assert !moved.may_lack_model && !moved.may_lack_extensions
     }
 }
 
 test "session commands: the chat goes on in the session a command wants" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
         for (way, wanted) in [
-            ("with", "begun | quits | begun | @ with -  true tui | @ - agent_start | user: hello | reply: Hi there! | @ - agent_settled | @ sent user:hello|assistant:<thinking>Hi there! | @ came {\"cancelled\":false}"),
-            ("fork", "begun | quits | begun | @ with  | @ came {\"cancelled\":false} | prompt: first"),
-            ("setup", "begun | quits | begun | user: before | user: noted | @ with user:before|custom_message:n|custom:k|session_info:named named | @ came {\"cancelled\":false}"),
-            ("throws-out", "begun | quits | no with | begun"),
+            ("with", "begun | quits | begun | @ - session_start new | @ with -  true tui | @ - agent_start | user: hello | reply: Hi there! | @ - agent_settled | @ sent user:hello|assistant:<thinking>Hi there! | @ came {\"cancelled\":false}"),
+            ("fork", "begun | quits | begun | @ - session_start fork | @ with  | @ came {\"cancelled\":false} | prompt: first"),
+            ("setup", "begun | quits | begun | user: before | user: noted | @ - session_start new | @ with user:before|custom_message:n|custom:k|session_info:named named | @ came {\"cancelled\":false}"),
+            ("throws-out", "begun | quits | no with | begun | @ - session_start new"),
         ] {
             // The second `.Begin` is the one of the chat in the new session.
             let (shown, _) = served([.Begin, .Prompt("first"), .Prompt("/go $way"), .Begin], .None, "session_commands.ts")
             std.test.assert_eq_str(way, std.text.join(shown, " | "), wanted)
         }
         let (deep, _) = served([.Begin, .Prompt("first"), .Prompt("/go twice"), .Begin, .Begin], .None, "session_commands.ts")
-        assert std.text.join(deep, " | ").starts_with("begun | quits | begun | @ two - | @ - agent_start | user: deep | reply: Hi there! | @ - agent_settled | @ one threw This extension ctx is stale")
+        assert std.text.join(deep, " | ").starts_with("begun | quits | begun | @ - session_start new | @ two - | @ - agent_start | user: deep | reply: Hi there! | @ - agent_settled | @ one threw This extension ctx is stale")
         assert deep[deep.len() - 1] == "@ came {\"cancelled\":false}"
+        for (typed, last) in [("/reload", ""), ("/go again", " | @ still here | @ came nothing")] {
+            let (fresh, _) = served([.Begin, .Prompt("first"), .Prompt(typed.clone()), .Begin], .None, "session_commands.ts")
+            std.test.assert_eq_str(typed, std.text.join(fresh, " | "), "begun | quits | ${moved_notice("reload")} | begun | user: first | reply: Hi there! | @ - session_start reload$last")
+        }
         let (shown, _) = served([.Begin, .Prompt("first"), .Prompt("/go refused")], .None, "session_commands.ts")
         assert !shown.contains("quits") && shown.contains("user: first") && shown.contains("@ came {\"cancelled\":true}")
     }
@@ -126,6 +175,41 @@ test "session commands: what the session before still had to do stays there" {
         ] {
             let told = command_run(way, ["a", "go", "b"])?.filter { line => line.starts_with("= ") || line.starts_with("> ") || line.starts_with("! ") || line.starts_with("exit") || line.starts_with("@ with") || line.starts_with("@ new threw") }
             std.test.assert_eq_str(way, std.text.join(told, " | "), wanted)
+        }
+    }
+}
+
+test "session commands: what is wrong after a reload has a line of its own below the conversation" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer {
+        std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+    }
+    let screen = ChatScreen { warned: [.Note("Warning: ext.ts is broken")] }
+    let after: Vec<(u64, str)> = [(1, moved_notice("reload")), (0, "Navigated to selected point")]
+    for (left, notice) in after {
+        show_chat(mut screen, .Moved { messages: [], text: .None, notice: notice.clone() }, 0, active)
+        std.test.assert_eq_str(notice, "${screen.transcript.rows.len()} ${screen.notice}", "$left $notice")
+    }
+}
+
+test "session commands: a reload, and a project that got something to guard in the meantime: it is trusted from then on, as in pi" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-new-trust")?
+        defer { let _ = try home.close() }
+        let project = std.path.join(home.path(), "project")
+        std.sys.Fs.make_dir_all("$project/.serum")?
+        provide { std.sys.Env.Fixed(routers_env(home.path())?) } {
+            let wrong: Vec<str> = []
+            let place = serum.tools.Place { cwd: project.clone(), home: home.path().clone() }
+            let free: Option<str> = .Some(project.clone())
+            assert !save_new_trust(mut free, place, true, mut wrong)
+            std.sys.write_text("$project/.serum/settings.json", "{}")?
+            let other: Option<str> = .None
+            assert !save_new_trust(mut other, place, true, mut wrong)
+            assert save_new_trust(mut free, place, true, mut wrong) && free.is_none()
+            assert saved_trust(agent_dir() ?? "", project)?.is_some() && wrong.is_empty()
         }
     }
 }
