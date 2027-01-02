@@ -130,6 +130,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+- When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
+  A question with a time limit counts down.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
