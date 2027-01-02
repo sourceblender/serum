@@ -2318,3 +2318,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · From reading pi: nothing in Serum for the **worker file of codemode** (`codemode-worker-config`), for what the **Bun
   binary** does to the environment of its commands, and for **types of arguments from TypeBox** (W450, W43, W100). Serum has no
   worker file and no Bun, and runs TypeScript without checking types.
+- 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
+  - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
+    only Escape, and Ctrl+C never leaves.

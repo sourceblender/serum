@@ -177,6 +177,18 @@ def command(*keys):
     return case
 
 
+def beside(chat):
+    """A command of the user goes on beside the answer."""
+    words = "sleep 4%d" % int.from_bytes(os.urandom(3), "big")
+    chat.ask("slow", "word3")
+    chat.say("!" + words)
+    need(chat.wait(lambda _: running(words)), "the command never ran")
+    chat.keys("C-c", "C-c", gap=0.15)
+    result = chat.left()
+    time.sleep(1)
+    return result, "command goes on" if running(words) else "command ended"
+
+
 def quit_command(chat):
     chat.say("/quit")
     return chat.left()
@@ -228,6 +240,7 @@ CASES = {
     "ctrl-c-twice": press("C-c", "C-c"),
     "ctrl-c-twice-answer": press("C-c", "C-c", slow=True),
     "ctrl-c-twice-command": command("C-c", "C-c"),
+    "ctrl-c-twice-beside": beside,
     "ctrl-c-too-slow": too_slow,
     "ctrl-c-draft": with_text("C-c"),
     "quit": quit_command,
