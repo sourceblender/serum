@@ -2090,8 +2090,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. It uses the queue that `--mode rpc` has. `parity/reconcile_queue.py` types the same into both.
   - Different: Ctrl+C with an empty prompt stops the answer, as it did before. In pi only Esc does.
   - Different: no more than six lines of what waits are shown, and none in a low window, so that the conversation stays in sight.
-  - Not there yet: the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them beside
-    it. Here the command stays in the prompt, and the chat says that it has to wait.
+  - Not there yet: most of the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them
+    beside it. Here the command stays in the prompt, and the chat says that it has to wait. `/tree` and `/compact` don't wait.
+- 2027-01-02 · `packages/serum/chat_crossing.blood`: **`/tree` and `/compact` while an answer is being given**, from
+  `showTreeSelector`, `handleCompactCommand`, `queueCompactionMessage` and `flushCompactionQueue` in pi's
+  `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  - Different: Ctrl+C with an empty prompt stops a summary. In pi only Esc does. Both still send the messages that waited for it.
+  - Different: the question about a summary of the branch comes before the answer is stopped, and not after.
 - 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
   (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
   `pi-codemode`. Eric chose to leave that out for now.

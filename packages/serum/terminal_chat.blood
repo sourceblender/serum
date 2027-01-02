@@ -218,6 +218,8 @@ struct ChatScreen {
     own_cursor: OwnCursor = OwnCursor {},
     model_name: str = "",
     tree: Option<TreeScreen> = .None,
+    /// What the answer is being stopped for. It goes next.
+    after: Option<ChatCommand> = .None,
     resume: Option<ResumeScreen> = .None,
     model_panel: Option<ModelPicker> = .None,
     /// The file the conversation is kept in. Empty when it isn't.
@@ -457,7 +459,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         }
         return
     }
-    if !screen.finder.open && question.is_none() && dialog.is_none() && screen.editing && screen.tree.is_some() {
+    if !screen.finder.open && question.is_none() && dialog.is_none() && screen.in_tree() {
         let panel = std.mem.replace(mut screen.tree, .None)
         if move panel is .Some(tree) {
             draw_tree(mut tree, screen.notice, mut view)
@@ -822,6 +824,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.editing = false
         screen.transcript.running = !tree && !scope && !model && !session && !about && !account && !servers && !bug && !trust && !thinking
         screen.queue.answering = screen.transcript.running
+        screen.queue.sums_up = is_summary(text)
     }
 }
 
@@ -960,7 +963,11 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         },
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
         TalkEvent.RetryStart { retry } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
-        TalkEvent.ShorteningStart { .. } | TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
+        TalkEvent.ShorteningStart { reason } => {
+            screen.queue.sums_up = reason == "manual"
+            screen.notice = "Summing up the older conversation…"
+        },
+        TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
         TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
         TalkEvent.EntryAdded { entry } => screen.show_entry(entry),
@@ -978,13 +985,16 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.Counted { footing } => screen.footing = .Some(Footing { branch: screen.branch.clone(), ..footing.clone() }),
         TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
         TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
-        TalkEvent.ShorteningEnd { result, error, .. } => screen.notice = error ?? if result.is_some() { "Conversation shortened" } else { "" },
+        TalkEvent.ShorteningEnd { result, error, .. } => {
+            screen.notice = error ?? if result.is_some() { "Conversation shortened" } else { "" }
+        },
         // The prompt comes back when all is done. Until then Ctrl+C stops what goes on.
         TalkEvent.Settled { goes_on: true, .. } => (),
         TalkEvent.Settled { aborted, .. } => {
             release_chat(active)
             screen.transcript.running = false
             screen.queue.answering = false
+            screen.queue.sums_up = false
             screen.editing = true
             if aborted { screen.notice = "Cancelled" } else { screen.suggest_bug() }
         },
@@ -1072,8 +1082,12 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
         return screen.pictures.leave(ask_to_switch(mut screen, action, prompt_sink, active))
     }
-    if screen.editing && screen.tree.is_some() {
-        return tree_chat_key(mut screen, event, input, prompt_sink, active)
+    if screen.in_tree() {
+        let action = tree_chat_key(mut screen, event, input, prompt_sink, active)
+        // What waits has to be asked for before the answer ends.
+        screen.queue.hand_over(mail)
+        if screen.after.is_some() { cancel_chat(active) }
+        return action
     }
     if screen.editing && screen.model_panel.is_some() {
         return model_chat_key(mut screen, event, input, prompt_sink, active)
@@ -1139,6 +1153,11 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         }
     }
     if !sends && screen.can_write() && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+        if screen.working() && screen.bindings.matches("app.session.tree", event) {
+            screen.queue.put(.Tree, "")
+            screen.queue.hand_over(mail)
+            return tui.Action.Redraw
+        }
         if screen.editing && picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
         if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
         if screen.page_key(event) { return tui.Action.Redraw }
@@ -1165,8 +1184,8 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         }
     }
     if screen.writes_beside() && (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) {
-        // What waits goes back into the prompt. It has to be asked for before the answer ends.
-        screen.take_back(false, prompt_sink)
+        // What waits goes back into the prompt. It has to be asked for before the answer ends. What waits for a summary is still sent.
+        if !screen.queue.sums_up { screen.take_back(false, prompt_sink) }
         screen.queue.hand_over(mail)
         return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
     }
@@ -1399,11 +1418,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.TreeReady { view, skip_question } => {
             finish_tree_command(mut screen, active)
-            if view.len() == 0 {
-                screen.notice = "No entries in session"
-            } else {
-                screen.tree = .Some(TreeScreen { view, skip_question })
-            }
+            screen.choose_place(view, skip_question)
         },
         ChatEvent.TreeMoved { messages, draft } => {
             finish_tree_command(mut screen, active)
@@ -1412,11 +1427,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.TreeLabeled { id, label } => {
             finish_tree_command(mut screen, active)
-            let panel = std.mem.replace(mut screen.tree, .None)
-            if move panel is .Some(tree) {
-                tree.view.relabel(id, label)
-                screen.tree = .Some(move tree)
-            }
+            screen.relabel(id, label)
         },
         ChatEvent.TreeFailed(message) => {
             finish_tree_command(mut screen, active)
@@ -1444,6 +1455,11 @@ fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pro
         .Stay => (),
         .Copy(text) => screen.notice = copy_text(text) ?? "Copied selected message to clipboard",
         .Navigate { id, leaving } => {
+            if screen.working() {
+                screen.tree = .Some(move tree)
+                screen.cross_over(.Navigate { id, leaving }, prompts)
+                return .Redraw
+            }
             let summarizes = leaving.summarize
             if start_chat_command(ChatCommand.Navigate { id, leaving }, prompts, active) {
                 screen.editing = false
@@ -1451,7 +1467,12 @@ fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pro
             }
         },
         .Label { id, text } => {
-            if start_chat_command(ChatCommand.Label { id, text }, prompts, active) {
+            if screen.working() {
+                screen.queue.tickets += 1
+                let one = Typed { ticket: screen.queue.tickets, how: .Label { id, text } }
+                screen.queue.sent.push(one.clone())
+                screen.queue.leaving.push(one)
+            } else if start_chat_command(ChatCommand.Label { id, text }, prompts, active) {
                 screen.editing = false
                 screen.notice = "Saving branch label…"
             }
@@ -1520,6 +1541,7 @@ fn paste_lines(mut editor: tui.TextInputState, offset: u64, length: u64, input: 
 fn send_prompt(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
     let prompt = screen.expanded_prompt().trim().clone()
     if prompt == "/quit" { return .Quit }
+    if screen.cross(prompt, active) { return .Redraw }
     if screen.writes_beside() { screen.say_beside(false) } else if !prompt.is_empty() { submit_chat(mut screen, prompt, prompts, active) }
     .Redraw
 }
@@ -2539,11 +2561,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         send_first(mut screen, folders, prompt_sink, active)
                         if is_later { send_next(mut screen, prompt_sink, active, false) }
                     }
-                    if settled is .Some(cancelled) { send_next(mut screen, prompt_sink, active, cancelled) }
+                    if settled is .Some(cancelled) && !screen.go_after(prompt_sink, active) && !screen.send_held(prompt_sink, active) { send_next(mut screen, prompt_sink, active, cancelled) }
                     if over {
                         let left = screen.queue.left_over(mail)
                         if left.is_empty() { return tui.Action.None }
                         screen.queue_over(left, prompt_sink)
+                        if screen.go_after(prompt_sink, active) { return tui.Action.Redraw }
                         send_next(mut screen, prompt_sink, active, false)
                     }
                     screen.in_pace(screen.pictures.leave(action), moves, frame_sink)
