@@ -24,10 +24,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   chosen shortcut while it works.
 - A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with. Signing in with
   ChatGPT for it isn't there yet. It keeps a WebSocket open and only sends what is new. If that fails, it goes on over HTTP.
+  The settings `transport` and `websocketConnectTimeoutMs` say otherwise.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
-- Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
-  in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
+- Eighteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
+  in the regular mode, progress in the tab, how waiting messages go out, how to reach a provider, the time limit for silent providers, hiding what the
   model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - `sourceInfo` says where each command, skill, prompt and tool really came from: your folders, the project's, a list in the
