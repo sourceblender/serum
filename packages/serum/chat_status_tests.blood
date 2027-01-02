@@ -1,0 +1,93 @@
+/// What the chat says while it does something other than answering, after pi's `status-indicator.test.ts`.
+namespace serum
+
+fn bottom(mut screen: ChatScreen, cols: u16 = 120) -> str needs { std.sys.Process } {
+    let app = tui.TestApp<ChatEvent>.new(cols, 16)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+fn hears(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64) needs { std.tasks.Tasks } {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    show_chat(mut screen, move event, at_ns, active)
+    std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+}
+
+const SECOND: u64 = 1_000_000_000
+
+test "status: pi's words for a retry, a compaction and a summary" {
+    let key: Option<str> = .Some("Esc or Ctrl+C")
+    let retry = ChatStatus.Retries { retry: Retry { attempt: 1, max_attempts: 3, delay_ms: 3000, error: "busy" }, since_ns: 5 * SECOND }
+    for (at, left) in [(5 * SECOND, 3u64), (5 * SECOND + 1, 3), (6 * SECOND, 2), (8 * SECOND, 0), (20 * SECOND, 0)].to_vec() {
+        std.test.assert_eq_str("$at", retry.line(at, key), "Retrying (1/3) in ${left}s... (Esc or Ctrl+C to cancel)")
+    }
+    for (reason, words) in [("manual", "Compacting context..."), ("threshold", "Auto-compacting..."), ("overflow", "Context overflow detected, Auto-compacting...")].to_vec() {
+        std.test.assert_eq_str(reason, ChatStatus.Compacts { reason: reason.clone() }.line(0, key), "$words (Esc or Ctrl+C to cancel)")
+    }
+    std.test.assert_eq_str("branch", ChatStatus.SumsUpBranch.line(0, .Some("Ctrl+Y")), "Summarizing branch... (Ctrl+Y to cancel)")
+    std.test.assert_eq_str("retry without a shortcut", retry.line(5 * SECOND, .Some("")), "Retrying (1/3) in 3s...")
+}
+
+test "status: a retry counts down on one row, and ends with the next request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let screen = ChatScreen {}
+        let rows = bottom(mut screen).split("\n").len()
+        let retry = Retry { attempt: 2, max_attempts: 3, delay_ms: 4000, error: "HTTP 503\nbusy" }
+        hears(mut screen, .RetryStart { retry: retry.clone() }, 10 * SECOND)
+        assert screen.counts_down()
+        for (at, left) in [(10u64, 4u64), (11, 3), (13, 1)].to_vec() {
+            screen.now_ns = at * SECOND
+            for cols in [20u16, 80, 120] {
+                let text = bottom(mut screen, cols)
+                assert text.split("\n").len() == rows && text.contains("Retrying (2/3)")
+            }
+            std.test.assert_msg(bottom(mut screen).contains("Retrying (2/3) in ${left}s... (Esc or Ctrl+C to cancel)"), bottom(mut screen))
+        }
+        hears(mut screen, .Agent { event: .AgentStart }, 14 * SECOND)
+        assert !screen.counts_down() && bottom(mut screen).contains(" Running · Esc")
+        // It gives up.
+        hears(mut screen, .RetryStart { retry }, 15 * SECOND)
+        hears(mut screen, .RetryEnd { attempt: 3, error: .Some("busy") }, 16 * SECOND)
+        assert bottom(mut screen).contains("Retry failed after 3 attempts: busy")
+        hears(mut screen, .Settled { aborted: false }, 17 * SECOND)
+        assert screen.status.is_none()
+    }
+}
+
+test "status: a summary that failed says why, waits, and goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let screen = ChatScreen { notice: "from before" }
+        hears(mut screen, .ShorteningStart { reason: "threshold" }, SECOND)
+        assert bottom(mut screen).contains(" Auto-compacting... (Esc")
+        hears(mut screen, .SummaryRetry { retry: Retry { attempt: 1, max_attempts: 3, delay_ms: 2000, error: "overloaded" } }, SECOND)
+        let waits = bottom(mut screen)
+        assert waits.contains("overloaded") && waits.contains("Retrying (1/3) in 2s...")
+        hears(mut screen, .SummaryAgain { reason: .Some("threshold") }, 3 * SECOND)
+        assert bottom(mut screen).contains(" Auto-compacting... (Esc")
+        hears(mut screen, .SummaryAgain { reason: .None }, 3 * SECOND)
+        assert bottom(mut screen).contains(" Summarizing branch... (Esc")
+        hears(mut screen, .ShorteningEnd { reason: "threshold", result: .None, aborted: false, will_retry: false, error: .Some("no summary") }, 4 * SECOND)
+        assert screen.status.is_none() && bottom(mut screen).contains("no summary")
+    }
+}
+
+test "status: a component that has the keys leaves the countdown, without keys that don't cancel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let covers = serum.extensions.SceneOverlay { row: 0, column: 0, width: 4, lines: ["over"] }
+        for (scene, hint) in [
+            (serum.extensions.Scene { dialog: .Some(["their dialog"]), has_keys: true }, false),
+            (serum.extensions.Scene { overlays: [covers.clone()], has_keys: true }, false),
+            (serum.extensions.Scene { overlays: [covers.clone()] }, true),
+        ].to_vec() {
+            let screen = ChatScreen {}
+            screen.extras.keep(.Scene(scene.clone()))
+            for event in [TalkEvent.RetryStart { retry: Retry { attempt: 1, max_attempts: 3, delay_ms: 2000, error: "busy" } }, TalkEvent.ShorteningStart { reason: "manual" }].to_vec() {
+                hears(mut screen, event.clone(), SECOND)
+                let text = bottom(mut screen)
+                std.test.assert_msg((text.contains("Retrying (1/3) in 2s...") || text.contains("Compacting context...")) && text.contains("to cancel") == hint, text)
+            }
+        }
+    }
+}
