@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
+  answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
+  longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
 - An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;

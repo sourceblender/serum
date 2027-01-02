@@ -162,7 +162,7 @@ See [README.md](README.md) for how to read and update a row.
 | W107 | matched | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | As C52: serum/command_line_tests |
 | W108 | matched | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | serum/run_tests "run: text mode preserves truncated output and exits nonzero"; an error as C183. Pi 1.12.0 exits with 0 after an answer that was cut off |
 | W109 | matched | Warnings are reported once, not again after each session replacement | - | ca/agent-session-runtime-diagnostics | As C139: serum/startup_notes_tests |
-| W110 | todo | Text typed before startup finishes is kept and sent as the first prompt | - | ca/interactive-mode-startup-input | interactive mode only |
+| W110 | matched | Text typed before startup finishes is kept and sent as the first prompt | - | ca/interactive-mode-startup-input | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "sent before startup is over". `serum/chat_queue_tests.blood` |
 
 ## Queueing
 
