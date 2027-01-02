@@ -2316,3 +2316,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+- 2027-01-02 · `packages/serum/chat_status.blood`: **what the chat says while it waits to ask again, or sums something up**, from
+  pi's `components/status-indicator.ts` at `65caf26a5a`. The words and the countdown are pi's.
+  - Different: it stands on the row below the prompt, where "Running" is, and not in the prompt's upper border. It has no spinner.
+  - Different: the prompt is away while a branch is summed up, as during every move in the tree. pi leaves it there.
+  - Different: a retry that the user stopped ends with "Cancelled". pi says "Retry failed after 2 attempts: Retry cancelled".

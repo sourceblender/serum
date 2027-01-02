@@ -262,6 +262,8 @@ struct ChatScreen {
     /// To be sent after it, one by one.
     later: Vec<str> = [],
     queue: ChatQueue = ChatQueue {},
+    /// In place of "Running".
+    status: Option<ChatStatus> = .None,
     /// The commands of the chat and its extensions. An answer has to be over for them.
     own_commands: Vec<str> = [],
     /// Who brought the files of this session.
@@ -788,10 +790,13 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         draw_their_lines(screen.extras.stage.scene.below, their_below, mut body)
         // The question has its own keys. The run's footer would contradict them.
         if dialog.is_some() && screen.copied_until <= screen.now_ns && screen.notice.is_empty() {
-            if screen.editing { body.text("") } else { screen.extras.draw_working(screen.now_ns, false, mut body) }
+            if screen.status_line(screen.now_ns) is .Some(line) { body.text_untrusted(line, .{ dim: true }) }
+            else if screen.editing { body.text("") } else { screen.extras.draw_working(screen.now_ns, false, mut body) }
         } else if question.is_none() {
             if screen.copied_until > screen.now_ns { body.text_untrusted(screen.copy_flash) } else if !screen.notice.is_empty() {
                 body.text_untrusted(terminal.sanitize_visible(screen.notice))
+            } else if screen.status_line(screen.now_ns) is .Some(line) {
+                body.text_untrusted(line, .{ dim: true })
             } else if screen.editing {
                 body.text_untrusted(screen.prompt_hint(), .{ dim: true })
             } else {
@@ -1000,6 +1005,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
     screen.now_ns = at_ns
     match move event {
         TalkEvent.Agent { event: agent_event } => {
+            if agent_event is .AgentStart { screen.status = .None }
             screen.render_dirty = match agent_event {
                 .ToolExecutionStart { .. } | .ToolExecutionUpdate { .. } | .ToolExecutionEnd { .. } => true,
                 .MessageEnd { message: serum.ai.Message.User(said) } if said.custom.is_some() => true,
@@ -1014,12 +1020,17 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
             }
         },
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
-        TalkEvent.RetryStart { retry } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
+        TalkEvent.RetryStart { retry } => screen.show_status(.Retries { retry: retry.clone(), since_ns: at_ns }),
+        TalkEvent.SummaryRetry { retry } => {
+            // No reply in the conversation says why.
+            screen.transcript.rows.push(.Warning(retry.error.clone()))
+            screen.show_status(.Retries { retry: retry.clone(), since_ns: at_ns })
+        },
         TalkEvent.ShorteningStart { reason } => {
             screen.queue.sums_up = reason == "manual"
-            screen.notice = "Summing up the older conversation…"
+            screen.show_status(.Compacts { reason: reason.clone() })
         },
-        TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
+        TalkEvent.SummaryAgain { reason } => screen.show_status(if reason is .Some(why) { .Compacts { reason: why.clone() } } else { .SumsUpBranch }),
         TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
         TalkEvent.EntryAdded { entry } => screen.show_entry(entry),
@@ -1037,13 +1048,20 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.Counted { footing } => screen.footing = .Some(Footing { branch: screen.branch.clone(), ..footing.clone() }),
         TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
         TalkEvent.Warmed { cost, note } => screen.transcript.add_warmed(cost, note),
-        TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
+        TalkEvent.RetryEnd { error, attempt } => {
+            screen.status = .None
+            screen.notice = if error is .Some(why) { "Retry failed after $attempt attempts: $why" } else { "" }
+        },
         TalkEvent.Kept { messages, summary } => screen.show_shortened(messages, summary),
-        TalkEvent.ShorteningEnd { error, .. } => screen.notice = error ?? "",
+        TalkEvent.ShorteningEnd { error, .. } => {
+            screen.status = .None
+            screen.notice = error ?? ""
+        },
         // The prompt comes back when all is done. Until then Ctrl+C stops what goes on.
         TalkEvent.Settled { goes_on: true, .. } => (),
         TalkEvent.Settled { aborted, .. } => {
             release_chat(active)
+            screen.status = .None
             screen.transcript.running = false
             screen.transcript.settle_shells()
             screen.queue.answering = false
@@ -1092,6 +1110,7 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
 fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
     release_chat(active)
     screen.editing = true
+    screen.status = .None
     screen.transcript.running = false
     screen.queue.answering = false
     screen.notice = ""
@@ -1378,9 +1397,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Tick(at_ns) => {
             let was_visible = screen.bar.visible(screen.now_ns)
+            let counted = screen.counts_down() && screen.status_line(screen.now_ns) != screen.status_line(at_ns)
             screen.now_ns = at_ns
             let moved = screen.play_armins()
-            if screen.scroll_selection() || moved || (!screen.editing && screen.extras.moves()) { return .Redraw }
+            if counted || screen.scroll_selection() || moved || (!screen.editing && screen.extras.moves()) { return .Redraw }
             if screen.copied_until > 0 && at_ns >= screen.copied_until { screen.copied_until = 0; return .Redraw }
             if was_visible && !screen.bar.visible(at_ns) { return .Redraw }
             if !screen.transcript.rows.any({ row => match row {
@@ -1588,7 +1608,7 @@ fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pro
             let summarizes = leaving.summarize
             if start_chat_command(ChatCommand.Navigate { id, leaving }, prompts, active) {
                 screen.editing = false
-                screen.notice = if summarizes { "Summarizing branch…" } else { "Opening selected point…" }
+                if summarizes { screen.show_status(.SumsUpBranch) } else { screen.notice = "Opening selected point…" }
             }
         },
         .Label { id, text } => {
@@ -2668,7 +2688,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     if extended {
                         for news in screen.take_news(.Some((cols.to_u64(), rows.to_u64()))) { let _ = reply_sink.try_send((serum.extensions.TO_SCENE, news.clone())) }
                     }
-                    scrolling.with_mutex { fast => fast = screen.selection.edge != 0 || (!screen.editing && screen.extras.moves()) || screen.has_moving_armin() }
+                    scrolling.with_mutex { fast => fast = screen.selection.edge != 0 || (!screen.editing && screen.extras.moves()) || screen.counts_down() || screen.has_moving_armin() }
                     // The frame is sent after this, and the message is read after that.
                     if (screen.regular.on || screen.own_cursor.shows()) && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
                     let pending = std.mem.replace(mut screen.render_job, .None)
