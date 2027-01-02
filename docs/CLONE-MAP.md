@@ -1522,7 +1522,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   programs that they start**, from pi's `core/tools/` (`read.ts`, `write.ts`, `edit.ts`, `grep.ts`, `find.ts`, `ls.ts`, `bash.ts`,
   `output-accumulator.ts`, `file-mutation-queue.ts`) at `65caf26a5a`, and Node's documentation of `child_process`, `events` and
   `util.promisify`. What an extension doesn't replace runs in Serum's own tools. `fixtures/pi_elsewhere.txt` and
-  `fixtures/pi_programs.txt` are what pi 1.12.0 makes of 41 calls of such tools and 28 programs, and Serum's is the same. Pi's own examples
+  `fixtures/pi_programs.txt` are what pi 1.12.0 makes of 40 calls of such tools and 28 programs, and Serum's is the same. Pi's own examples
   `ssh.ts` and `bash-spawn-hook.ts` run unchanged, with the same results.
   - Different: an edit by an extension waits for the other edits of extensions to the same file, and one by the model for those of the
     model. pi has one line for both.

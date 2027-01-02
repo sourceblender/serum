@@ -29,6 +29,8 @@ const tries: Record<string, () => Promise<string>> = {
 	"killed at once": () => heard("sleep", ["9"], {}, (child) => child.kill("SIGKILL")),
 	"too slow": () => heard("sleep", ["9"], { timeout: 100 }),
 	stopped: () => { const stop = new AbortController(); setTimeout(() => stop.abort(), 100); return heard("sleep", ["9"], { signal: stop.signal }); },
+	"stopped before": () => heard("sleep", ["9"], { signal: AbortSignal.abort() }),
+	"stopped, and not there": () => { const stop = new AbortController(), ended = heard("no-such-program", [], { signal: stop.signal }); stop.abort(); return ended; },
 	shell: () => heard("echo $((1 + 2)) |", ["cat"], { shell: true }),
 	apart: () => heard("/bin/sh", ["-c", "echo apart"], { detached: true }),
 	"in characters": () => heard("/bin/sh", ["-c", "printf '\\303'; sleep 0.1; printf '\\251'"], {}, (child) => child.stdout.setEncoding("utf8")),
