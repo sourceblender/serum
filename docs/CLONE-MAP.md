@@ -1183,7 +1183,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A mode that doesn't exist is an error. pi reports success and writes it to the file.
   - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
     the mode holds until the program ends, and the file stays as it is.
-  - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
+  - Nothing else in the file changes, but for old names, which get today's then, as in pi: see `old_settings.blood` below.
 
 - 2027-01-01 · `ThinkingBudgets` in `packages/ai/compat.blood` and the setting `thinkingBudgets`: **how many tokens a model may
   think with**, from pi's `api/simple-options.ts` and `getGoogleBudget`. `ai/test_data/pi_budgets.jsonl` has 370 requests of
@@ -1295,6 +1295,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
   - Not here yet: completing a provider's name.
+- 2027-01-01 · Settings under the names they had once: `packages/serum/resources/old_settings.blood`, from `migrateSettings` in pi's
+  `core/settings-manager.ts`. `queueMode`, `websockets`, `showCacheMissNotices`, `skills` as an object and `retry.maxDelayMs` count as
+  before, and any save gives the file today's names. `serum/test_data/pi_old_settings.jsonl` has 34 files as pi 1.12.0 read and saved
+  them, and Serum does the same with each.
+  - Different: a wrong value is named as it's written in the file (`queueMode`), and doesn't count. Pi says nothing and keeps it.
+  - `transport` gets its name too, but nothing here goes by it yet (C382).
 - 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
   `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
   set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
@@ -2184,6 +2190,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
   [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
   `parity/reconcile_step_out.py` does the same in both.
+- 2027-01-01 · `packages/serum/hotkeys.blood` and `prompt_completion.blood`: **`/hotkeys`, and what the menu after `/` says**, from
+  `handleHotkeysCommand` and `createBaseAutocompleteProvider` in pi's `interactive-mode.ts`. The list is the same. An extension suggests arguments for its commands with `getArgumentCompletions`, in its own VM,
+  and only those commands are asked. Only what an extension completes waits 20 ms while the user types on: Serum's own search is over
+  before the next key. `/bug` says that it makes a report, not that it sends one.
   - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
     twice still do.
   - The temporary folder is called `serum-editor-…`.
@@ -2191,6 +2201,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · A client over RPC that stops reading (C237), in `parity/reconcile_rest.py`, next to pi 1.12.0.
+  - Different: a `bash` command of the client waits once nobody takes its output, and goes on when the client reads again. pi
+    lets it run to its end. The client gets the same lines either way.
 - 2027-01-02 · Login and logout in a single chat (M37).
   - Different: Pi 1.12.0 queues credential operations by provider. Serum uses one command loop per chat
     (`serve_chat` in `terminal_chat.blood`) so only one command uses the interactive prompt at a time.
@@ -2207,3 +2220,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
   - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
     Serum doesn't pass for pi. models.dev and the providers say the same things first hand.
+- 2027-01-02 · Shifted symbols without a Kitty alternate key (T38).
+  - Different: Blood decodes Kitty `CSI 43;6u` and xterm `CSI 27;6;43~` to identical key events. The chat receives
+    the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
+    xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
+    `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
