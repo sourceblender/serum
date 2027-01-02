@@ -546,7 +546,9 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 - with a `baseUrl` of its own, `radius` itself goes to that address, and so does `RADIUS_API_KEY`. that's how it is for every provider
   here. a key you saved with `/login` doesn't: save it again for the new address.
 - serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
-- signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
+- when your membership's credits run out and the model goes on with pay-as-you-go credits, serum says so once. the footer shows
+  `(sub)` or `(payg)`.
+- signing in with a browser isn't here yet.
 - `serum auth login radius` also adds Radius's own MCP server to the `mcp.json` for all your projects, and that server then uses
   the same login. if the file has that server already, it only gets the login, in place of a sign-in of its own. another server of
   yours that is called `radius` stays as it is. `/login radius` in the chat asks you first.
