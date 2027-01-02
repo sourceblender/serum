@@ -59,6 +59,7 @@ try {
 	const replaced = [
 		// What pi_tui.blood has already. There is one theme and one set of keys.
 		from(/dist\/modes\/interactive\/(theme\/theme|components\/(dynamic-border|keybinding-hints|custom-editor|bordered-loader))\.js$/, `module.exports = require("serum:tui");`),
+		from(/dist\/utils\/frontmatter\.js$/, `module.exports = require("serum:own");`),
 		// Serum's folders and name.
 		from(/dist\/config\.js$/, `module.exports = require("serum:config");`),
 		from(/dist\/utils\/child-process\.js$/, `import { spawn, spawnSync } from "node:child_process"; export const spawnProcess = spawn, spawnProcessSync = spawnSync, waitForChildProcess = (child) => new Promise((done, fail) => { child.once("error", fail); child.once("close", done); });`),
