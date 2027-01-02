@@ -1,0 +1,118 @@
+/// Tests for lists of models that are fetched while the chat is there (pi `test/model-catalog-refresh.test.ts` and
+/// `test/suite/regressions/7153-scoped-models-refresh.test.ts`).
+namespace serum
+
+/// Never answers, until it's stopped.
+layer serum.ai.Fetch.Stuck: serum.ai.Fetch needs { std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = request
+        if cancel is .Some(stop) { let _ = stop.wait_timeout(20_000_000_000) }
+        serum.ai.Fetched { failure: .Some("stopped") }
+    }
+}
+
+/// What the screen hears from a look at the lists in the background.
+fn refreshed(config: LiteLLMConfig, leaves: bool, limit_ns: u64) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let events = std.sync.Channel.unbounded<ChatEvent>()
+    defer std.sync.Channel.release(move events)
+    let output = events.sink()
+    defer std.sync.Sink.release(move output)
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    if leaves { stop.cancel() }
+    refresh_lists(config, stop.token(), output, wake.waker(), limit_ns)
+    let heard: Vec<str> = []
+    while events.try_recv() is .Ok(event) {
+        if event is .Refreshed { models, providers } { heard.push("${std.text.join(models.map { one => one.key() }, " ")} of $providers") }
+    }
+    std.text.join(heard, ", ")
+}
+
+test "a chat fetches old lists in the background, and only those" {
+    provide { std.sys.Host, std.tasks.PoolTasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } { provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let usual = 15_000_000_000u64
+        load(gateway(), Refresh.Now, serum.ai.Fetched { status: 200, body: r#"{"data":[{"model_name":"b","model_info":{}}]}"# })
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move asked)
+        provide { serum.ai.Fetch.Canned([listed()], asked.share()) } {
+            std.test.assert_eq_str("fresh", refreshed(gateway(), false, usual), "")
+            assert asked.with_mutex { seen => seen.is_empty() }
+            std.sys.Clock.Test.advance(std.time.seconds(5 * 60 * 60))
+            std.test.assert_eq_str("old", refreshed(gateway(), false, usual), "litellm/A litellm/b of 1")
+            assert asked.with_mutex { seen => seen.len() } == 1
+            std.test.assert_eq_str("fresh again", refreshed(gateway(), false, usual), "")
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(5 * 60 * 60))
+        // Too slow, or the chat was left: nothing is said, and the saved list stays.
+        provide { serum.ai.Fetch.Stuck } {
+            std.test.assert_eq_str("slow", refreshed(gateway(), false, 30_000_000), "")
+            std.test.assert_eq_str("left", refreshed(gateway(), true, usual), "")
+        }
+        let (kept, _) = load(gateway(), Refresh.Never, down())
+        assert ids(kept) == ["A", "b"]
+    } }
+}
+
+test "a chat starts with old lists, and asks when they don't have the model" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let chat = LiteLLMConfig { old_lists_do: true, ..gateway() }
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move asked)
+        provide { serum.ai.Fetch.Canned([listed()], asked.share()) } {
+            // Nothing is saved yet.
+            assert choose_run_model(chat, ModelAsk { model: "" })?.model.max_tokens == .Some(32768)
+            assert asked.with_mutex { seen => seen.len() } == 1
+            std.sys.Clock.Test.advance(std.time.seconds(5 * 60 * 60))
+            assert choose_run_model(chat, ModelAsk { model: "" })?.model.max_tokens == .Some(32768)
+            assert asked.with_mutex { seen => seen.len() } == 1
+            let _ = choose_run_model(LiteLLMConfig { model: "new", ..chat }, ModelAsk { model: "" })?
+            assert asked.with_mutex { seen => seen.len() } == 2
+            std.sys.Clock.Test.advance(std.time.seconds(5 * 60 * 60))
+            // Any other run asks as before.
+            let _ = choose_run_model(gateway(), ModelAsk { model: "" })?
+            assert asked.with_mutex { seen => seen.len() } == 3
+        }
+    }
+}
+
+fn row_of(id: str) -> ModelEntry { ModelEntry { provider: "p", id: id.clone() } }
+
+test "/scoped-models takes newer models in place, and keeps what the user changed" {
+    let panel = scope_entries([row_of("a"), row_of("b")], .Some(["p/b"]), EditorBindings {})
+    panel.status = "Refreshing model catalogs…"
+    let app = tui.TestApp.new<ChatEvent>(120, 16)
+    app.draw { mut view => draw_scope(mut panel, "", mut view) }
+    assert app.contains("Refreshing model catalogs…") && app.contains("1 enabled")
+    panel.cursor = 1
+    assert panel.current() == .Some("p/a")
+    panel.refresh([row_of("new"), row_of("a"), row_of("b")], .Some(["p/b", "p/new"]), "Model catalogs refreshed.")
+    assert panel.enabled == .Some(["p/b", "p/new"])
+    assert panel.current() == .Some("p/a")
+    app.draw { mut view => draw_scope(mut panel, "", mut view) }
+    assert app.contains("Model catalogs refreshed.") && !app.contains("Refreshing") && app.contains("2 enabled")
+
+    // The user turns one off. What the settings say doesn't bring it back.
+    panel.toggle("p/b")
+    panel.dirty = true
+    panel.refresh([row_of("a"), row_of("b"), row_of("late")], .Some(["p/b", "p/late"]), "")
+    assert panel.enabled == .Some(["p/new"])
+    assert panel.names == ["p/a", "p/b", "p/late"]
+}
+
+test "two searches for models are one only when they'd find the same" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let brought: Vec<(str, std.json.Value)> = [("shelf", std.json.Value.parse("{\"refreshModels\":true}")?)]
+        let usual = ModelSearch { turn: 1 }.work_key(brought)
+        assert ModelSearch { turn: 2 }.work_key(brought) == usual
+        assert ModelSearch { force: true }.work_key(brought) != usual
+        assert ModelSearch { online: .Some(false) }.work_key(brought) != usual
+        assert ModelSearch { only: .Some(["shelf"]) }.work_key(brought) != usual
+        assert ModelSearch { turn: 1 }.work_key([]) != usual
+        // Someone logged in meanwhile.
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/auth.json", "{\"shelf\":{\"type\":\"api_key\",\"key\":\"k1\"}}")?
+        assert ModelSearch { turn: 1 }.work_key(brought) != usual
+    }
+}

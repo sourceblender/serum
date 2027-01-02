@@ -376,6 +376,8 @@ export default function (pi) {
 - a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
 - a provider can bring its own sign-in, `oauth` with `name`, `login`, `refreshToken` and `getApiKey`. it's in `/login`, and serum
   renews and saves it. `modifyModels` doesn't work yet.
+- with `onDeviceCode({ userCode, verificationUri })` that sign-in shows a code to enter on another device. Enter opens the page and
+  copies the code, once. `openBrowserOnConfirm: false` or `copyCodeOnConfirm: false` leaves one of them out.
 - `refreshModels` looks up the models while serum runs. it gets `allowNetwork`, the key or login as `credential`, a `signal`, and
   what you kept the last time as `stored`, and gives back the whole list. `publish({ persist })` keeps one for the next start.
   serum asks without the network when it starts, and with it once a chat or `serum rpc` is open. `SERUM_OFFLINE=1` stops that.
@@ -503,7 +505,8 @@ a `-` in the table means nobody told us. we don't fill in a number that sounds r
 
 the gateway's list comes from the gateway. a direct provider's list comes from
 [models.dev](https://models.dev), or from OpenRouter and Vercel themselves. none of them sees your key for it. lists are kept in `~/.serum/agent`
-(`SERUM_CODING_AGENT_DIR` moves it) and checked again after four hours. if the host is down, the old list still works.
+(`SERUM_CODING_AGENT_DIR` moves it) and checked again after four hours. if the host is down, the old list still works. the chat doesn't wait for that: it opens with what it has and
+looks for newer lists while you type.
 
 ## what it can't talk to yet
 
