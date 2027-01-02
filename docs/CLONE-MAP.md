@@ -1656,8 +1656,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from `getApiKey` and with the registry's ends the same in both.
   - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
   - Not there yet: `googleInteractionsApi()`. The other 153 names of `pi-ai` are.
-- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
-  - Not there yet: `googleInteractionsApi()`. The other 153 names of `pi-ai` are.
 - 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 65 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
   `core/skills.ts`, `core/model-resolver.ts`, `core/auth-storage.ts`, `core/resource-loader.ts`, `core/tools/{edit-diff,powershell}.ts`,
