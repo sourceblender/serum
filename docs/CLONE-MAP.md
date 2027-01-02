@@ -2199,12 +2199,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
     placed once more after the next one. pi writes both at once.
   - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
-  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
   - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
     writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
   - Different: the size of a cell is asked again after the window changed.
-  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode, and pictures that aren't
-    PNG in an extension's own `Image`. Those are a line of text.
+  - iTerm2 draws them between the text in the regular mode only, as in pi. It gets the file as it is.
+  - Different: what an extension draws stays a line of text when a fullscreen chat in iTerm2 is left. pi asks the extension again.
+  - Not there yet: pictures that aren't PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
@@ -2359,7 +2359,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `parity/reconcile_regular_mode.py` does the same in both.
   - The chat is drawn on a page that nobody sees, by the same code as in fullscreen. The conversation goes above that page's prompt.
     Blood's `tui` only reads the keys meanwhile. It has one empty row, where the cursor is.
-  - Different: pictures in iTerm2 are a line of text here too. Kitty's are drawn.
+  - Different: a picture is as far in as the text around it. pi starts it at the edge.
   - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
     the cursor on. Blood doesn't tell that apart from a new size.
 - 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from

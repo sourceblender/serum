@@ -36,6 +36,8 @@ JPEG = base64.b64decode(
     "FAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAGCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAM"
     "AwEAAhEDEQA/AD3VTB3/2Q==")
 GRAPHICS = re.compile(rb"\x1b\[(\d+);(\d+)H|\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\|\x1b\]1337;File=([^:]*):([^\x07]*)\x07|(\x1b\[\?1049l)")
+# Ctrl+O: a result of `read` is folded at first.
+UNFOLD = b"\x0f"
 LOOK, UP, DOWN, QUIT = b"look a.png\r", b"\x1b[5~", b"\x1b[6~", b"/quit\r"
 
 
@@ -72,6 +74,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+REGULAR = {"on": False}
+
+
 def run(command, terminal, steps, settings, variables):
     """What the chat writes at its start and after each step. A step is keys, or the columns of a new size."""
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -91,7 +96,7 @@ def run(command, terminal, steps, settings, variables):
         if pid == 0:
             os.chdir(work)
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 1000, 560))
-            os.execve(command[0], [*command, "--model", "fixture/fixture-model"], env)
+            os.execve(command[0], [*command, "--model", "fixture/fixture-model", *(["--tui-mode", "regular"] if REGULAR["on"] else [])], env)
 
         def read(seconds):
             got, end = b"", time.monotonic() + seconds
@@ -186,13 +191,23 @@ def main():
     pi, serum = both("one picture, then leaving", "kitty", [LOOK, QUIT])
     check("the same command and the same PNG", sent(pi[1]) == sent(serum[1]) != [])
     check("the chat takes it away before it leaves and prints it again", [c[0] for c in commands(pi[2])] == [c[0] for c in commands(serum[2])] and sent(pi[2]) == sent(serum[2]) != [])
-    pi, serum = both("one picture, then leaving", "iterm2", [LOOK, QUIT])
-    check("nothing but a line of text in the chat", commands(pi[1]) == commands(serum[1]) == [] and label in serum[1])
-    check("the same picture once the chat is left", sent(pi[2]) == sent(serum[2]) != [] and label not in serum[2])
-    pi, serum = both("one picture", "plain", [LOOK])
-    check("nothing but a line of text", commands(pi[1]) == commands(serum[1]) == [] and label in serum[1])
-    pi, serum = both("terminal.showImages is false", "kitty", [LOOK], {"showImages": False})
-    check("nothing but a line of text", sent(pi[1]) == sent(serum[1]) == [] and label in serum[1])
+    pi, serum = both("one picture, then leaving", "iterm2", [LOOK, UNFOLD, QUIT])
+    check("nothing but a line of text in the chat", all(commands(part[1]) == commands(part[2]) == [] and label in part[2] for part in (pi, serum)))
+    check("the same picture once the chat is left", sent(pi[3]) == sent(serum[3]) != [] and label not in serum[3])
+    pi, serum = both("one picture", "plain", [LOOK, UNFOLD])
+    check("nothing but a line of text", all(commands(part[1]) == commands(part[2]) == [] and label in part[2] for part in (pi, serum)))
+    pi, serum = both("terminal.showImages is false", "kitty", [LOOK, UNFOLD], {"showImages": False})
+    check("nothing but a line of text", all(sent(part[1]) == sent(part[2]) == [] and label in part[2] for part in (pi, serum)))
+    # In regular mode iTerm2 has them between the text, from the first of their rows.
+    REGULAR["on"] = True
+    pi, serum = both("regular mode: one picture, a long answer, a new size, then leaving", "iterm2", [LOOK, b"long 30\r", 80, QUIT])
+    check("the same picture", sent(pi[1]) == sent(serum[1]) != [] and label not in serum[1])
+    check("as far up", all(re.search(rb"\x1b\[14A[^A]{0,12}\x1b\]1337;", part[1]) for part in (pi, serum)))
+    check("not again while the text goes on or when it's left", all(sent(part[at]) == [] for part in (pi, serum) for at in (2, 4)))
+    check("sent again for a new size", sent(pi[3]) == sent(serum[3]) != [])
+    pi, serum = both("regular mode: a JPEG", "iterm2", [b"look b.jpg\r"])
+    check("sent as it is", sent(pi[1]) == sent(serum[1]) != [])
+    REGULAR["on"] = False
     # The protocol the user chose, and the setting before the variable.
     for terminal, setting, variable, protocol in (
         ("plain", "kitty", None, "kitty"), ("plain", "iterm2", None, "iterm2"), ("kitty", False, None, None), ("kitty", "auto", None, "kitty"),
