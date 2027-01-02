@@ -2080,3 +2080,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · Small behaviors next to pi 1.12.0, in `parity/reconcile_rest.py`.
+  - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
+    `Operation aborted`, though the file has the text.
+  - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
