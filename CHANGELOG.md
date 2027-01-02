@@ -12,6 +12,26 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+
+### Fixed
+
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+
+## [0.2.0] - 2027-01-02
+
+Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
+`serum chat` and `serum run` commands still work. This release adds session management in the chat,
+live theme and Git branch updates, and more ways to customize the editor and tool output.
+
+Serum is still early pre-alpha. It has no built-in sandbox.
+
+### Added
+
+- a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
+  Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
+- the questions of such a sign-in keep what you answered before on the screen.
 - Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
@@ -185,7 +205,6 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
-- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - Stopping Serum also works while it reads something that never answers, such as a pipe nobody writes to.
 - A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.

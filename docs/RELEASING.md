@@ -2,7 +2,9 @@
 
 nothing goes out by itself. a release is a pull request, a workflow and a button.
 
-1. In a pull request, set `VERSION` in [`packages/serum/update.blood`](../packages/serum/update.blood), and give the version
+1. In a pull request, set `VERSION` in [`packages/serum/update.blood`](../packages/serum/update.blood), the app version in
+   `packages/serum/package.blood`, the extension export in `packages/extensions/exports.blood` and
+   `CLIENT_VERSION` in `packages/mcp/connection.blood`. Give the version
    its section in [CHANGELOG.md](../CHANGELOG.md): `## [0.2.0] - 2027-02-01`. The section becomes the release notes.
 2. Merge it, then run the [Release workflow](https://github.com/sourceblender/serum/actions/workflows/release.yml) on `main`. It
    builds Serum for macOS on Apple Silicon and Linux on x64 and arm64, installs and updates each one in a temporary home,
