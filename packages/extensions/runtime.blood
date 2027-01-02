@@ -510,13 +510,15 @@ const RUNTIME: str = r##"(function (send) {
 				return ask(to.model, { reasoning: to.thinkingLevel === "off" ? undefined : to.thinkingLevel, maxTokens: others.maxTokens && most > 0 ? Math.min(others.maxTokens, most) : others.maxTokens });
 			};
 			const byHand = () => {
+				const isAllowed = (headers) => Object.entries(headers ?? {}).some(([name, value]) => ["authorization", "cf-aig-authorization"].includes(name.toLowerCase()) && value?.trim());
+				if (api === "openai-completions" && !options.apiKey && !isAllowed(options.headers)) throw new Error(`No API key for provider: ${model.provider}`);
 				const relay = ++lastRelay, hooks = HOOKS.filter((name) => options[name]);
 				relays.set(relay, { model, ...Object.fromEntries(hooks.map((name) => [name, options[name]])) });
 				const own = { ...model, api, headers: Object.fromEntries(Object.entries({ ...model.headers, ...options.headers }).filter(([, value]) => value != null)) };
-				return askSerum("chat", { provider: model.provider, id: model.id, context, options: { ...others, reasoning }, own: { model: own, key: options.apiKey ?? "", relay, hooks } }, [signal], heard)
+				return askSerum("chat", { provider: model.provider, id: model.id, context, options: { ...others, reasoning, isExact: level === "reasoningEffort" }, own: { model: own, key: options.apiKey ?? "", relay, hooks } }, [signal], heard)
 					.finally(() => relays.delete(relay));
 			};
-			(api ? byHand() : model?.api === VIRTUAL ? routed() : ask(model))
+			(api ? new Promise((resolve) => resolve(byHand())) : model?.api === VIRTUAL ? routed() : ask(model))
 				.then((got) => got?.role ? end(named(got)) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
 		}
 		return {
@@ -547,10 +549,42 @@ const RUNTIME: str = r##"(function (send) {
 		};
 		if (old) Object.assign(modules["pi-ai"], { [`stream${old}`]: streams.stream, [`streamSimple${old}`]: streams.streamSimple });
 	}
-	const byModel = (how) => (model, ...rest) => streamsOf(model.api)[how](model, ...rest);
+	// Who speaks each API for `stream()` and the like (pi `compat.ts`). An extension can put its own there.
+	const speakers = new Map(), { getEnvApiKey, findEnvKeys } = __ai.all;
+	const registerApiProvider = ({ api, ...streams }, sourceId) => {
+		const only = (how) => (model, ...rest) => {
+			if (model.api !== api) throw new Error(`Mismatched api: ${model.api} expected ${api}`);
+			return streams[how](model, ...rest);
+		};
+		speakers.set(api, { provider: { api, stream: only("stream"), streamSimple: only("streamSimple") }, sourceId });
+	};
+	const registerBuiltInApiProviders = () => { for (const [, api] of Object.values(wired)) if (!speakers.has(api)) registerApiProvider({ api, ...streamsOf(api) }); };
+	registerBuiltInApiProviders();
+	const byModel = (how) => (model, context, options) => {
+		const transcript = __ai.all.normalizeContext(context), speaker = speakers.get(model.api)?.provider;
+		if (!speaker) throw new Error(`No API provider registered for api: ${model.api}`);
+		if (options?.apiKey?.trim()) return speaker[how](model, transcript, options);
+		const apiKey = getEnvApiKey(model.provider, options?.env);
+		if (!apiKey || apiKey === "<authenticated>") return speaker[how](model, transcript, options);
+		// An `env` that only brought the key has done its work.
+		const { env, ...others } = options ?? {}, keys = findEnvKeys(model.provider, env) ?? [];
+		const more = Object.keys(env ?? {}).some((name) => !keys.includes(name)) ? { env } : {};
+		return speaker[how](model, transcript, { ...others, ...more, apiKey });
+	};
+	// Serum has no list of models in the program. What it knows comes with `modelRegistry`, once all extensions are loaded.
+	const known = (name) => (provider) => {
+		if (models.text === "{}") throw new Error(`Serum knows its models once all extensions are loaded. Call ${name}() from a handler`);
+		return ofType("chat", provider).filter((model) => Object.hasOwn(catalog().names, model.provider));
+	};
 	Object.assign(modules["pi-ai"], {
 		stream: byModel("stream"), streamSimple: byModel("streamSimple"),
-		complete: (...args) => byModel("stream")(...args).result(), completeSimple: (...args) => byModel("streamSimple")(...args).result(),
+		complete: async (...args) => byModel("stream")(...args).result(), completeSimple: async (...args) => byModel("streamSimple")(...args).result(),
+		registerApiProvider, registerBuiltInApiProviders,
+		getApiProvider: (api) => speakers.get(api)?.provider, getApiProviders: () => [...speakers.values()].map(({ provider }) => provider),
+		unregisterApiProviders(sourceId) { for (const [api, one] of speakers) if (one.sourceId === sourceId) speakers.delete(api); },
+		resetApiProviders() { speakers.clear(); registerBuiltInApiProviders(); },
+		getModel: (provider, id) => known("getModel")(provider).find((model) => model.id === id), getModels: (provider) => known("getModels")(provider ?? ""),
+		getProviders: () => [...new Set(known("getProviders")().map((model) => model.provider))],
 	});
 	const relist = async (signal) => {
 		const turn = ++lists.asked, now = await askSerum("refresh", {}, [signal]);
