@@ -806,13 +806,13 @@ fn wait_for_stdout(text: str) -> bool needs { std.sys.Stdio.CaptureControl, std.
     false
 }
 
-/// `serum run` against the held provider: the exit code, stdout and stderr.
-fn run_held(mode: str) -> (u8, str, str) needs { std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+/// JSON mode against the held provider: the exit code, stdout and stderr.
+fn run_held() -> (u8, str, str) needs { std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
     provide { std.sys.Stdio.Capture } {
         let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
         let code = provide { Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config.clone()), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
             try {
-                run(RunOptions { prompt: "say hello", mode: mode.clone(), overrides: config })?
+                run(RunOptions { prompt: "say hello", mode: "json", overrides: config })?
             } catch {
                 std.sys.IoError { .. } => 99u8,
             }
@@ -821,18 +821,9 @@ fn run_held(mode: str) -> (u8, str, str) needs { std.sys.Clock, std.tasks.Tasks 
     }
 }
 
-test "run: text mode shows the first word while the provider is still sending" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let (code, out, err) = run_held("text")?
-        std.test.assert_eq_str("stderr", err, "thinking \n")
-        std.test.assert_eq_str("stdout", out, "Hi there!\n")
-        assert code == 0
-    }
-}
-
 test "run: json mode writes the first delta while the provider is still sending" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let (code, out, err) = run_held("json")?
+        let (code, out, err) = run_held()?
         std.test.assert_eq_str("stderr", err, "")
         assert code == 0
         assert emitted_terminal(out.lines(), "text_end") == ["Hi there!"]
@@ -853,7 +844,7 @@ layer Stdio.LosesOneWrite(lost_text: str): std.sys.Stdio needs { std.sys.Stdio }
 
 test "run: one lost write fails the run, after the rest of the turn was written" {
     provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
-        for (mode, lost_text, last) in [("json", "text_start", "agent_settled"), ("text", "Hi ", "there!\n")] {
+        for (mode, lost_text, last) in [("json", "text_start", "agent_settled"), ("text", "Hi ", "")] {
             std.sys.Stdio.Capture.clear_stdout()
             let script = serum.ai.wire_script(canned_text_turn())
             let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "k", model: "m" }
@@ -888,6 +879,49 @@ fn canned_bash_turns(command: str) -> Vec<Vec<str>> {
     let call = "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":$arguments}}]}"
     let finish = "{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
     [[sse(chunk_with_delta("c", "m", call)), sse(finish), sse("[DONE]")], canned_text_turn()]
+}
+
+/// What `prompts` give in `mode`, one reply of `turns` after the other.
+fn printed_turns(mode: str, prompts: Vec<str>, turns: Vec<Vec<str>>) -> (u8, str, str) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+        let script = serum.ai.wire_script_turns(turns.clone())
+        let settings = Settings { retry: serum.ai.RetryPolicy { enabled: false } }
+        let code = provide { std.sys.Signals.Test, Wire.Breaking(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config), std.sys.Random.Fixed } {
+            try {
+                run(RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), mode: mode.clone(), no_mcp: true, settings: .Some(settings), session: SessionAsk { unsaved: true } })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+        }
+        std.sync.Shared.release_mutex(move script)
+        (code, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "run: text mode leaves out what the model says before its tool calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let turns = canned_bash_turns("echo hi")
+        let talks: Vec<str> = [sse(chunk_with_delta("c", "m", "{\"content\":\"Let me look.\"}"))]
+        talks.append_cloned(turns[0])
+        turns[0] = talks
+        let (code, out, _) = printed_turns("text", ["go"], turns)?
+        std.test.assert_eq_str("stdout", out, "Hi there!\n")
+        assert code == 0
+        let (_, lines, _) = printed_turns("json", ["go"], turns)?
+        assert lines.contains("Let me look.")
+    }
+}
+
+test "run: a failed reply is an error in text mode, and only an event in json mode" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (code, out, err) = printed_turns("text", ["go", "on"], [["fail: no luck"], canned_text_turn()])?
+        std.test.assert_eq_str("text", "$code|$out|$err", "1||serum: no luck\n")
+        let (fine, lines, silent) = printed_turns("json", ["go", "on"], [["fail: no luck"], canned_text_turn()])?
+        std.test.assert_eq_str("json", "$fine|$silent", "0|")
+        // The next message is sent all the same.
+        assert lines.contains("\"errorMessage\":\"no luck\"") && lines.contains("Hi there!")
+    }
 }
 
 test "run: a signal kills the running command, ends the events as usual and sends no other request" {

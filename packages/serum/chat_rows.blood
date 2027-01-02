@@ -10,6 +10,32 @@ struct DrawnMarkdown {
     width: u64,
     version: u64,
     lines: Vec<RenderLine>,
+    /// What extensions know of it. With `is_rewritten` they have a say in it, and `shown` is what they last made of it.
+    from: TextFrom = TextFrom {},
+    is_rewritten: bool = false,
+    shown: str = "",
+    /// The numbers of the first and last question about it, and of the last answer.
+    since: u64 = 0,
+    asked: u64 = 0,
+    answered: u64 = 0,
+}
+
+/// Where a piece of Markdown comes from, apart from prompts and messages of extensions. See [[serum.extensions.TextRow]].
+@derive(std.Eq)
+struct TextFrom {
+    kind: str = "assistant",
+    streaming: bool = false,
+    entry: Option<(str, str)> = .None,
+}
+
+/// Whether both are the same message, and `old` may be an earlier state of it.
+fn TextFrom.is_before(old: TextFrom, from: TextFrom) -> bool { old.kind == from.kind && old.entry == from.entry && (old.streaming || !from.streaming) }
+
+/// Markdown that extensions should rewrite: its place among the [[DrawnRows]], and a number that no other has.
+struct TextAsk {
+    at: u64,
+    number: u64,
+    row: serum.extensions.TextRow,
 }
 
 /// What was drawn, in order, and where in the transcript it stands this time.
@@ -19,6 +45,34 @@ struct DrawnRows {
     starts: Vec<u64> = [],
     /// By their place in the conversation.
     tools: Map<u64, DrawnTool> = Map.new<u64, DrawnTool>(),
+    /// The kinds of Markdown that extensions rewrite, what they should still be asked, and how often they were.
+    rewritten: Vec<str> = [],
+    asks: Vec<TextAsk> = [],
+    /// The extensions just started, so they haven't seen anything that is shown.
+    is_new_to_them: bool = true,
+    numbers: u64 = 0,
+}
+
+/// What extensions made of a text. An answer about the beginning of a reply that went on since is better than none.
+fn ChatScreen.reword(mut screen: ChatScreen, at: u64, number: u64, text: str) {
+    let .Some(old) = screen.drawn.kept.get_cloned(at) else { return }
+    if !old.is_rewritten || number < old.since || number > old.asked || number <= old.answered { return }
+    old.answered = number
+    if old.shown != text {
+        old.shown = text.clone()
+        old.lines = screen.look.markdown_lines(text, old.is_prompt, old.width, old.is_custom)
+    }
+    screen.drawn.kept[at] = old
+}
+
+/// Extensions rewrite these kinds from now on. When they just started, that goes for what is shown as well, and it stays as it is
+/// until they answer. As in pi, one that begins later only gets what comes then.
+fn ChatScreen.rewrite(mut screen: ChatScreen, kinds: Vec<str>) {
+    let is_new = std.mem.replace(mut screen.drawn.is_new_to_them, false)
+    if !is_new || (kinds.is_empty() && screen.drawn.rewritten.is_empty()) { screen.drawn.rewritten = kinds.clone(); return }
+    screen.drawn.rewritten = kinds.clone()
+    // None has this width, so each is asked about again.
+    for at in 0..screen.drawn.kept.len() { screen.drawn.kept[at].width = std.u64.MAX }
 }
 
 /// The line `at` of the transcript with its styles, if it has any.
@@ -37,14 +91,30 @@ fn ChatScreen.styled_line(screen: ChatScreen, painted: Vec<(u64, RenderLine)>, a
 
 /// Draws Markdown, or takes it from the last time. The rows come in the same order each time, so a reply that is
 /// still coming in leaves all before it as it was.
-fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text: str, is_prompt: bool, width: u64, is_custom: bool = false) {
+fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text: str, is_prompt: bool, width: u64, is_custom: bool = false, from: TextFrom = TextFrom {}) {
     let at = screen.drawn.starts.len()
     let version = screen.look.version
+    let kind = if is_prompt { "user" } else if is_custom { "custom" } else { from.kind.clone() }
+    let is_rewritten = screen.drawn.rewritten.contains(kind)
     let is_kept = if screen.drawn.kept.get_view(at) is .Some(old) {
-        old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom && old.text == text
+        old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom && old.text == text && (!old.is_rewritten || old.from == from)
     } else { false }
     if !is_kept {
-        let drawn = DrawnMarkdown { text: text.clone(), is_prompt, is_custom, width, version, lines: screen.look.markdown_lines(text, is_prompt, width, is_custom) }
+        let drawn = DrawnMarkdown { text: text.clone(), is_prompt, is_custom, width, version, lines: [], from: from.clone(), is_rewritten, shown: text.clone() }
+        if is_rewritten {
+            screen.drawn.numbers += 1
+            drawn.since = screen.drawn.numbers
+            drawn.asked = screen.drawn.numbers
+            // Until the answer is there, what they made of it before stays. So nothing flickers while a reply comes in.
+            if screen.drawn.kept.get_view(at) is .Some(old) && old.answered > 0 && old.is_prompt == is_prompt && old.is_custom == is_custom && old.from.is_before(from) && (old.text == text || (old.from.streaming && text.starts_with(old.text))) {
+                drawn.since = old.since
+                drawn.answered = old.answered
+                drawn.shown = old.shown.clone()
+            }
+            let inside = if (is_prompt || is_custom) && width > 2 { width - 2 } else { width }
+            screen.drawn.asks.push(TextAsk { at, number: drawn.asked, row: serum.extensions.TextRow { text: text.clone(), kind, streaming: from.streaming, width: inside, entry: from.entry.clone() } })
+        }
+        drawn.lines = screen.look.markdown_lines(drawn.shown, is_prompt, width, is_custom)
         if at < screen.drawn.kept.len() { screen.drawn.kept[at] = drawn } else { screen.drawn.kept.push(drawn) }
     }
     screen.drawn.starts.push(lines.len())
@@ -74,15 +144,15 @@ fn append_gap(mut lines: Vec<str>) {
     if !lines.is_empty() { lines.push("") }
 }
 
-fn ChatScreen.append_prompt(mut screen: ChatScreen, mut lines: Vec<str>, text: str, width: u64) {
+fn ChatScreen.append_prompt(mut screen: ChatScreen, mut lines: Vec<str>, text: str, width: u64, from: TextFrom = TextFrom {}) {
     if text.trim().is_empty() { return }
     append_gap(mut lines)
     screen.prompt_zones.push(lines.len())
-    screen.append_markdown(mut lines, text, true, width)
+    screen.append_markdown(mut lines, text, true, width, false, from)
 }
 
 /// A message of an extension that it doesn't draw itself (pi `components/custom-message.ts`).
-fn ChatScreen.append_custom(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, kind: str, text: str, width: u64) {
+fn ChatScreen.append_custom(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, kind: str, text: str, width: u64, from: TextFrom = TextFrom {}) {
     append_gap(mut lines)
     let background = screen.look.cell_color(.CustomMessageBg)
     let first = lines.len()
@@ -90,17 +160,17 @@ fn ChatScreen.append_custom(mut screen: ChatScreen, mut lines: Vec<str>, mut pai
     append_chat_lines(mut lines, " [$kind]", width)
     lines.push("")
     paint_rows(lines, mut painted, first, lines.len(), tui.Style { background, bold: true, ..screen.look.style(.CustomMessageLabel) }, width)
-    screen.append_markdown(mut lines, text, false, width, true)
+    screen.append_markdown(mut lines, text, false, width, true, from)
     lines.push("")
     paint_rows(lines, mut painted, lines.len() - 1, lines.len(), tui.Style { background }, width)
 }
 
-fn ChatScreen.append_reply(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, assistant: serum.ai.AssistantMessage, width: u64) {
+fn ChatScreen.append_reply(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, assistant: serum.ai.AssistantMessage, width: u64, from: TextFrom = TextFrom {}) {
     let start = lines.len()
     for block in assistant.content {
         if block is .Text { text } && !text.trim().is_empty() {
             if lines.len() == start { append_gap(mut lines) }
-            screen.append_markdown(mut lines, text.trim(), false, width)
+            screen.append_markdown(mut lines, text.trim(), false, width, false, from)
         }
     }
     let calls = assistant.content.any({ block => block is .ToolCall { .. } })

@@ -455,8 +455,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
   - Blood words network errors in its own way, so a lost connection is reported as `Connection error: …`.
     A certificate that isn't trusted is final. pi asks again.
-  - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
-    Serum shows a reply as it arrives; the new one starts on its own line.
+  - In text mode the wait is told on stderr.
   - Not here yet: the `retry` settings, `serum chat`, and a request's own retries with
     `Retry-After`.
 
@@ -996,8 +995,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   schema is made from pi's own by a script. 73 files were given to pi, and Serum takes and refuses the same ones for the
   same settings (`test_data/pi_models_files.jsonl`). Different on purpose:
   - The complaints are in our schema checker's words, name every missing setting, and don't stop after eight.
-  - A new provider without an `apiKey` is a mistake. In pi its models are missing until someone types a key into `/login`,
-    which Serum doesn't have yet.
+  - Who asks for a model of a provider that has no key is told so after "not found". pi opens the chat with that model,
+    and says it when the first message is sent. Only a provider that can be meant is named, and none to
+    whoever brings a key with `--api-key`.
   - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
   - A model that says no `cost` has an unknown one, not none.
   - 2027-01-01 · `rank` and `label` of a model come from extensions alone, as in pi: in `models.json` they do nothing. A
@@ -1483,6 +1483,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     only when it looks different: folded, in other colors, or with another `outputPad`. Two extensions with 11 tools and 9 kinds of
     messages and entries ran in the terminal of pi 1.12.0 and of Serum: live, unfolded and in a conversation that was opened again.
     What the extensions drew was the same, and so were the tools in the exported page. Serum's own tools have words of their own.
+- 2027-01-01 · `packages/extensions/drawing.blood` and `packages/serum/chat_rows.blood`, **extensions rewrite Markdown before it's
+  shown**, from pi's `modes/interactive/components/markdown-transform.ts` and `registerMarkdownTransformer` in
+  `core/extensions/loader.ts` at `65caf26a5a`. Two extensions ran in the terminal of pi 1.12.0 and of Serum: with a reply that comes in
+  word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
+  again. The screen was the same, and so was all that they were told about each text.
+  - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
+  - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -1766,6 +1773,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
   - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
     diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
+- 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
+  `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
+  - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
+    as single Hangul vowels and the newest emoji. Markdown and extensions measure as pi does. Of 15,000 random mixes of 14
+    scripts, 3 still differ, all with a mark that has no letter before it.
+  - Different: a frame is one screen at most, so it's sent in one piece. Pi splits large ones.
+  - Different: another height draws everything again in Termux, too. Pi leaves that out on its main screen, which Serum lacks.
+  - A frame's cost is the time it takes to build it. Blood lays it out and sends it, which isn't counted.
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
@@ -1859,8 +1874,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
   - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
     the messages and exit status 2 of Blood's `cli`.
-  - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
-  - Different: in print mode the messages after one that failed aren't sent. pi sends them.
+  - As text only the last reply is printed, when all is done. In JSON mode a failed reply is an event, the messages after it
+    are sent, and the exit status is 0. Both as in pi 1.12.0, side by side.
+  - Different: as text the messages after one that failed aren't sent. pi sends them.
+  - Different: a cut-off reply that was taken back to make room is still an error with status 1. pi ends without a word.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
   - Not there yet: `--tui-mode`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
@@ -2030,3 +2047,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
     place.
   - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
     Pi's packages is still on the checklist.
+- 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
+  that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
+  - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
+  - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
+  - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · **What tools do, in the chat.** Calls, results, diffs and times from pi's `core/tools/renderers/`, `components/diff.ts`,
+  `components/tool-execution.ts` and `extensions/codemode/renderer.ts` at `65caf26a5a`, adapted from
+  [pi-blood's `tool_row.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool_row.blood) at `29ad5c4`.
+  - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
+  - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
+  - Different: a failed edit has one empty line above its error, where pi has two.

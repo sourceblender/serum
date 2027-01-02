@@ -51,7 +51,7 @@ a message that starts with a dash goes after `--`.
 serum -p "find the failing test and fix it"
 ```
 
-the reply streams to your terminal and you get your prompt back. if the model reaches for a tool, serum -ps it, hands
+you get the last reply once it's whole, and your prompt back. if the model reaches for a tool, serum runs it, hands
 back the result and lets it carry on until it's done talking. in a pipe you don't need the `-p`, and what comes in goes
 in front of your message:
 
@@ -61,8 +61,9 @@ git diff | serum "anything here I'll regret?"
 
 two things that surprise people:
 
-- **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
-  the chat or `--mode json` when you want to see its hands.
+- **the tools work quietly.** plain text mode prints the answer, not what it runs or says on the way. use
+  the chat or `--mode json` when you want to see its hands. in json a reply that failed is one of the events, and the
+  exit status stays 0.
 - **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum -p` starts
   fresh. add `-c` to go on where you left off in this folder:
 
@@ -102,6 +103,7 @@ With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it t
 | `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
+| `Ctrl+O` | open or fold what tools returned. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
@@ -117,6 +119,20 @@ Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
+
+more for when one session isn't enough, between responses:
+
+| Command | What it does |
+|---|---|
+| `/new` | starts a new session. the old one stays in the list |
+| `/fork` | lists what you said. pick something, and a new session starts from just before it, with your words back in the editor |
+| `/clone` | copies the session as it is now and goes on in the copy |
+| `/name my talk` | names the session. without a name it tells you the one it has |
+| `/import talk.jsonl` | copies a saved session in and opens it. it never replaces a file. a path with spaces goes in quotes |
+
+`/new` and `/fork` can have keys too: `app.session.new` and `app.session.fork` in `keybindings.json`.
+
+if a session's folder is gone, serum asks: go on in this folder (it asks again next time), make a copy for this folder, or leave it.
 
 In that list, and in the one of `serum -r`:
 
@@ -794,6 +810,10 @@ pi.appendEntry("build", { seconds: 12, log: "no warnings" });
 `expanded` is true while ctrl+o shows everything. without a renderer a message is shown in a box with its name, and an entry not at
 all. a tool can leave out either part, and serum draws that one. `pi.registerToolRenderer((name, next) => next() ?? mine)` is for tools
 of others that don't draw themselves. when a renderer fails, serum shows the message or the tool without it.
+
+`pi.registerMarkdownTransformer((text, about) => text.replaceAll("-->", "→"))` changes Markdown on its way to the screen. the model and
+the session keep what was really said. `about` says whose text it is (`messageType`), how wide it is, and whether more is coming
+(`isStreaming`). your prompts, replies and the model's thinking are included; for others add `{ messageTypes: ["custom", "changelog"] }`.
 
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.

@@ -12,6 +12,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The chat shows what tools do the way Pi does: a command with the end of its output and how long it took, a file with the lines
+  that were read or written, and an edit with what it changes, before it's made. Calls show up while the model still writes them.
+  Long output is folded. Ctrl+O opens all of it, and a click just one. Scripts show what the models they ask cost.
+- `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
+  session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
+- When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
+- A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
   longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
@@ -26,6 +33,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
   a tool's call and result, for tools of others as well (`registerToolRenderer`).
+- Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
@@ -162,7 +170,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
 - When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
+- In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
+- When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
+  dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
+  can still differ from Pi for some characters.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
@@ -187,6 +200,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   share the one line above the prompt, and came back with every session you opened.
 - Saving `/scoped-models` while `settings.json` is broken no longer makes extensions forget your settings.
 - When `settings.json` breaks while the chat is open, the next session you open keeps the settings from before.
+- `serum -p` prints only the last reply, once it's whole, as in Pi. It used to print what the model said before its tool calls too.
+- With `--mode json` a failed reply no longer makes the exit status 1, and the messages after it are sent. The events say what
+  went wrong.
 
 ## [0.1.0] - 2027-01-01
 
