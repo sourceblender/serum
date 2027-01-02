@@ -12,18 +12,26 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Changed
 
+- the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
 
+- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
+  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
+  second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
 - An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
   `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
+- On Linux with X11, Ctrl+V pastes text and pictures without `xclip` or `xsel`. When the program that has the clipboard doesn't
+  answer, the chat says so after two or three seconds, and you can type meanwhile. Copying still needs one of the two.
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
+  Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered

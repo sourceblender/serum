@@ -1,0 +1,154 @@
+/// What the chat shows as a line until it's opened: summaries of older conversation, and skills that the user called (pi
+/// `components/compaction-summary-message.ts`, `branch-summary-message.ts`, `skill-invocation-message.ts` and
+/// `compacted-history-notice.ts`).
+namespace serum
+
+/// A message that only says that older ones were summed up.
+const COMPACTED_ROLE: str = "serum.compacted"
+
+struct FoldedText {
+    label: str,
+    /// What stands there while it's closed, before the key that opens it.
+    closed: str,
+    /// Above the text when it's open.
+    title: str,
+    text: str,
+    /// What extensions know the text as.
+    kind: str,
+    /// What the user wrote after a skill.
+    said: str = "",
+}
+
+/// 1234567 as `1,234,567`.
+fn grouped_number(number: u64) -> str {
+    let digits = "$number"
+    let out = ""
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out.push(",") }
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+fn tokens_before(value: std.json.Value) -> str {
+    let count = (saved_field(value, "tokensBefore") ?? std.json.Value.Null).as_f64() ?? 0.0
+    grouped_number(if count > 0.0 { count.to_u64() } else { 0 })
+}
+
+/// A prompt that begins with a skill, if this is one.
+fn called_skill(text: str) -> Option<FoldedText> {
+    let (name_from, place_from, end_tag) = ("<skill name=\"", "\" location=\"", "\n</skill>")
+    if !text.starts_with(name_from) { return .None }
+    let name_end = text.find_from("\"", name_from.len()) catch { std.NotFound => return .None }
+    if name_end == name_from.len() || !text[name_end..text.len()].starts_with(place_from) { return .None }
+    let place = name_end + place_from.len()
+    let place_end = text.find_from("\"", place) catch { std.NotFound => return .None }
+    if place_end == place || !text[place_end..text.len()].starts_with("\">\n") { return .None }
+    let start = place_end + 3
+    let from = start
+    loop {
+        let end = text.find_from(end_tag, from) catch { std.NotFound => return .None }
+        let rest = text[end + end_tag.len()..text.len()]
+        if rest.is_empty() || (rest.starts_with("\n\n") && rest.len() > 2) {
+            let name = text[name_from.len()..name_end].clone()
+            return .Some(FoldedText { label: "skill", closed: name.clone(), title: name, text: text[start..end].clone(), kind: "custom", said: rest.trim().clone() })
+        }
+        from = end + 1
+    }
+}
+
+/// The message as it's folded, if it's one of these.
+fn folded_text(user: serum.ai.UserMessage) -> Option<FoldedText> {
+    let .Some(custom) = user.custom else {
+        return called_skill(match user.content { .Plain { text } => text.clone(), .Blocks { blocks } => serum.ai.user_block_text(blocks) })
+    }
+    match saved_text(custom, "role") {
+        "compactionSummary" => {
+            let title = "Compacted from ${tokens_before(custom)} tokens"
+            .Some(FoldedText { label: "compaction", closed: title.clone(), title, text: saved_text(custom, "summary"), kind: "summary" })
+        },
+        "branchSummary" => .Some(FoldedText { label: "branch", closed: "Branch summary", title: "Branch Summary", text: saved_text(custom, "summary"), kind: "summary" }),
+        _ => .None,
+    }
+}
+
+/// Says above the messages that were kept that there were more.
+fn compacted_message(tokens: str) -> serum.ai.Message {
+    let said: std.json.Value = object_of([("role", std.json.Value.Str { value: COMPACTED_ROLE }), ("tokens", std.json.Value.Str { value: tokens.clone() })])
+    serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "" }, custom: .Some(said) })
+}
+
+fn compacted_tokens(user: serum.ai.UserMessage) -> Option<str> {
+    let .Some(custom) = user.custom else { return .None }
+    if saved_text(custom, "role") == COMPACTED_ROLE { .Some(saved_text(custom, "tokens")) } else { .None }
+}
+
+/// Rows in the box of these messages, with their colors, without the empty ones around them.
+fn ChatScreen.append_box_rows(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, text: str, width: u64) {
+    let pad = screen.look.rows.pad
+    let inside = if width > pad * 2 { width - pad * 2 } else { 1 }
+    for line in filled_rows(serum.markdown.wrap_text(text, inside), screen.look.cell_color(.CustomMessageBg), width, pad) {
+        painted.push((lines.len(), line.clone()))
+        lines.push(line.text.clone())
+    }
+}
+
+/// One of these messages in the row `at` of the conversation.
+fn ChatScreen.append_folded(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, user: serum.ai.UserMessage, at: u64, width: u64, from: TextFrom) {
+    let .Some(folded) = folded_text(user) else { return }
+    append_gap(mut lines)
+    let look = screen.tool_look(width, false)
+    let label = look.fg(.CustomMessageLabel, "\x1b[1m[${folded.label}]\x1b[22m")
+    let open = screen.unfolded.get_cloned(at) ?? screen.expand_scripts
+    let key = look.expand_key
+    screen.append_box_rows(mut lines, mut painted, "", width)
+    let first = lines.len()
+    if folded.label == "skill" && !open {
+        screen.append_box_rows(mut lines, mut painted, "$label ${look.fg(.CustomMessageText, folded.closed)}${look.fg(.Dim, " ($key to expand)")}", width)
+    } else {
+        screen.append_box_rows(mut lines, mut painted, label, width)
+        if folded.label != "skill" { screen.append_box_rows(mut lines, mut painted, "", width) }
+        if open {
+            screen.append_box_rows(mut lines, mut painted, look.fg(.CustomMessageText, "\x1b[1m${folded.title}\x1b[22m"), width)
+            screen.append_box_rows(mut lines, mut painted, "", width)
+            if !folded.text.trim().is_empty() {
+                screen.append_markdown(mut lines, folded.text, false, width, true, TextFrom { kind: folded.kind.clone(), ..from.clone() })
+            }
+        } else {
+            let (before, after) = (look.fg(.CustomMessageText, "${folded.closed} ("), look.fg(.CustomMessageText, " to expand)"))
+            screen.append_box_rows(mut lines, mut painted, "$before${look.fg(.Dim, key)}$after", width)
+        }
+    }
+    screen.folds.push(FoldZone { first, end: lines.len(), row: at })
+    screen.append_box_rows(mut lines, mut painted, "", width)
+    screen.append_prompt(mut lines, folded.said, width, from)
+}
+
+fn ChatScreen.append_compacted(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, tokens: str, width: u64) {
+    append_gap(mut lines)
+    let look = screen.tool_look(width, false)
+    let said = look.fg(.CustomMessageText, "Messages before this point ($tokens tokens) were compacted into the summary below. ")
+    for text in ["", look.fg(.CustomMessageLabel, "\x1b[1m[earlier messages compacted]\x1b[22m"), "", "$said${look.fg(.Dim, "/tree shows the full history.")}", ""] {
+        screen.append_box_rows(mut lines, mut painted, text, width)
+    }
+}
+
+/// Opens or closes the message in the row `at`. False when it isn't one of these.
+fn ChatScreen.unfold(mut screen: ChatScreen, at: u64) -> bool {
+    if !(screen.transcript.rows[at] is .Message(_)) { return false }
+    let open = screen.unfolded.get_cloned(at) ?? screen.expand_scripts
+    screen.unfolded.insert(at, !open)
+    true
+}
+
+/// Shows what is left of the conversation after it was shortened, with the summary below it. What goes on goes on.
+fn ChatScreen.show_shortened(mut screen: ChatScreen, kept: Vec<serum.ai.Message>, summary: std.json.Value) {
+    let (running, warnings) = (screen.transcript.running, std.mem.take(mut screen.transcript.warnings))
+    let messages: Vec<serum.ai.Message> = []
+    if !ChatTranscript.from_history(kept).rows.is_empty() { messages.push(compacted_message(tokens_before(summary))) }
+    messages.append_cloned(kept)
+    messages.append_cloned(shown_messages([summary.clone()]))
+    reset_transcript(mut screen, messages)
+    screen.transcript.running = running
+    screen.transcript.warnings = warnings
+}
