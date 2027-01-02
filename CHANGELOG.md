@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Claude works without a key on a server that has an identity, by workload identity federation.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
@@ -25,7 +26,6 @@ Serum is still early pre-alpha. It has no built-in sandbox.
 
 ### Added
 
-- Claude works without a key on a server that has an identity, by workload identity federation.
 - a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
   Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
 - the questions of such a sign-in keep what you answered before on the screen.
