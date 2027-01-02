@@ -104,8 +104,8 @@ export default async function () {
 	const counter = module(section(1, type([], [])), section(2, [str("e"), str("g"), 3, i32, 1]), section(3, [0]), section(6, [i64, 0, 0x42, 9, 11]), section(7, [str("up"), 0, 0], [str("g"), 3, 0], [str("nine"), 3, 1]), code([0x23, 0, 0x41, 1, 0x6a, 0x24, 0]));
 	say("globals", () => { const g = new W.Global({ value: "i32", mutable: true }, 5), a = run(counter, { e: { g } }), b = run(counter, { e: { g } }); a.up(); b.up(); g.value++; a.up(); return [g.value, a.g === g, a.nine.value, a.nine === a.nine, a.nine]; });
 	// Numbers with the byte that ends such a start among theirs.
-	const starts = module(section(6, [f32, 0, 0x43, 11, 0, 0, 0x40, 11], [f64, 0, 0x44, 11, 0, 11, 0, 0, 0, 0, 0x40, 11], [i64, 0, 0x42, 11, 11], [i32, 1, 0x41, 7, 11]), section(7, [str("a"), 3, 0], [str("b"), 3, 1], [str("c"), 3, 2], [str("d"), 3, 3]));
-	say("what they start with", () => { const it = run(starts); it.d.value = 8; return [it.a.value, it.b.value, it.c.value, it.d.value]; });
+	const starts = module(section(6, [f32, 0, 0x43, 11, 0, 0, 11, 11], [f64, 1, 0x44, 11, 0, 11, 0, 0, 0, 0, 0x40, 11], [i64, 0, 0x42, 11, 11], [i32, 1, 0x41, 7, 11]), section(7, [str("a"), 3, 0], [str("b"), 3, 1], [str("c"), 3, 2], [str("d"), 3, 3]));
+	say("what they start with", () => { const it = run(starts); const first = it.b.value; it.b.value = 2.5; it.d.value = 8; return [it.a.value, first, it.b.value, it.c.value, it.d.value]; });
 	say("bytes that change later", () => { const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...section(6, [i32, 0, 0x41, 7, 11]), ...section(7, [str("a"), 3, 0])].flat(9)), made = new W.Module(bytes); bytes.fill(0); return run(made).a.value; });
 	say("starts by itself", () => { const seen = []; run(module(section(1, type([], [])), section(2, [str("e"), str("f"), 0, 0]), [8, 1, 0]), { e: { f: () => seen.push(1) } }); return seen; });
 	say("a class of errors", () => { class Mine extends W.RuntimeError {} const it = new Mine("a"); return [it instanceof W.RuntimeError, it instanceof Error, it.message, String(it), W.RuntimeError.name, new W.LinkError().message]; });
