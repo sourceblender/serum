@@ -1,0 +1,145 @@
+/// Tests for `serum auth` and everything else that meets a login of xAI or Kimi Code (pi `ai/test/xai-oauth.test.ts`,
+/// `kimi-coding-oauth.test.ts` and `coding-agent/test/auth-login.test.ts`). Both services are pretended.
+namespace serum
+
+fn code_logins(left_ms: i64, host: str = "") -> str needs { std.sys.Clock } {
+    let ends = serum.agent.now_ms() + left_ms
+    let place = if host.is_empty() { "" } else { ",\"oauthHost\":\"$host\"" }
+    "{\"xai\":{\"type\":\"oauth\",\"access\":\"x-old\",\"refresh\":\"r1\",\"expires\":$ends},\"kimi-coding\":{\"type\":\"oauth\",\"access\":\"k-old\",\"refresh\":\"r1\",\"expires\":$ends$place}}"
+}
+
+fn no_browser(provider: str) -> AuthCommand {
+    AuthCommand.Login(AuthLoginArgs { provider: provider.clone(), api_key: false, no_browser: true })
+}
+
+test "xAI and Kimi Code are signed in to with a code, in a browser here or elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-code")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), ".serum/agent/auth.json")
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("KIMI_OAUTH_HOST", "http://127.0.0.1:9/")])?) } {
+            for (id, name, end) in [("xai", "xAI", ",\"origins\":[\"https://api.x.ai\"]"), ("kimi-coding", "Kimi For Coding", ",\"oauthHost\":\"http://127.0.0.1:9\",\"origins\":[\"https://api.kimi.com\"]")] {
+                let said = auth_says(log_in(id), ["x"])?
+                std.test.assert_eq_str(id, said, "0 <$name: https://sign.example.com/d?c=AB-12 AB-12 opened>\nLogged in to $name. Credentials saved to $path\n")
+                assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+                let entry = std.json.Value.parse(std.sys.Fs.read_text(path)?)?.get(id) ?? std.json.Value.Null
+                let ends = (entry.get("expires") ?? std.json.Value.Null).as_i64() ?? 0
+                std.test.assert_eq_str("entry", entry.encode(), "{\"type\":\"oauth\",\"access\":\"at-1\",\"refresh\":\"rt-1\",\"expires\":$ends$end}")
+                assert ends > serum.agent.now_ms() + 3_200_000
+                assert auth_says(no_browser(id), ["x"])?.starts_with("0 <$name: https://sign.example.com/d?c=AB-12 AB-12>\n")
+                std.test.assert_eq_str("out", auth_says(log_out(id), [])?, "0 Logged out of $name.\n")
+            }
+            assert auth_says(log_in("xai"), [])?.contains("requires an interactive terminal")
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("KIMI_CODE_OAUTH_HOST", "http://kimi.example.com")])?) } {
+            assert auth_says(log_in("kimi-coding"), ["x"])?.contains("KIMI_CODE_OAUTH_HOST has to be an https address")
+        }
+    }
+}
+
+test "the chat shows the code and waits for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-code-chat")?
+        defer { let _ = try home.close() }
+        for (id, way, name) in [("xai", "Sign in with SuperGrok or X Premium", "xAI"), ("kimi-coding", "Sign in with Kimi Code", "Kimi For Coding")] {
+            let said = std.text.join(login_talk(home.path(), [.LogIn(id.clone())], [.Some(.Chosen(way.clone())), .None])?, "|")
+            for want in [way.clone(), "https://sign.example.com/d?c=AB-12\nEnter code: AB-12", "withdrawn", "Logged in to $name. Credentials saved to ~/.serum/agent/auth.json"] { std.test.assert_msg(said.contains(want), said) }
+        }
+    }
+}
+
+/// The token for `plan`, or why there is none, and each request that it took.
+fn code_renewal(plan: Plan, saved: str, status: u16, answer: str) -> (str, Vec<serum.ai.FetchRequest>, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-code-renew")?
+    defer { let _ = try home.close() }
+    let path = std.path.join(home.path(), "auth.json")
+    std.sys.write_text(path, saved)?
+    let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+    let token = provide { serum.ai.Fetch.Renews(status, answer, path, "", asked) } { plan_token(plan, home.path(), .None) catch { NoToken { why } => "no: $why" } }
+    (token, std.sync.Channel.into_vec(move asked), std.json.Value.parse(std.sys.Fs.read_text(path)?)?.encode())
+}
+
+test "logins of xAI and Kimi Code are renewed where they were given out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (grok, kimi) = (plans()[1].clone(), plans()[2].clone())
+        // xAI may keep the refresh token.
+        let (token, asked, file) = code_renewal(grok, code_logins(0), 200, r#"{"access_token":"x-new","expires_in":3600}"#)?
+        assert token == "x-new" && asked.len() == 1 && asked[0].url == "https://auth.x.ai/oauth2/token" && !asked[0].allow_http && file.contains("\"refresh\":\"r1\"") && file.contains("k-old")
+        assert asked[0].form.starts_with("grant_type=refresh_token&client_id=") && asked[0].form.ends_with("&refresh_token=r1")
+        let (fresh, none, _) = code_renewal(grok, code_logins(900_000), 500, "")?
+        assert fresh == "x-old" && none.is_empty()
+
+        let new = r#"{"access_token":"k-new","refresh_token":"r2","expires_in":900}"#
+        let (other, there, kept) = code_renewal(kimi, code_logins(0, "http://127.0.0.1:9"), 200, new)?
+        assert other == "k-new" && there[0].url == "http://127.0.0.1:9/api/oauth/token" && there[0].allow_http && kept.contains("\"oauthHost\":\"http://127.0.0.1:9\"") && kept.contains("\"r2\"")
+        let (usual, here, _) = code_renewal(kimi, code_logins(0), 200, new)?
+        assert usual == "k-new" && here[0].url == "https://auth.kimi.com/api/oauth/token" && !here[0].allow_http
+        // Nobody can send the login elsewhere by way of the file.
+        let (astray, nobody, _) = code_renewal(kimi, code_logins(0, "http://kimi.example.com"), 200, new)?
+        assert astray.contains("has to be an https address") && nobody.is_empty()
+
+        for (plan, name, id) in [(grok.clone(), "xAI", "xai"), (kimi.clone(), "Kimi Code", "kimi-coding")] {
+            let (over, _, same) = code_renewal(plan, code_logins(0), 400, r#"{"error":"invalid_grant"}"#)?
+            std.test.assert_eq_str("over", over, "no: Your $name login has ended. Log in again with serum auth login $id.")
+            assert same.contains("x-old") && same.contains("k-old")
+        }
+        assert code_renewal(kimi, code_logins(0), 401, "")?.0.contains("has ended")
+    }
+}
+
+test "Kimi Code is asked again when it is busy, up to four times" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Clock.Test } {
+            let (said, asked, _) = code_renewal(plans()[2], code_logins(0), 429, "")?
+            assert said.contains("couldn't be renewed: Kimi Code token request failed (HTTP 429)") && asked.len() == 4
+            assert code_renewal(plans()[1], code_logins(0), 503, "")?.1.len() == 1
+        }
+    }
+}
+
+test "each login only goes to its own provider" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } {
+        let home = std.r#test.TempDir.with_prefix("serum-code-send")?
+        defer { let _ = try home.close() }
+        std.sys.write_text(std.path.join(home.path(), "auth.json"), code_logins(900_000))?
+        for (id, origin, token) in [("xai", "https://api.x.ai", "x-old"), ("kimi-coding", "https://api.kimi.com", "k-old")] {
+            let .Some(plan) = plan_of(id) else { std.test.assert_msg(false, id); return }
+            let login = login_for(["Bearer ${plan.mark()}"], "$origin/v1/x", home.path(), .None)? ?? Login { mark: "", token: "" }
+            std.test.assert_eq_str("there", login.into("Bearer ${plan.mark()}"), "Bearer $token")
+            for url in ["https://api.openai.com/v1/x", "$origin.example.com/v1/x"] {
+                let _ = login_for([plan.mark()], url, home.path(), .None) catch { NoToken { why } => { assert why.contains("login is only good at $origin, and this request goes to "); continue } }
+                std.test.assert_msg(false, "the login went to $url")
+            }
+        }
+    }
+}
+
+test "a login of Kimi Code is a bearer token, in the chat and for extensions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-code-models")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), code_logins(900_000))?
+        std.sys.write_text(std.path.join(folder, "models.json"), r#"{"providers":{"xai":{"models":[{"id":"g"}]},"kimi-coding":{"models":[{"id":"k","api":"anthropic-messages"}]}}}"#)?
+        let vars = std.sys.EnvMap.from([("HOME", home.path().clone()), ("KIMI_API_KEY", "sk-env")])?
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let script = serum.ai.wire_script_turns([])
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(vars.clone()), serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()) } {
+            for (id, model, is_token) in [("xai", "g", false), ("kimi-coding", "k", true)] {
+                let .Some(there) = run_model_named(LiteLLMConfig {}, id, model) else { std.test.assert_msg(false, id); return }
+                std.test.assert_eq_str(id, "${there.config.own.key} ${there.config.key_is_token}", "serum-login:$id $is_token")
+            }
+            provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), vars) } {
+                let grok = Models.key("xai", "g", "chat", run.token()) ?? OwnKey {}
+                assert grok.key == "x-old" && grok.trouble.is_empty()
+                let kimi = Models.key("kimi-coding", "k", "chat", run.token()) ?? OwnKey {}
+                std.test.assert_msg(kimi.key.is_empty() && kimi.headers.any({ one => one.0 == "Authorization" && one.1 == "Bearer k-old" }), "${kimi.key} ${kimi.trouble}")
+            }
+        }
+        let said = says_at_home(code_logins(2_000_000), NO_PROVIDERS, [], [checked("xai"), token_of("kimi-coding", "1m")])?
+        std.test.assert_msg(said[0].starts_with("0 ") && said[1] == "0 k-old\n", std.text.join(said, "|"))
+    }
+}

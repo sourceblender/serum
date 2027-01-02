@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
+  `/login`. Serum shows a code to enter in a browser on any device, and renews the login by itself.
 - The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
   The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
