@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
+  search and `--list-models` go by both.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
