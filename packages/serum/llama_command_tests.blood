@@ -1,0 +1,287 @@
+/// Tests for `/llama` (pi `coding-agent/test/llama-extension.test.ts` and `llama-ui.test.ts`). The router and Hugging Face
+/// are pretend ones.
+namespace serum
+
+/// A router whose models change while it's asked, and what it was asked.
+struct PretendRouter {
+    /// ID and status. One that is loading or downloading is done after two looks.
+    models: Vec<(str, str)> = [],
+    looks: u64 = 0,
+    /// How often it isn't there when it's asked for its models.
+    gone: u64 = 0,
+    /// A model that doesn't load, and what the router says of it.
+    breaks: str = "",
+    /// Never done by itself.
+    is_slow: bool = false,
+    hub: str = "{}",
+    asked: Vec<str> = [],
+}
+
+fn PretendRouter.answer(mut r: PretendRouter, request: serum.ai.FetchRequest) -> serum.ai.Fetched {
+    if request.url.starts_with(HUB) {
+        r.asked.push("hub ${request.url[HUB.len()..]} ${request.api_key}".trim().clone())
+        return serum.ai.Fetched { status: 200, body: if request.url.contains("?search=") { r#"[{"id":"owner/model-GGUF","downloads":1200},{"id":"other/model"},{"downloads":1}]"# } else { r.hub.clone() } }
+    }
+    let path = request.url[BOX.len()..].clone()
+    let model = serum.ai.field_text(json_of(request.json), "model") ?? ""
+    if !request.json.is_empty() { r.asked.push("${if path == "/models" { "download" } else { path[8..].clone() }} $model") }
+    if path.starts_with("/props") { return serum.ai.Fetched { status: 200, body: "{}" } }
+    let now = if path == "/models/load" { "loading" } else if path == "/models/unload" { "unloaded" } else if request.json.is_empty() { "" } else { "downloading" }
+    if !now.is_empty() {
+        r.looks = 0
+        r.models = r.models.filter { one => one.0 != model }
+        if model == r.breaks { now = "broken" }
+        r.models.push((model, now))
+        return serum.ai.Fetched { status: 200, body: "{\"success\":true}" }
+    }
+    if r.gone > 0 {
+        r.gone -= 1
+        return serum.ai.Fetched { failure: .Some("connection refused") }
+    }
+    r.looks += 1
+    let parts: Vec<str> = []
+    for (id, status) in r.models {
+        let state = if status == "broken" { "\"value\":\"unloaded\",\"failed\":true,\"exit_code\":7" } else { "\"value\":\"$status\"" }
+        if status == "downloading" { state.push(",\"progress\":{\"a.gguf\":{\"done\":512,\"total\":1024},\"b.gguf\":{\"done\":0,\"total\":1024}}") }
+        parts.push("{\"id\":\"$id\",\"status\":{$state}}")
+    }
+    if r.looks >= 2 && !r.is_slow {
+        r.models = r.models.map { one => (one.0.clone(), if one.1 == "loading" { "loaded" } else if one.1 == "downloading" { "unloaded" } else { one.1.clone() }) }
+    }
+    serum.ai.Fetched { status: 200, body: "{\"data\":[${std.text.join(parts, ",")}]}" }
+}
+
+layer serum.ai.Fetch.Changing(router: std.sync.Shared<std.sync.Mutex<PretendRouter>>): serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest, _cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        router.with_mutex { r => r.answer(request) }
+    }
+}
+
+/// The router's stream: `events`, and then nothing more.
+layer serum.ai.Wire.Telling(events: Vec<str>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        if !request.url.ends_with("/models/sse") || !request.body.is_empty() { return serum.ai.WireOutcome { status: 404 } }
+        on_head(serum.ai.WireHead { status: 200 })
+        for data in events { let _ = on_event(http.SseEvent { event: "", id: "", data: data.clone() }) }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+struct StepScreen {
+    steps: Vec<str>,
+    number: u64 = 0,
+    page: LlamaPage = LlamaPage.Search,
+    /// It was typed, and nothing was found yet.
+    is_searching: bool = false,
+    shown: Vec<str> = [],
+}
+
+/// Does `steps`, one on each page: a row that begins so, `esc`, or `type ` and a search. Progress goes on until an `esc`.
+layer LlamaScreen.Steps(screen: std.sync.Shared<std.sync.Mutex<StepScreen>>): LlamaScreen {
+    fn tell(news: LlamaNews) {
+        screen.with_mutex { s =>
+            match news {
+                .Page { number, page } => {
+                    s.number = number
+                    s.page = page.clone()
+                    let text = match page {
+                        .Choose { title, lines, rows, .. } => "${title.clone()}${if lines.len() > 1 { " (${lines[1]})" } else { "" }}: ${std.text.join(rows.map { row => if row.about.is_empty() { row.name.clone() } else { "${row.name} (${row.about})" } }, " / ")}",
+                        .Wait { title, text } => "$title… $text",
+                        .Progress { title, model, now } => "$title $model: ${now.message} ${if now.ratio is .Some(share) { "${(share * 100.0).to_u64()}%" } else { "-" }} ${now.detail}".trim(),
+                        .Search => "search",
+                    }
+                    s.shown.push(text.replace("\n", "|"))
+                },
+                .Found { query, models, trouble } => {
+                    s.is_searching = false
+                    s.shown.push("found $query: ${std.text.join(models.map { one => "${one.id} ${one.downloads}" }, ", ")}$trouble")
+                },
+                .Gone => s.shown.push("gone"),
+            }
+        }
+    }
+
+    fn heard() -> Option<(u64, serum.extensions.Reply)> {
+        screen.with_mutex { s =>
+            if s.is_searching || s.page is .Wait { .. } { return .None }
+            let next = if s.steps.is_empty() { "esc" } else { s.steps[0].clone() }
+            if s.page is .Progress { .. } && (s.steps.is_empty() || next != "esc") { return .None }
+            if !s.steps.is_empty() { let _ = try s.steps.remove(0) }
+            if next == "esc" { return .Some((s.number, .Cancelled)) }
+            if next.starts_with("type ") {
+                s.is_searching = true
+                return .Some((s.number, .Line(next[5..].clone())))
+            }
+            let .Choose { rows, .. } = s.page else { return .Some((s.number, .Chosen(next))) }
+            let at = rows.find_index { row => row.name.starts_with(next) }
+            if at.is_none() { s.shown.push("no row $next") }
+            .Some((s.number, if at is .Some(i) { .Chosen("$i") } else { .Cancelled }))
+        }
+    }
+}
+
+/// What the user saw and the router was asked while `/llama` went through `steps`, and what is said of it afterwards.
+fn visited(router: PretendRouter, steps: Vec<str>, events: Vec<str> = [], env: Vec<(str, str)> = []) -> (Vec<str>, Vec<str>, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.Malformed } {
+    let there = std.sync.Shared.new_mutex<PretendRouter>(router.clone())
+    defer std.sync.Shared.release_mutex(move there)
+    let screen = std.sync.Shared.new_mutex<StepScreen>(StepScreen { steps: steps.clone() })
+    defer std.sync.Shared.release_mutex(move screen)
+    let source = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move source)
+    let notes = provide { std.sys.Signals.Test, std.sys.Env.Fixed(std.sys.EnvMap.from(env)?), serum.ai.Fetch.Changing(there), serum.ai.Wire.Telling(events), LlamaScreen.Steps(screen) } {
+        let interrupt = Interrupt.for_token(source.token())
+        let visit = LlamaVisit { server: LlamaServer { url: BOX }, home: "/nobody" }
+        visit.go(mut interrupt)
+        let _ = interrupt.close() catch { std.sys.IoError { .. } => .None }
+        std.text.join(visit.notes, "; ")
+    }
+    (screen.with_mutex({ s => s.shown.clone() }), there.with_mutex({ r => r.asked.clone() }), notes)
+}
+
+test "an unloaded model is loaded with its progress, and a loaded one unloaded once the user says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let events: Vec<str> = [r#"{"model":"other","event":"status_change","data":{"status":"unloaded"}}"#, "no json", r#"{"model":"small","event":"status_change","data":{"status":"loading","progress":{"stages":["text_model","mmproj_model"],"current":"text_model","value":0.5}}}"#]
+        let (shown, asked, notes) = visited(PretendRouter { models: [("small", "unloaded")] }, ["small", "small", "No", "small", "Yes"], events)?
+        std.test.assert_eq_str("asked", std.text.join(asked, "; "), "load small; unload small")
+        std.test.assert_eq_str("notes", notes, "Loaded small; Unloaded small")
+        assert shown.contains("Loading model small: Starting… -") && shown.contains("Loading model small: Loading text model 25%")
+        assert shown.contains("Unload model?|small: Yes / No")
+        std.test.assert_eq_str("end", shown[shown.len() - 1], "llama.cpp models (Unloaded small): small / Download model… (Hugging Face owner/repository[:quant])")
+    }
+}
+
+test "with other models loaded the user says whether they go first" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let models: Vec<(str, str)> = [("a", "loaded"), ("b", "sleeping"), ("c", "unloaded")]
+        for (way, want, said) in [
+            ("Unload all", "unload a; unload b; load c", "Loaded c"),
+            ("Keep loaded", "load c", "Loaded c"),
+            ("Cancel", "", ""),
+            ("esc", "", ""),
+        ] {
+            let (shown, asked, notes) = visited(PretendRouter { models: models.clone() }, ["c", way.clone()])?
+            std.test.assert_eq_str(way, "${std.text.join(asked, "; ")} $notes", "$want $said")
+            assert shown.contains("2 models are loaded: Unload all and load / Keep loaded and load / Cancel")
+        }
+        let (shown, _, _) = visited(PretendRouter { models: [("a", "loaded"), ("c", "unloaded")] }, ["c"])?
+        assert shown.contains("1 model is loaded: Unload all and load / Keep loaded and load / Cancel")
+    }
+}
+
+test "what made room for a model that doesn't load comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (_, asked, notes) = visited(PretendRouter { models: [("a", "loaded"), ("bad", "unloaded")], breaks: "bad" }, ["bad", "Unload all"])?
+        std.test.assert_eq_str("asked", std.text.join(asked, "; "), "unload a; load bad; load a")
+        std.test.assert_eq_str("notes", notes, "Restoring previously loaded models; Model exited with code 7")
+        // Nothing went, so nothing comes back.
+        let (_, kept, said) = visited(PretendRouter { models: [("a", "loaded"), ("bad", "unloaded")], breaks: "bad" }, ["bad", "Keep loaded"])?
+        std.test.assert_eq_str("kept", "${std.text.join(kept, "; ")} $said", "load bad Model exited with code 7")
+    }
+}
+
+test "Escape asks before it stops a load or a download" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (shown, asked, notes) = visited(PretendRouter { models: [("small", "unloaded")], is_slow: true }, ["small", "esc", "No", "esc", "Yes"])?
+        std.test.assert_eq_str("asked", "${std.text.join(asked, "; ")} $notes", "load small; unload small ")
+        assert shown.filter({ one => one == "Stop loading?|small: Yes / No" }).len() == 2
+        let (loads, again, said) = visited(PretendRouter { models: [("a", "loaded"), ("small", "unloaded")] }, ["small", "Unload all", "esc", "Yes"])?
+        std.test.assert_eq_str("came back", "${std.text.join(again, "; ")} $said", "unload a; load small; unload small; load a Restoring previously loaded models")
+        assert loads.contains("Restoring previously loaded models… a")
+        let (stops, fetched, _) = visited(PretendRouter { is_slow: true }, [DOWNLOAD_ROW, "owner/model:Q8_0", "esc", "Yes"])?
+        assert stops.contains("Stop download?|owner/model:Q8_0: Yes / No")
+        std.test.assert_eq_str("fetched", std.text.join(fetched, "; "), "hub /api/models/owner/model?blobs=true; download owner/model:Q8_0; unload owner/model:Q8_0")
+    }
+}
+
+const DETAILS: str = r#"{"id":"owner/model-GGUF","gated":"GATE","siblings":[{"rfilename":"model-Q5_K_M.gguf","size":6000},{"rfilename":"model-Q4_K_M-00001-of-00002.gguf","size":2000},{"rfilename":"model-Q4_K_M-00002-of-00002.gguf","size":3000},{"rfilename":"mmproj-F16.gguf","size":1000},{"rfilename":"model-Q2_K.gguf"},{"rfilename":"README.md","size":1}]}"#
+
+test "a model is searched, its quantization chosen and the download shown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (shown, asked, notes) = visited(PretendRouter { hub: DETAILS }, [DOWNLOAD_ROW, "type qwen coder", "owner/model-GGUF", "Q4_K_M"], [], [("HF_TOKEN", " hf-secret ")])?
+        std.test.assert_eq_str("asked", std.text.join(asked, "\n"), "hub /api/models?search=qwen%20coder&filter=gguf&sort=downloads&direction=-1&limit=20 hf-secret\nhub /api/models/owner/model-GGUF?blobs=true hf-secret\ndownload owner/model-GGUF:Q4_K_M")
+        assert shown.contains("found qwen coder: owner/model-GGUF 1200, other/model 0")
+        assert shown.contains("Select quantization|owner/model-GGUF: Q4_K_M · 4.88 KiB · recommended / Q5_K_M · 5.86 KiB / Q2_K")
+        std.test.assert_msg(shown.contains("Downloading model owner/model-GGUF:Q4_K_M: Downloading model 25% 512 B / 2.00 KiB"), std.text.join(shown, "\n"))
+        std.test.assert_eq_str("notes", notes, "Downloaded owner/model-GGUF:Q4_K_M")
+    }
+}
+
+test "a gated repository is named with its page before anything is downloaded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (gate, way, says, downloads) in [("auto", "Back", "Accept the access terms", false), ("manual", "Continue", "Manual approval is required", true)] {
+            let (shown, asked, _) = visited(PretendRouter { hub: DETAILS.replace("GATE", gate) }, [DOWNLOAD_ROW, "owner/model-GGUF:Q5_K_M", way.clone()])?
+            assert shown.contains("Hugging Face access required|owner/model-GGUF||$says at:|https://huggingface.co/owner/model-GGUF||The llama.cpp server needs HF_TOKEN with access.: Continue / Back")
+            assert asked.contains("download owner/model-GGUF:Q5_K_M") == downloads
+        }
+    }
+}
+
+test "a router that went away can be asked again, and nothing is done twice" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (shown, asked, _) = visited(PretendRouter { models: [("small", "unloaded")], gone: 2 }, ["Retry", "Retry", "esc"])?
+        let page = "llama.cpp unavailable|$BOX||Could not reach llama.cpp server at $BOX: connection refused: Retry / Close"
+        assert shown.filter({ one => one == page }).len() == 2 && asked.is_empty()
+        assert shown[shown.len() - 1].starts_with("llama.cpp models: small")
+        let (closed, _, _) = visited(PretendRouter { gone: 1 }, ["Close"])?
+        assert closed[closed.len() - 1] == page
+    }
+}
+
+test "the token for Hugging Face is the environment's, or in the first file that has one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        for (path, text) in [("/t/own", "  \n"), ("/t/hf/token", "from-home\n"), ("/t/cache/huggingface/token", "from-cache"), ("/home/me/.cache/huggingface/token", "usual")] {
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.write_text(path, text)?
+        }
+        let cases: Vec<(Vec<(str, str)>, str)> = [
+            ([("HF_TOKEN", " given "), ("HF_HOME", "/t/hf")], "given"),
+            ([("HF_TOKEN_PATH", "/t/own"), ("HF_HOME", "/t/hf"), ("XDG_CACHE_HOME", "/t/cache")], "from-home"),
+            ([("HF_TOKEN_PATH", "/t/own"), ("XDG_CACHE_HOME", "/t/cache")], "from-cache"),
+            ([("HF_TOKEN", " "), ("HF_TOKEN_PATH", "/t/own")], "usual"),
+            ([("HF_HOME", "/nowhere")], "usual"),
+        ]
+        for (env, want) in cases {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from(env)?) } { std.test.assert_eq_str(want, hub_token("/home/me"), want) }
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } { assert hub_token("/home/other").is_empty() }
+    }
+}
+
+test "file names give their quantization, and names of repositories are told from searches" {
+    for (name, want) in [
+        ("dir/model-Q4_K_M.gguf", "Q4_K_M"), ("m-UD-IQ2_XXS.GGUF", "UD-IQ2_XXS"), ("m.bf16.gguf", "BF16"), ("m-Q8_0-00001-of-00009.gguf", "Q8_0"), ("F16.gguf", "F16"), ("m-MXFP4.gguf", "MXFP4"),
+        ("mmproj-F16.gguf", ""), ("m-Q4_K_M.bin", ""), ("m-Q4.gguf", ""), ("m-Q4_K_M-it.gguf", ""), ("m.gguf", ""), ("", ""),
+    ] { std.test.assert_eq_str(name, quantization_of(name), want) }
+    for (text, want) in [("a/b", true), ("a/b:Q4_K_M", true), ("a", false), ("a/", false), ("/b", false), ("a/b c", false), ("a/b:", false), ("a/b:c:d", false)] {
+        if is_hub_name(text) != want { std.test.assert_msg(false, text) }
+    }
+    assert hub_choice("a/b:Q4") == ("a/b", "Q4") && hub_choice("a/b") == ("a/b", "")
+    assert[binary_size(512.0), binary_size(1024.0), binary_size(5_000_000_000.0), binary_size(20_000_000.0)].to_vec() == ["512 B", "1.00 KiB", "4.66 GiB", "19.1 MiB"].to_vec()
+}
+
+test "Hugging Face's refusals are told, and the token goes nowhere else" {
+    let source = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move source)
+    let cases: Vec<(serum.ai.Fetched, str, u64)> = [
+        (serum.ai.Fetched { status: 429, headers: [("Retry-After", "30")] }, "Hugging Face rate limit reached; retry in 30s", 1),
+        (serum.ai.Fetched { status: 429, headers: [("ratelimit", "\"api\";r=0;t=12")] }, "Hugging Face rate limit reached; retry in 12s", 1),
+        (serum.ai.Fetched { status: 429 }, "Hugging Face rate limit reached", 1),
+        (serum.ai.Fetched { status: 404, body: "{\"error\":\"Repository not found\"}" }, "Repository not found", 1),
+        (serum.ai.Fetched { status: 500 }, "Hugging Face returned HTTP 500", 1),
+        (serum.ai.Fetched { status: 307, headers: [("location", "https://evil.test/x")] }, "Hugging Face returned HTTP 307", 1),
+        (serum.ai.Fetched { status: 307, headers: [("location", "//evil.test/x")] }, "Hugging Face returned HTTP 307", 1),
+        (serum.ai.Fetched { status: 307, headers: [("location", "/api/models/new/name")] }, "Hugging Face sent Serum in circles", HUB_HOPS),
+    ]
+    for (answer, want, count) in cases {
+        let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+        defer std.sync.Shared.release_mutex(move asked)
+        provide { serum.ai.Fetch.Canned([answer.clone()], asked.share()) } {
+            match try hub_details("old/name", "t", source.token()) {
+                .Ok(_) => std.test.assert_msg(false, want),
+                .Err(trouble) => std.test.assert_eq_str("why", trouble.message, want),
+            }
+        }
+        let places = asked.with_mutex { all => all.map { one => one.url.clone() } }
+        assert places.len() == count && places.all({ one => one.starts_with("$HUB/") })
+    }
+}

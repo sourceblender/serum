@@ -66,10 +66,30 @@ fn without_slashes(text: str) -> str {
     text[..end].clone()
 }
 
-/// The server to ask. An address in `models.json` goes before `LLAMA_BASE_URL`, and a key only goes to the server it
-/// was given for. A command isn't run just to list models.
+/// What `/login llama.cpp` saved, in the words of the environment, which it goes before. The environment's own key isn't
+/// for another server.
+fn saved_llama(stored: StoredKey) -> StoredKey needs { std.sys.Env } {
+    if !stored.trouble.is_empty() { return stored.clone() }
+    if stored.key.starts_with("!") { return StoredKey { trouble: "a command for the key of a llama.cpp server doesn't work yet. Save the key itself, or a $$NAME." } }
+    let settings: Vec<(str, str)> = []
+    let written = stored.setting("LLAMA_BASE_URL")
+    let key = (try serum.mcp.filled_text(stored.key, "", std.sys.Env.vars())).ok() ?? ""
+    if !written.trim().is_empty() {
+        let .Some(url) = llama_address(written) else { return StoredKey { trouble: "the address of a llama.cpp server has to start with http:// or https://" } }
+        if key.is_empty() { key = llama_env_key(url) }
+        settings = [("LLAMA_BASE_URL", url), ("LLAMA_API_KEY", key)]
+    } else if !key.is_empty() { settings = [("LLAMA_API_KEY", key)] }
+    StoredKey { settings }
+}
+
+/// The server to ask. An address in `models.json` goes before a saved one, and that before `LLAMA_BASE_URL`. A key only
+/// goes to the server it was given for. A command isn't run just to list models.
 fn llama_server(file: ModelsFile) -> Option<LlamaServer> needs { std.sys.Env } {
     if file.no_llama { return .None }
+    provide { std.sys.Env.Overlay(file.stored.of(LLAMA).patch()) } { named_llama_server(file) }
+}
+
+fn named_llama_server(file: ModelsFile) -> Option<LlamaServer> needs { std.sys.Env } {
     let written = file.address_for(serum.ai.Model { id: "", provider: LLAMA })
     let url = llama_address(if written.is_empty() { std.sys.Env.var("LLAMA_BASE_URL") ?? "" } else { written }) ?? return .None
     let own = file.key_for(LLAMA)
@@ -102,10 +122,13 @@ fn llama_judges(refresh: Refresh, file: ModelsFile) -> Vec<serum.ai.MediaModel> 
 }
 
 fn look_at_llama(refresh: Refresh, file: ModelsFile) -> (Option<Catalog>, Vec<serum.ai.MediaModel>) needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    if file.no_llama || (std.sys.Env.var("LLAMA_BASE_URL") ?? "").trim().is_empty() {
-        return (.None, [])
-    }
-    let .Some(server) = llama_server(file) else {
+    if file.no_llama { return (.None, []) }
+    provide { std.sys.Env.Overlay(file.stored.of(LLAMA).patch()) } { look_at_named_llama(refresh, file) }
+}
+
+fn look_at_named_llama(refresh: Refresh, file: ModelsFile) -> (Option<Catalog>, Vec<serum.ai.MediaModel>) needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if (std.sys.Env.var("LLAMA_BASE_URL") ?? "").trim().is_empty() { return (.None, []) }
+    let .Some(server) = named_llama_server(file) else {
         return (.Some(Catalog { provider: LLAMA, failure: .Some("LLAMA_BASE_URL has to start with http:// or https://") }), [])
     }
     let path = agent_dir().map { move dir => std.path.join(dir, "lists/llama.cpp.json") }
@@ -233,10 +256,9 @@ fn LlamaServer.props(server: LlamaServer, query: str = "") -> std.json.Value nee
     said
 }
 
-/// The models that can be used now, those that run first, and why something about them is missing. `before` has what
-/// they last said of themselves.
-fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option<str>) needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
-    let list = server.get("/models")?.get("data") ?? std.json.Value.Null
+/// The models in what a router answers.
+fn router_entries(said: std.json.Value) -> Vec<std.json.Value> fails { serum.ai.DiscoveryFailed } {
+    let list = said.get("data") ?? std.json.Value.Null
     if !list.is_array() {
         fail serum.ai.DiscoveryFailed { message: "llama.cpp returned an invalid model catalog" }
     }
@@ -248,6 +270,13 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option
         }
         entries.push(entry)
     }
+    entries
+}
+
+/// The models that can be used now, those that run first, and why something about them is missing. `before` has what
+/// they last said of themselves.
+fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option<str>) needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
+    let entries = router_entries(server.get("/models")?)?
     // A model that isn't loaded can be used when the router loads it by itself.
     let (loads_itself, unsure) = (false, false)
     let missing: Option<str> = .None
@@ -264,7 +293,7 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option
     for entry in entries {
         let id = serum.ai.field_text(entry, "id") ?? ""
         let status = status_of(entry)
-        let runs = status == "loaded" || status == "sleeping"
+        let runs = is_running(entry)
         let has_failed = serum.ai.field_flag(entry.get("status") ?? std.json.Value.Null, "failed") ?? false
         // While nobody knows whether it loads them, those that were usable still are.
         let can_load = loads_itself || (unsure && before.models.any { model => model.id == id })
@@ -299,16 +328,25 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option
         known.label = label
         out.push((runs, known))
     }
-    out.sort_by { a, b =>
-        if a.0 != b.0 {
-            if a.0 { std.Ordering.Less } else { std.Ordering.Greater }
-        } else if a.1.rank != b.1.rank {
-            if a.1.rank < b.1.rank { std.Ordering.Less } else { std.Ordering.Greater }
-        } else {
-            std.text.cmp(std.text.lower(a.1.id), std.text.lower(b.1.id))
-        }
-    }
+    out.sort_by { a, b => router_order((a.0, a.1.rank, a.1.id.clone()), (b.0, b.1.rank, b.1.id.clone())) }
     (out.map { pair => pair.1.clone() }, missing)
+}
+
+/// The order of every list of them: those that run, then by rank, then by ID.
+fn router_order(a: (bool, i64, str), b: (bool, i64, str)) -> std.Ordering {
+    if a.0 != b.0 {
+        if a.0 { std.Ordering.Less } else { std.Ordering.Greater }
+    } else if a.1 != b.1 {
+        if a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater }
+    } else {
+        std.text.cmp(std.text.lower(a.2), std.text.lower(b.2))
+    }
+}
+
+/// A sleeping model wakes up for the next request.
+fn is_running(entry: std.json.Value) -> bool {
+    let status = status_of(entry)
+    status == "loaded" || status == "sleeping"
 }
 
 fn status_of(entry: std.json.Value) -> str {
@@ -334,19 +372,23 @@ fn options_of(entry: std.json.Value) -> Vec<str> {
 /// The context it runs with, was told to have, had the last time, or was trained with.
 fn llama_context(entry: std.json.Value, before: u64) -> u64 {
     let about = entry.get("meta") ?? std.json.Value.Null
-    let told: u64 = 0
-    let options = options_of(entry)
-    for at in 1..options.len() {
-        if told == 0 && ["--ctx-size", "-c", "-ctx"].to_vec().contains(options[at - 1]) {
-            told = (try std.num.parse_u64(options[at])).ok() ?? 0
-        }
-    }
-    for size in [serum.ai.field_count(about, "n_ctx") ?? 0, told, before, serum.ai.field_count(about, "n_ctx_train") ?? (serum.ai.field_count(entry, "context_length") ?? 0)] {
+    for size in [serum.ai.field_count(about, "n_ctx") ?? 0, told_context(entry), before, serum.ai.field_count(about, "n_ctx_train") ?? (serum.ai.field_count(entry, "context_length") ?? 0)] {
         if size > 0 {
             return size
         }
     }
     128_000
+}
+
+/// The context it is started with, or 0 when nobody said.
+fn told_context(entry: std.json.Value) -> u64 {
+    let options = options_of(entry)
+    for at in 1..options.len() {
+        if !["--ctx-size", "-c", "-ctx"].to_vec().contains(options[at - 1]) { continue }
+        let size = (try std.num.parse_u64(options[at])).ok() ?? 0
+        if size > 0 { return size }
+    }
+    0
 }
 
 /// How a model thinks, from its chat template.

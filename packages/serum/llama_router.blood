@@ -1,0 +1,218 @@
+/// serum — loads, unloads and downloads the models of a llama.cpp router (pi `extensions/llama/client.ts`).
+namespace serum
+
+/// How long the router may take for an answer, except on its stream of news.
+const ROUTER_MS: u64 = 15_000
+const LOAD_LOOK_MS: u64 = 250
+const DOWNLOAD_LOOK_MS: u64 = 500
+const UNLOAD_LOOK_MS: u64 = 100
+
+/// Why the router didn't do something.
+struct RouterTrouble {
+    message: str,
+    /// It gave no answer in time.
+    is_silent: bool = false,
+}
+
+/// How far a load or a download is.
+@derive(std.Eq)
+struct RouterProgress {
+    message: str,
+    /// From 0 to 1, when that's known.
+    ratio: Option<f64> = Option.None,
+    detail: str = "",
+}
+
+@derive(std.Eq, Copy)
+enum RouterWork { Load, Download }
+
+/// What the router's stream told about one model so far.
+struct RouterNews {
+    is_loaded: bool = false,
+    is_finished: bool = false,
+    was_downloading: bool = false,
+    trouble: str = "",
+}
+
+fn LlamaServer.call(server: LlamaServer, path: str, stop: std.tasks.CancelToken, json: str = "") -> std.json.Value needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let answer = serum.ai.Fetch.get(serum.ai.FetchRequest { url: "${server.url}$path", api_key: server.key.clone(), json: json.clone(), limit_ms: ROUTER_MS, allow_http: true, allow_private_ips: true }, .Some(stop))
+    if answer.failure is .Some(why) {
+        fail RouterTrouble { message: "Could not reach llama.cpp server at ${server.url}: $why", is_silent: answer.timed_out }
+    }
+    let said = json_of(answer.body)
+    if answer.status < 200 || answer.status > 299 {
+        fail RouterTrouble { message: router_error(said, "llama.cpp returned HTTP ${answer.status}") }
+    }
+    said
+}
+
+fn router_error(said: std.json.Value, otherwise: str) -> str {
+    let why = serum.ai.field_text(said.get("error") ?? std.json.Value.Null, "message") ?? ""
+    if why.is_empty() { otherwise.clone() } else { why }
+}
+
+fn named_model(model: str) -> str {
+    "{\"model\":${std.json.encode(model)}}"
+}
+
+/// Everything in its catalog, also what can't be used now.
+fn LlamaServer.catalog(server: LlamaServer, stop: std.tasks.CancelToken, looks_again: bool = false) -> Vec<std.json.Value> needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let said = server.call(if looks_again { "/models?reload=1" } else { "/models" }, stop)?
+    router_entries(said) catch { serum.ai.DiscoveryFailed { message } => fail RouterTrouble { message } }
+}
+
+fn entry_of(all: Vec<std.json.Value>, model: str) -> Option<std.json.Value> {
+    for entry in all {
+        if serum.ai.field_text(entry, "id") == .Some(model.clone()) { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+fn LlamaServer.unload(server: LlamaServer, model: str, stop: std.tasks.CancelToken) needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let _ = server.call("/models/unload", stop, named_model(model))?
+}
+
+/// Until it's really out of memory, which makes room for another one.
+fn LlamaServer.unload_and_wait(server: LlamaServer, model: str, stop: std.tasks.CancelToken) needs { serum.ai.Fetch, std.tasks.Tasks } fails { RouterTrouble } {
+    server.unload(model, stop)?
+    loop {
+        let .Some(entry) = entry_of(server.catalog(stop)?, model) else { return }
+        if status_of(entry) == "unloaded" { return }
+        pause_router(UNLOAD_LOOK_MS, stop)?
+    }
+}
+
+fn pause_router(ms: u64, stop: std.tasks.CancelToken) needs { std.tasks.Tasks } fails { RouterTrouble } {
+    let cancelled = RouterTrouble { message: "Cancelled" }
+    if stop.is_cancelled() { fail cancelled }
+    std.tasks.sleep(std.time.millis(ms.to_i64())) catch { std.tasks.Cancelled => fail cancelled }
+    if stop.is_cancelled() { fail cancelled }
+}
+
+/// Loads or downloads `model`, tells `told` how far it is, and gives the catalog there is then. The router's stream only
+/// makes that livelier: its catalog has the last word.
+fn LlamaServer.work_on(server: LlamaServer, work: RouterWork, model: str, told: std.sync.Channel<RouterProgress>, stop: std.tasks.CancelToken) -> Vec<std.json.Value> needs { serum.ai.Fetch, serum.ai.Wire, std.tasks.Tasks } fails { RouterTrouble } {
+    let listening = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move listening)
+    let events: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move events)
+    let until = listening.token()
+    let outcome: Result<Vec<std.json.Value>, RouterTrouble> = scope {
+        let watching = fork { server.listen(events, until) }
+        let outcome = try server.finish(work, model, events, told, stop)
+        listening.cancel()
+        let _ = std.tasks.Task.join_ok(move watching)
+        outcome
+    }
+    outcome?
+}
+
+/// Passes on what the router's stream says, until `until`. A router without one is no trouble.
+fn LlamaServer.listen(server: LlamaServer, events: std.sync.Channel<str>, until: std.tasks.CancelToken) needs { serum.ai.Wire, std.tasks.Tasks } {
+    let request = serum.ai.WireRequest { url: "${server.url}/models/sse", api_key: server.key.clone(), allow_http: true, allow_private_ips: true, headers_ms: 0, idle_ms: 0 }
+    let _ = serum.ai.Wire.send(request, .Some(until), |_head: serum.ai.WireHead| {}, |event: http.SseEvent| -> bool { events.try_send(event.data.clone()).is_ok() })
+}
+
+fn LlamaServer.finish(server: LlamaServer, work: RouterWork, model: str, events: std.sync.Channel<str>, told: std.sync.Channel<RouterProgress>, stop: std.tasks.CancelToken) -> Vec<std.json.Value> needs { serum.ai.Fetch, std.tasks.Tasks } fails { RouterTrouble } {
+    let loads = work == RouterWork.Load
+    let _ = server.call(if loads { "/models/load" } else { "/models" }, stop, named_model(model))?
+    let _ = told.try_send(RouterProgress { message: if loads { "Loading model" } else { "Downloading model" } })
+    let news = RouterNews {}
+    let looks: u64 = 0
+    loop {
+        if stop.is_cancelled() { fail RouterTrouble { message: "Cancelled" } }
+        news.take(work, model, events, told)
+        if !loads && !news.trouble.is_empty() { fail RouterTrouble { message: news.trouble } }
+        let all = server.catalog(stop)?
+        looks += 1
+        let entry = entry_of(all, model)
+        let status = if entry is .Some(one) { status_of(one) } else { "" }
+        if loads {
+            if status == "loaded" || (news.is_loaded && entry.is_none()) { return all }
+            let state = (entry ?? std.json.Value.Null).get("status") ?? std.json.Value.Null
+            if !news.trouble.is_empty() || (serum.ai.field_flag(state, "failed") ?? false) {
+                let code = (state.get("exit_code") ?? std.json.Value.Null).as_i64()
+                fail RouterTrouble { message: if code is .Some(number) { "Model exited with code $number" } else { "Model failed to load" } }
+            }
+        } else if status == "downloading" {
+            news.was_downloading = true
+            let state = (entry ?? std.json.Value.Null).get("status") ?? std.json.Value.Null
+            if download_progress(state) is .Some(now) { let _ = told.try_send(now) }
+        } else if news.is_finished || (entry.is_some() && (news.was_downloading || looks >= 2)) {
+            return server.catalog(stop, true)?
+        }
+        for _ in 0..(if loads { LOAD_LOOK_MS } else { DOWNLOAD_LOOK_MS }) / 50 {
+            pause_router(50, stop)?
+            news.take(work, model, events, told)
+        }
+    }
+}
+
+/// Takes what came on the stream since, and tells how far it is.
+fn RouterNews.take(mut news: RouterNews, work: RouterWork, model: str, events: std.sync.Channel<str>, told: std.sync.Channel<RouterProgress>) {
+    while events.try_recv() is .Ok(text) {
+        let event = json_of(text)
+        if serum.ai.field_text(event, "model") != .Some(model.clone()) { continue }
+        let data = event.get("data") ?? std.json.Value.Null
+        let kind = serum.ai.field_text(event, "event") ?? ""
+        let now: Option<RouterProgress> = .None
+        match work {
+            .Load => {
+                if kind != "model_status" && kind != "status_change" { continue }
+                let status = serum.ai.field_text(data, "status") ?? ""
+                if status == "loaded" { news.is_loaded = true }
+                if status == "unloaded" { news.trouble = "Model failed to load" }
+                now = load_progress(data)
+            },
+            .Download => match kind {
+                "download_finished" => news.is_finished = true,
+                "download_failed" => news.trouble = router_error(data, "Download failed"),
+                "download_progress" => {
+                    news.was_downloading = true
+                    now = download_progress(data)
+                },
+                _ => (),
+            },
+        }
+        if now is .Some(progress) { let _ = told.try_send(progress) }
+    }
+}
+
+/// A model loads in stages, and each has a share of the whole.
+fn load_progress(data: std.json.Value) -> Option<RouterProgress> {
+    let progress = data.get("progress") ?? std.json.Value.Null
+    if !progress.is_object() { return .None }
+    let stage = serum.ai.field_text(progress, "current") ?? (serum.ai.field_text(progress, "stage") ?? "")
+    let stages = words_in(progress, "stages")
+    let ratio = serum.ai.field_number(progress, "value").map { move share => std.num.clamp(share, 0.0, 1.0) }
+    if !stage.is_empty() && stages.find_index({ one => one == stage }) is .Some(at) {
+        ratio = .Some((at.to_f64() + (ratio ?? 0.0)) / stages.len().to_f64())
+    }
+    .Some(RouterProgress { message: if stage.is_empty() { "Loading model" } else { "Loading ${stage.replace("_", " ")}" }, ratio })
+}
+
+/// All files of the download together.
+fn download_progress(data: std.json.Value) -> Option<RouterProgress> {
+    let inner = data.get("progress") ?? std.json.Value.Null
+    let (done, total): (f64, f64) = (0.0, 0.0)
+    for (_, file) in serum.ai.members_of(if inner.is_object() { inner } else { data.clone() }) {
+        if serum.ai.field_number(file, "done") is .Some(some) && serum.ai.field_number(file, "total") is .Some(whole) {
+            done += some
+            total += whole
+        }
+    }
+    if total <= 0.0 { return .None }
+    .Some(RouterProgress { message: "Downloading model", ratio: .Some(done / total), detail: "${binary_size(done)} / ${binary_size(total)}" })
+}
+
+/// As `4.20 GiB`.
+fn binary_size(bytes: f64) -> str {
+    if bytes < 1024.0 { return "${bytes.to_u64()} B" }
+    let units = ["KiB", "MiB", "GiB", "TiB"]
+    let (value, at): (f64, u64) = (bytes / 1024.0, 0)
+    while at + 1 < units.len() && value >= 1024.0 {
+        value /= 1024.0
+        at += 1
+    }
+    "${fixed(value, if value >= 10.0 { 1 } else { 2 })} ${units[at]}"
+}

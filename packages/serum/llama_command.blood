@@ -1,0 +1,370 @@
+/// serum — `/llama`: the models of a llama.cpp router, to load, unload and download (pi `extensions/llama/index.ts`). It
+/// never deletes a file, and unloads only what the user says: others may use the same router.
+namespace serum
+
+const LLAMA_MENU: str = "llama.cpp models"
+const DOWNLOAD_ROW: str = "Download model…"
+/// How long someone types before Hugging Face is asked.
+const HUB_DELAY_MS: u64 = 500
+
+/// One time that `/llama` is open.
+struct LlamaVisit {
+    server: LlamaServer,
+    home: str,
+    /// The number of the page on the screen.
+    page: u64 = 0,
+    catalog: Vec<std.json.Value> = [],
+    /// The router answered, so what Serum knows of its models may be old.
+    has_read: bool = false,
+    /// What was done, for the conversation.
+    notes: Vec<str> = [],
+    searched: Vec<(str, Vec<HubModel>)> = [],
+}
+
+enum LlamaChoice { Model(u64), Download, Close }
+
+fn Talk.has_llama(t: Talk) -> bool {
+    !t.base_config.no_llama && !t.extensions.command_names.contains("llama")
+}
+
+fn Talk.llama_menu(mut t: Talk, mut interrupt: Interrupt) -> ChatEvent needs { LlamaScreen, Models, serum.ai.Fetch, serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let file = models_file_of(t.base_config)
+    let .Some(server) = llama_server(file) else { return .Told("Configure llama.cpp with /login $LLAMA") }
+    let visit = LlamaVisit { server, home: t.place.home.clone() }
+    visit.go(mut interrupt)
+    LlamaScreen.tell(.Gone)
+    if visit.has_read && !interrupt.stopped {
+        let _ = provide { serum.ai.Fetch.Until(interrupt.token()) } { load_llama(.Now, file) }
+        t.accounts_changed(LLAMA)
+    }
+    if visit.notes.is_empty() { .Stays("") } else { .Told(std.text.join(visit.notes, "\n")) }
+}
+
+fn LlamaVisit.go(mut v: LlamaVisit, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    if !v.read(mut interrupt) { return }
+    loop {
+        let done = match v.choose_model(mut interrupt) {
+            .Close => return,
+            .Download => try v.download(mut interrupt),
+            .Model(at) => {
+                let entry = v.catalog[at].clone()
+                try v.turn(entry, mut interrupt)
+            },
+        }
+        if interrupt.stopped || !v.read(mut interrupt) { return }
+        // That there was no answer is said by asking again.
+        if done is .Err(trouble) && !trouble.is_silent { v.notes.push(trouble.message.clone()) }
+    }
+}
+
+/// Reads the catalog. When the router isn't there the user can try again. What was going on isn't done a second time.
+fn LlamaVisit.read(mut v: LlamaVisit, mut interrupt: Interrupt) -> bool needs { LlamaScreen, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    loop {
+        if v.page == 0 { v.wait(LLAMA_MENU, "Loading…") }
+        match try v.server.catalog(interrupt.token()) {
+            .Ok(all) => {
+                v.catalog = all.clone()
+                v.has_read = true
+                return true
+            },
+            .Err(trouble) => {
+                let why = if trouble.is_silent { "Could not connect to the server." } else { trouble.message.clone() }
+                if v.choose("llama.cpp unavailable\n${v.server.url}\n\n$why", ["Retry", "Close"], mut interrupt) != .Some(0) { return false }
+                v.wait(LLAMA_MENU, "Loading…")
+            },
+        }
+    }
+}
+
+fn LlamaVisit.show(mut v: LlamaVisit, page: LlamaPage) needs { LlamaScreen } {
+    v.page += 1
+    LlamaScreen.tell(.Page { number: v.page, page: page.clone() })
+}
+
+fn LlamaVisit.wait(mut v: LlamaVisit, title: str, text: str) needs { LlamaScreen } {
+    v.show(.Wait { title: title.clone(), text: text.clone() })
+}
+
+/// What the user does on the page that is there now.
+fn LlamaVisit.answer(v: LlamaVisit, mut interrupt: Interrupt) -> serum.extensions.Reply needs { LlamaScreen, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    loop {
+        if v.heard() is .Some(reply) { return reply }
+        if !interrupt.wait(20) { return .Cancelled }
+    }
+}
+
+fn LlamaVisit.heard(v: LlamaVisit) -> Option<serum.extensions.Reply> needs { LlamaScreen } {
+    while LlamaScreen.heard() is .Some((number, reply)) {
+        // One for a page from before came too late.
+        if number == v.page { return .Some(reply) }
+    }
+    .None
+}
+
+fn LlamaVisit.choose(mut v: LlamaVisit, title: str, options: Vec<str>, mut interrupt: Interrupt) -> Option<u64> needs { LlamaScreen, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    v.show(.Choose { title: title.clone(), lines: [], rows: options.map { name => LlamaRow { name: name.clone() } }, does: "select", leaves: "cancel" })
+    chosen_row(v.answer(mut interrupt), options.len())
+}
+
+fn chosen_row(reply: serum.extensions.Reply, count: u64) -> Option<u64> {
+    let .Chosen(text) = reply else { return .None }
+    let at = (try std.num.parse_u64(text)).ok() ?? return .None
+    if at < count { .Some(at) } else { .None }
+}
+
+/// The places in the catalog, in the order of the list.
+fn in_list_order(all: Vec<std.json.Value>) -> Vec<u64> {
+    let keyed: Vec<((bool, i64, str), u64)> = []
+    for at in 0..all.len() {
+        keyed.push(((is_running(all[at]), llama_kind(all[at], all).0, serum.ai.field_text(all[at], "id") ?? ""), at))
+    }
+    keyed.sort_by { a, b => router_order(a.0, b.0) }
+    keyed.map { one => one.1 }
+}
+
+/// Where the model is from, whether it runs, and with how much context.
+fn about_entry(entry: std.json.Value, all: Vec<std.json.Value>) -> str {
+    let out: Vec<str> = []
+    let label = llama_kind(entry, all).1
+    if !label.is_empty() { out.push(label) }
+    if !is_running(entry) {
+        if status_of(entry) != "unloaded" { out.push(status_of(entry)) }
+        return std.text.join(out, " · ")
+    }
+    out.push("loaded")
+    let about = entry.get("meta") ?? std.json.Value.Null
+    let context = serum.ai.field_count(about, "n_ctx") ?? (serum.ai.field_count(about, "n_ctx_train") ?? 0)
+    if context == 0 { context = told_context(entry) }
+    if context > 0 { out.push("${if context >= 1000 { "${(context + 500) / 1000}k" } else { "$context" }} context") }
+    std.text.join(out, " · ")
+}
+
+fn LlamaVisit.choose_model(mut v: LlamaVisit, mut interrupt: Interrupt) -> LlamaChoice needs { LlamaScreen, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let order = in_list_order(v.catalog)
+    let rows = order.map { at => LlamaRow { name: serum.ai.field_text(v.catalog[at], "id") ?? "", about: about_entry(v.catalog[at], v.catalog) } }
+    rows.push(LlamaRow { name: DOWNLOAD_ROW, about: "Hugging Face owner/repository[:quant]" })
+    let lines = [v.server.url.clone()].to_vec()
+    if !v.notes.is_empty() { lines.push(v.notes[v.notes.len() - 1].clone()) }
+    v.show(.Choose { title: LLAMA_MENU, lines, rows: rows.clone(), does: "load/unload/download", leaves: "close" })
+    match chosen_row(v.answer(mut interrupt), rows.len()) {
+        .None => .Close,
+        .Some(at) => if at < order.len() { .Model(order[at]) } else { .Download },
+    }
+}
+
+/// Loads a model that isn't loaded, and unloads one that is.
+fn LlamaVisit.turn(mut v: LlamaVisit, entry: std.json.Value, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { RouterTrouble } {
+    let id = serum.ai.field_text(entry, "id") ?? ""
+    if is_running(entry) {
+        if v.choose("Unload model?\n$id", ["Yes", "No"], mut interrupt) != .Some(0) { return }
+        v.unload_all([id.clone()], mut interrupt)?
+        v.notes.push("Unloaded $id")
+    } else if status_of(entry) == "unloaded" {
+        v.load(id, mut interrupt)?
+    } else {
+        v.notes.push("$id is ${status_of(entry)}")
+    }
+}
+
+fn LlamaVisit.unload_all(mut v: LlamaVisit, models: Vec<str>, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, std.tasks.Tasks } fails { RouterTrouble } {
+    for id in models {
+        v.wait("Unloading model", id)
+        v.server.unload_and_wait(id, interrupt.token())?
+    }
+}
+
+fn LlamaVisit.load(mut v: LlamaVisit, id: str, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { RouterTrouble } {
+    let others: Vec<str> = []
+    for entry in v.catalog { if is_running(entry) { others.push(serum.ai.field_text(entry, "id") ?? "") } }
+    let replaces = false
+    if !others.is_empty() {
+        let title = if others.len() == 1 { "1 model is loaded" } else { "${others.len()} models are loaded" }
+        let way = v.choose(title, ["Unload all and load", "Keep loaded and load", "Cancel"], mut interrupt) ?? 2
+        if way == 2 { return }
+        replaces = way == 0
+    }
+    if replaces { v.unload_all(others, mut interrupt)? }
+    let all = v.work(.Load, id, mut interrupt) catch {
+        RouterTrouble { message, is_silent } => {
+            // Why it didn't load matters more than whether the others came back.
+            if replaces { let _ = try v.restore(others, mut interrupt) }
+            fail RouterTrouble { message, is_silent }
+        }
+    }
+    if all is .Some(now) {
+        let status = status_of(entry_of(now, id) ?? std.json.Value.Null)
+        v.notes.push(if status == "loaded" { "Loaded $id" } else { "Load started for $id" })
+    } else if replaces { v.restore(others, mut interrupt)? }
+}
+
+/// Loads again what made room for a model that didn't come.
+fn LlamaVisit.restore(mut v: LlamaVisit, models: Vec<str>, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.tasks.Tasks } fails { RouterTrouble } {
+    v.notes.push("Restoring previously loaded models")
+    let told: std.sync.Channel<RouterProgress> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move told)
+    for id in models {
+        v.wait("Restoring previously loaded models", id)
+        let _ = v.server.work_on(.Load, id, told, interrupt.token())?
+    }
+}
+
+/// Loads or downloads with the progress on the screen. Gives the catalog there is then, or nothing when the user stopped
+/// it, which the router is told as well.
+fn LlamaVisit.work(mut v: LlamaVisit, kind: RouterWork, model: str, mut interrupt: Interrupt) -> Option<Vec<std.json.Value>> needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { RouterTrouble } {
+    let (title, question) = if kind == RouterWork.Load { ("Loading model", "Stop loading?") } else { ("Downloading model", "Stop download?") }
+    let ending = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move ending)
+    let told: std.sync.Channel<RouterProgress> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move told)
+    let over: std.sync.Channel<Result<Vec<std.json.Value>, RouterTrouble>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move over)
+    let (stop, server) = (ending.token(), v.server.clone())
+    let outcome: Result<Option<Vec<std.json.Value>>, RouterTrouble> = scope {
+        let working = fork {
+            let done = try server.work_on(kind, model, told, stop)
+            let _ = over.try_send(move done)
+        }
+        let outcome = v.watch_work(title, question, model, told, over, mut interrupt)
+        ending.cancel()
+        let _ = std.tasks.Task.join_ok(move working)
+        outcome
+    }
+    outcome?
+}
+
+fn LlamaVisit.watch_work(mut v: LlamaVisit, title: str, question: str, model: str, told: std.sync.Channel<RouterProgress>, over: std.sync.Channel<Result<Vec<std.json.Value>, RouterTrouble>>, mut interrupt: Interrupt) -> Result<Option<Vec<std.json.Value>>, RouterTrouble> needs { LlamaScreen, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let now = RouterProgress { message: "Starting…" }
+    let outcome: Option<Result<Vec<std.json.Value>, RouterTrouble>> = .None
+    let asks = false
+    v.show(.Progress { title: title.clone(), model: model.clone(), now: now.clone() })
+    loop {
+        let moved = false
+        while told.try_recv() is .Ok(progress) {
+            now = progress
+            moved = true
+        }
+        // Under the same number, so a key for it still counts.
+        if moved && !asks { LlamaScreen.tell(.Page { number: v.page, page: .Progress { title: title.clone(), model: model.clone(), now: now.clone() } }) }
+        if over.try_recv() is .Ok(done) { outcome = .Some(done) }
+        if !asks && outcome is .Some(done) { return match done { .Ok(all) => .Ok(.Some(all.clone())), .Err(trouble) => .Err(trouble.clone()) } }
+        if v.heard() is .Some(reply) {
+            if asks {
+                asks = false
+                if chosen_row(reply, 2) == .Some(0) && outcome.is_none() {
+                    v.wait(title, "Stopping…")
+                    return match try v.server.unload(model, interrupt.token()) { .Ok(_) => .Ok(.None), .Err(trouble) => .Err(trouble.clone()) }
+                }
+                v.show(.Progress { title: title.clone(), model: model.clone(), now: now.clone() })
+            } else if reply is .Cancelled {
+                asks = true
+                v.show(.Choose { title: "$question\n$model", lines: [], rows: [LlamaRow { name: "Yes" }, LlamaRow { name: "No" }], does: "select", leaves: "cancel" })
+            }
+        }
+        if !interrupt.wait(20) { return .Ok(.None) }
+    }
+}
+
+/// Finds a model on Hugging Face, and lets the router download it.
+fn LlamaVisit.download(mut v: LlamaVisit, mut interrupt: Interrupt) needs { LlamaScreen, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { RouterTrouble } {
+    let token = hub_token(v.home)
+    let .Some(chosen) = v.search(token, mut interrupt) else { return }
+    let (repository, quantization) = hub_choice(chosen)
+    v.wait("Loading model details", repository)
+    let details = hub_details(repository, token, interrupt.token())?
+    if !details.gate.is_empty() {
+        let approval = if details.gate == "manual" { "Manual approval is required" } else { "Accept the access terms" }
+        let title = "Hugging Face access required\n${details.id}\n\n$approval at:\n$HUB/${details.id}\n\nThe llama.cpp server needs HF_TOKEN with access."
+        if v.choose(title, ["Continue", "Back"], mut interrupt) != .Some(0) { return }
+    }
+    if quantization.is_empty() && !details.quantizations.is_empty() {
+        let options = details.quantizations.map { one =>
+            let (name, size) = one.clone()
+            let parts = [name.clone()].to_vec()
+            if size is .Some(bytes) { parts.push(binary_size(bytes.to_f64())) }
+            if name == RECOMMENDED { parts.push("recommended") }
+            std.text.join(parts, " · ")
+        }
+        let at = v.choose("Select quantization\n${details.id}", options, mut interrupt) ?? return
+        quantization = details.quantizations[at].0.clone()
+    }
+    let model = if quantization.is_empty() { details.id.clone() } else { "${details.id}:$quantization" }
+    if v.work(.Download, model, mut interrupt)?.is_some() { v.notes.push("Downloaded $model") }
+}
+
+/// What the user chose or typed in full, or nothing. Asks Hugging Face once nothing was typed for a moment.
+fn LlamaVisit.search(mut v: LlamaVisit, token: str, mut interrupt: Interrupt) -> Option<str> needs { LlamaScreen, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    v.show(.Search)
+    let asked = ""
+    let typed_at: u64 = 0
+    loop {
+        if v.heard() is .Some(reply) {
+            match reply {
+                .Line(query) => {
+                    asked = query.clone()
+                    typed_at = std.sys.Clock.now()
+                },
+                .Chosen(name) => return .Some(name.clone()),
+                _ => return .None,
+            }
+            continue
+        }
+        let wanted = std.text.lower(asked)
+        if asked.len() >= 2 {
+            if v.searched.find_index({ one => one.0 == wanted }) is .Some(at) {
+                LlamaScreen.tell(.Found { query: asked.clone(), models: v.searched[at].1.clone(), trouble: "" })
+                asked = ""
+            } else if std.sys.Clock.now() - typed_at >= HUB_DELAY_MS * 1_000_000 {
+                let (reply, found) = v.ask_while_typing(asked, token, mut interrupt)
+                match found {
+                    .Some(.Ok(models)) => {
+                        v.searched.push((wanted, models.clone()))
+                        LlamaScreen.tell(.Found { query: asked.clone(), models: models.clone(), trouble: "" })
+                    },
+                    .Some(.Err(trouble)) => LlamaScreen.tell(.Found { query: asked.clone(), models: [], trouble: trouble.message.clone() }),
+                    .None => (),
+                }
+                asked = ""
+                match reply {
+                    .Some(.Line(query)) => {
+                        asked = query.clone()
+                        typed_at = std.sys.Clock.now()
+                    },
+                    .Some(.Chosen(name)) => return .Some(name.clone()),
+                    .Some(_) => return .None,
+                    .None => (),
+                }
+            }
+        }
+        if !interrupt.wait(20) { return .None }
+    }
+}
+
+/// Searches, until the user does something else. That ends the search.
+fn LlamaVisit.ask_while_typing(v: LlamaVisit, query: str, token: str, mut interrupt: Interrupt) -> (Option<serum.extensions.Reply>, Option<Result<Vec<HubModel>, RouterTrouble>>) needs { LlamaScreen, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let ending = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move ending)
+    let over: std.sync.Channel<Result<Vec<HubModel>, RouterTrouble>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move over)
+    let stop = ending.token()
+    scope {
+        let asking = fork {
+            let found = try search_hub(query, token, stop)
+            let _ = over.try_send(move found)
+        }
+        let out: (Option<serum.extensions.Reply>, Option<Result<Vec<HubModel>, RouterTrouble>>) = (.None, .None)
+        loop {
+            if over.try_recv() is .Ok(found) {
+                out = (.None, .Some(found))
+                break
+            }
+            if v.heard() is .Some(reply) {
+                out = (.Some(reply), .None)
+                break
+            }
+            if !interrupt.wait(20) { break }
+        }
+        ending.cancel()
+        let _ = std.tasks.Task.join_ok(move asking)
+        out
+    }
+}
