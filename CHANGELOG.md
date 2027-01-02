@@ -59,6 +59,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
+  the first update in place of the result.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
