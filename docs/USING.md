@@ -1443,7 +1443,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `http is not allowed` | your gateway is plain `http://`. add `--allow-http`, and `--allow-private` if it's on your own network |
 | `No model given` | add `--model`. `serum --list-models` shows the names |
 | `HTTP 401 from the provider` | the key is wrong or expired |
-| `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
+| `Retrying (1/3) in 2s...`, or `trying again in 2 s (1 of 3)` outside the chat | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
 | text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
 | `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |

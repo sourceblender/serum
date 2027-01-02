@@ -120,7 +120,7 @@ serum auth login github-copilot        # enter for github.com, or your company's
 - serum shows a code for GitHub's page, like above. the login is renewed before it ends, and the list of models with it.
 - `/model` shows the models that your plan has. signing in turns on the ones that you never decided about, as pi does. **that changes
   your account's settings at GitHub.** the ones that you or your company turned off stay off.
-- requests go to the address that GitHub gives for your plan, and nowhere else.
+- requests go to the address that GitHub gives for your plan, and nowhere else. your company's may be in a private network.
 - to GitHub, serum looks like Copilot's extension for VS Code, as pi does. GitHub's page may name that one.
 - while you're signed in, `COPILOT_GITHUB_TOKEN` isn't used.
 - nobody has signed in with a real plan yet. we compared it with pi's sign-in, against a pretend GitHub.
