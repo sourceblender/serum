@@ -153,6 +153,9 @@ struct Begun {
     wait_ms: u64,
 }
 
+/// How often a server may ask for more before it answers.
+const MOST_ROUNDS: u64 = 16
+
 /// An open connection.
 pub linear struct Connection {
     line: Line,
@@ -301,6 +304,8 @@ fn new_client(stateless: bool) -> mcp.client.Client fails { Failed } {
     let config = mcp.client.Client.Config.new("serum", "0.1.0")
     config.mode = if stateless { .Modern } else { .Legacy }
     config.max_message_bytes = LONGEST_MESSAGE
+    // A server that isn't told this doesn't ask which folder it is about.
+    config.capabilities = .Some(mcp.JsonObject.parse("{\"roots\":{}}") catch { e => fail Failed { reason: Reason.Broken, why: e.message.clone() } })
     mcp.client.Client.new(config) catch { e => fail from_client(e) }
 }
 
@@ -477,14 +482,14 @@ fn Connection.is_stateless(c: Connection) -> bool {
 }
 
 /// Starts calling a tool. What a program has to hear is on its way then.
-fn Connection.begin_call(mut c: Connection, tool: str, arguments: mcp.JsonObject) -> Begun needs { std.sys.Clock } fails { Failed } {
+fn Connection.begin_call(mut c: Connection, tool: str, arguments: mcp.JsonObject, input: Option<mcp.InputContinuation> = .None) -> Begun needs { std.sys.Clock } fails { Failed } {
     let headers: Vec<(str, str)> = []
     for marked in c.marked {
         if marked.tool == tool {
             headers = mark_headers(marked.marks, json_of(arguments))
         }
     }
-    let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }), headers }
+    let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }), headers, input: input.clone() }
     c.next_token += 1
     let call = c.client.call_tool(tool, .Some(arguments.clone()), options) catch { e => fail from_client(e) }
     let ask = c.begin(call, c.timeout_ms)?
@@ -499,9 +504,9 @@ fn Connection.begin_page(mut c: Connection, cursor: Option<str>) -> Begun needs 
 }
 
 /// Starts asking something that isn't a tool call.
-fn Connection.begin_question(mut c: Connection, question: Question) -> Begun needs { std.sys.Clock } fails { Failed } {
+fn Connection.begin_question(mut c: Connection, question: Question, input: Option<mcp.InputContinuation> = .None) -> Begun needs { std.sys.Clock } fails { Failed } {
     let params = mcp.JsonObject.parse(question.params) catch { e => fail Failed { reason: Reason.Broken, why: e.message.clone() } }
-    let options = mcp.client.RequestOptions { mcp_name: if question.about.is_empty() { .None } else { .Some(question.about.clone()) } }
+    let options = mcp.client.RequestOptions { mcp_name: if question.about.is_empty() { .None } else { .Some(question.about.clone()) }, input: input.clone() }
     let call = c.client.request(question.method, .Some(params), options) catch { e => fail from_client(e) }
     let ask = c.begin(call, c.timeout_ms)?
     Begun { call, ask, wait_ms: c.timeout_ms }
@@ -512,14 +517,53 @@ pub fn Connection.call(mut c: Connection, tool: str, args: str, signal: Option<s
     let arguments = mcp.JsonObject.parse(args) catch {
         e => fail Failed { reason: Reason.Broken, why: "the arguments of $tool aren't a JSON object: ${e.message}" }
     }
-    let Begun { call, ask, wait_ms } = c.begin_call(tool, arguments)?
-    result_of(c.finish(call, ask, wait_ms, signal)?, tool)?
+    let input: Option<mcp.InputContinuation> = .None
+    for _ in 0..MOST_ROUNDS {
+        let Begun { call, ask, wait_ms } = c.begin_call(tool, arguments, input)?
+        let response = c.finish(call, ask, wait_ms, signal)?
+        input = input_for(response, call, "tools/call", c.folder)?
+        if input.is_none() {
+            return result_of(response, tool)?
+        }
+    }
+    fail never_enough("tools/call")
+}
+
+/// What a server on the newer protocol wants to know before it answers, if it does (pi `answerResult` in `mcp/src/client.ts`).
+/// Serum only tells it the folder. The request is then sent again with that.
+fn input_for(response: Option<mcp.client.Response>, call: mcp.client.CallId, method: str, folder: str) -> Option<mcp.InputContinuation> fails { Failed } {
+    let .Some(answer) = response else { return .None }
+    let .Some(wanted) = (mcp.client.decode_response_input_required(call, answer) catch { e => fail from_client(e) }) else { return .None }
+    if !["tools/call", "resources/read", "prompts/get"].to_vec().contains(method) {
+        fail Failed { reason: Reason.Broken, why: "MCP $method result asks for input, which it may not" }
+    }
+    let answers: Vec<(str, mcp.InputResponse)> = []
+    for (key, request) in wanted.input_requests {
+        let asked = match request {
+            .ElicitForm { .. } | .ElicitUrl { .. } => "elicitation/create",
+            .Other { kind, .. } => kind.clone(),
+        }
+        let text = match asked {
+            "roots/list" => folders(folder),
+            "ping" => "{}",
+            _ => fail Failed { reason: Reason.Broken, why: "MCP server asked for input this client does not provide: $asked" },
+        }
+        let raw = mcp.JsonObject.parse(text) catch { e => fail Failed { reason: Reason.Broken, why: e.message.clone() } }
+        answers.push((key.clone(), mcp.InputResponse.Other { raw }))
+    }
+    // With nothing to answer, only what the server wants to be reminded of goes back.
+    let responses = (if answers.is_empty() { mcp.JsonObject.parse("{}")? } else { mcp.encode_input_responses(answers)? }) catch { e => fail Failed { reason: Reason.Broken, why: e.message.clone() } }
+    .Some(mcp.InputContinuation { input_responses: .Some(responses), request_state: wanted.request_state.clone() })
+}
+
+fn never_enough(method: str) -> Failed {
+    Failed { reason: Reason.Broken, why: "MCP $method still asks for input after $MOST_ROUNDS rounds" }
 }
 
 fn result_of(response: Option<mcp.client.Response>, tool: str) -> mcp.client.ToolResult fails { Failed } {
     match response {
         .Some(.CallTool { outcome: .Complete { result } }) => result.clone(),
-        .Some(.CallTool { outcome: .InputRequired { .. } }) => fail Failed { reason: Reason.Broken, why: "$tool asks for something Serum can't give it yet" },
+        .Some(.CallTool { outcome: .Other { result_type, .. } }) => fail Failed { reason: Reason.Broken, why: "Unsupported MCP tools/call result type: $result_type" },
         _ => fail Failed { reason: Reason.Broken, why: "the server answered something else when $tool was called" },
     }
 }
@@ -765,22 +809,25 @@ fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes) -> bool {
         return false
     }
     let .Some(id) = asked.get_view("id") else { return false }
-    let path = ""
-    let name = ""
-    for part in c.folder.split("/") {
+    let answer = mcp.client.Outbound {
+        bytes: std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":${folders(c.folder)}}"),
+        context: mcp.client.SendContext { protocol_version: c.client.protocol_version() },
+    }
+    c.say(answer)
+    true
+}
+
+/// The answer to `roots/list`: the one folder this is about.
+fn folders(folder: str) -> str {
+    let (path, name) = ("", "")
+    for part in folder.split("/") {
         if !part.is_empty() {
             name = part.clone()
             path.push("/")
             std.url.encode_component(mut path, part)
         }
     }
-    let root = "{\"uri\":${std.json.encode("file://$path")},\"name\":${std.json.encode(name)}}"
-    let answer = mcp.client.Outbound {
-        bytes: std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"roots\":[$root]}}"),
-        context: mcp.client.SendContext { protocol_version: c.client.protocol_version() },
-    }
-    c.say(answer)
-    true
+    "{\"roots\":[{\"uri\":${std.json.encode("file://$path")},\"name\":${std.json.encode(name)}}]}"
 }
 
 /// Takes `call` back. A program is told at once. What a server at an address should hear is given back.

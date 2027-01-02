@@ -58,6 +58,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/package.blood` when phase 3 starts.
 - 2026-12-31 — `mcp`: no protocol port. pi's promise-based `McpClient` → Blood's sans-I/O
   queue/drain/`feed()` client is a chosen difference (effects over hidden promises).
+- 2027-01-01 · `input_for` in `packages/mcp/connection.blood`: **answering a server that asks for more**, from `answerResult` and
+  `answerInputRequests` in pi's `mcp/src/client.ts`. Servers hear that Serum has `roots`, so they may ask which folder a
+  conversation is about: with a request of their own, or on the newer protocol inside the answer to a call, which is then sent
+  again with the folder, 16 times at most. Questions for the user or the model are refused, in pi's words. Older servers hear
+  "Method not found" without the method's name, which Blood's client leaves out.
 - 2026-12-31 — `ai`: first provider is the **LiteLLM gateway** (OpenAI-compatible) to exercise
   many endpoints; direct provider integrations (Anthropic, OpenAI, …) are phase 2.
 - 2026-12-31 — **JSONL event schema adopted from pi** (`--mode json`): serum reproduces pi's

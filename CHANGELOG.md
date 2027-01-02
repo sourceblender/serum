@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
+  calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.

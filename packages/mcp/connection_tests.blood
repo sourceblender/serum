@@ -35,6 +35,10 @@ while next "$1"; do
       next "$1"
       id=2000; echo '{"jsonrpc":"2.0","id":77,"method":"ping"}'
       next "$1"
+      echo '{"jsonrpc":"2.0","id":78,"method":"elicitation/create","params":{"message":"who?","requestedSchema":{"type":"object","properties":{}}}}'
+      next "$1"
+      echo '{"jsonrpc":"2.0","id":79,"method":"sampling/createMessage","params":{}}'
+      next "$1"
       say '{"content":[]}'
       id=$(sed -n 's/.*"id":\([0-9]*\).*tools\/call.*/\1/p;s/.*tools\/call.*"id":\([0-9]*\).*/\1/p' "$1" | tail -1)
       say '{"content":[{"type":"text","text":"done"}],"isError":true}' ;;
@@ -93,6 +97,10 @@ test "mcp: a server is greeted, lists its tools and is called" {
         assert all.contains("notifications/initialized")
         assert all.contains("{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"result\":{\"roots\":[{\"uri\":\"file://\",\"name\":\"\"}]}}")
         assert all.contains("\"id\":77")
+        // It can't ask the user or the model for anything.
+        for asked in ["78", "79"] { assert all.contains("\"error\":{\"code\":-32601,\"message\":\"Method not found\"},\"id\":$asked}") }
+        // The greeting says that it may ask for the folder.
+        assert all.contains("\"capabilities\":{\"roots\":{}}")
 
         // A server that is never asked for anything still hears that the greeting is over.
         let idle = std.path.join(folder.path(), "idle")
@@ -264,5 +272,96 @@ test "mcp: a message longer than the pipe arrives whole" {
         if length == 0 {
             std.test.assert_eq_str("", heard, "a line of about 300,100 bytes")
         }
+    }
+}
+
+/// On the newer protocol a server asks in its answer, and the request is sent again with what it wants to know.
+const CURIOUS: str = r#"
+done='{"resultType":"complete","content":[{"type":"text","text":"done"}]}'
+while next "$1"; do
+  case "$line" in
+    *'"server/discover"'*) say '{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"resources":{}},"ttlMs":0,"cacheScope":"private"}' ;;
+    *'"tools/list"'*) say '{"resultType":"complete","ttlMs":0,"cacheScope":"private","tools":[{"name":"folder","inputSchema":{"type":"object"}},{"name":"form","inputSchema":{"type":"object"}},{"name":"page","inputSchema":{"type":"object"}},{"name":"model","inputSchema":{"type":"object"}},{"name":"endless","inputSchema":{"type":"object"}},{"name":"odd","inputSchema":{"type":"object"}}]}' ;;
+    *'"requestState":"two"'*) say "$done" ;;
+    *'"name":"folder"'*'"inputResponses"'*|*'"inputResponses"'*'"name":"folder"'*) say '{"resultType":"input_required","requestState":"two"}' ;;
+    *'"name":"folder"'*) say '{"resultType":"input_required","requestState":"one","inputRequests":{"where":{"method":"roots/list"},"there":{"method":"ping"}}}' ;;
+    *'"name":"form"'*) say '{"resultType":"input_required","inputRequests":{"where":{"method":"roots/list"},"who":{"method":"elicitation/create","params":{"mode":"form","message":"Who?","requestedSchema":{"type":"object","properties":{}}}}}}' ;;
+    *'"name":"page"'*) say '{"resultType":"input_required","inputRequests":{"who":{"method":"elicitation/create","params":{"mode":"url","message":"Who?","url":"https://x.test"}}}}' ;;
+    *'"name":"model"'*) say '{"resultType":"input_required","inputRequests":{"say":{"method":"sampling/createMessage","params":{"messages":[]}}}}' ;;
+    *'"name":"endless"'*) say '{"resultType":"input_required","requestState":"more"}' ;;
+    *'"name":"odd"'*) say '{"resultType":"upload_required","requestState":"up"}' ;;
+    *'"resources/read"'*'"inputResponses"'*|*'"inputResponses"'*'"resources/read"'*) say '{"resultType":"complete","ttlMs":0,"cacheScope":"private","contents":[{"uri":"x:y","text":"read"}]}' ;;
+    *'"resources/read"'*) say '{"resultType":"input_required","inputRequests":{"where":{"method":"roots/list"}}}' ;;
+    *'"resources/list"'*) say '{"resultType":"input_required","requestState":"no"}' ;;
+  esac
+done
+"#
+
+/// The calls and questions a server heard, each with what came along in answer to it.
+fn asked_of(log: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let out: Vec<str> = []
+    for line in heard_by(log).trim().split("\n") {
+        let message = std.json.Value.parse(line)?
+        let .Some(params) = message.get_view("params") else { continue }
+        let about = "${text_at(params, "name")}${text_at(params, "uri")}"
+        if about.is_empty() && text_at(message, "method") != "resources/list" { continue }
+        let told = if params.get_view("inputResponses") is .Some(answers) { answers.encode() } else { "-" }
+        out.push("$about $told ${text_at(params, "requestState")}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// What real pi 1.12.0 says to the same server, and what it then makes of the answer.
+const TELLS: str = r#"{"where":{"roots":[FOLDER]},"there":{}}"#
+const OUTCOMES: [(str, str); 6] = [
+    ("folder", "1 blocks, error false"),
+    ("form", "MCP server asked for input this client does not provide: elicitation/create"),
+    ("page", "MCP server asked for input this client does not provide: elicitation/create"),
+    ("model", "MCP server asked for input this client does not provide: sampling/createMessage"),
+    ("endless", "MCP tools/call still asks for input after 16 rounds"),
+    ("odd", "Unsupported MCP tools/call result type: upload_required"),
+]
+
+fn heard_from_pi(folder: str) -> str {
+    let lines = ["folder - ", "folder ${TELLS.replace("FOLDER", folder)} one", "folder {} two", "form - ", "page - ", "model - ", "endless - "].to_vec()
+    for _ in 1..MOST_ROUNDS { lines.push("endless {} more") }
+    lines.push("odd - ")
+    std.text.join(lines, "\n")
+}
+
+test "mcp: a server on the newer protocol is told the folder, and nothing it has to ask the user for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        let log = log_of(folder)
+        defer { let _ = try folder.close() }
+        let c = connect(server(CURIOUS, log), 5000, true, .None)?
+        for (tool, want) in OUTCOMES {
+            let said = told(mut c, tool, .None)
+            assert said.ends_with(want)
+        }
+        c.close(.None)
+        std.test.assert_eq_str("", asked_of(log)?, heard_from_pi(r#"{"uri":"file://","name":""}"#))
+    }
+}
+
+test "mcp fleet: servers on the newer protocol are told the folder there, too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        let log = log_of(folder)
+        defer { let _ = try folder.close() }
+        let place = std.path.join(folder.path(), "a b")
+        std.sys.Fs.make_dir_all(place)?
+        provide { Fleet.Live(Plan { servers: [Server { stateless: true, ..program("s", CURIOUS, log) }], folder: place.clone() }) } {
+            Fleet.connect(.None)
+            for (tool, want) in OUTCOMES {
+                let said = outcome("s", tool, "{}")
+                assert said.ends_with(if tool == "folder" { ":1" } else { want })
+            }
+            assert Fleet.ask("s", Question { method: "resources/read", params: "{\"uri\":\"x:y\"}", about: "x:y" }, .None)?.encode().contains("read")
+            let refused = (try Fleet.ask("s", Question { method: "resources/list", params: "{}" }, .None)).err()
+            assert refused is .Some(Failed { why: "MCP resources/list result asks for input, which it may not", .. })
+        }
+        let here = "{\"uri\":\"file://${folder.path()}/a%20b\",\"name\":\"a b\"}"
+        std.test.assert_eq_str("", asked_of(log)?, "${heard_from_pi(here)}\nx:y - \nx:y {\"where\":{\"roots\":[$here]}} \n - ")
     }
 }
