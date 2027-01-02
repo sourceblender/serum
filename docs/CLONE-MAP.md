@@ -2180,3 +2180,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
   - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
     Serum doesn't pass for pi. models.dev and the providers say the same things first hand.
+- 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
+  `install.sh`, with everything in it. So there's no npm package, Nix flake, Bun workaround, `piConfig`, package folder or module in C
+  to find. The images for Docker Sandboxes and OpenShell have Pi in them, the Gondolin example needs Node.js, and the gallery is
+  Pi's website.
+  - In plain Docker it runs like pi does (C457, docs/USING.md).

@@ -9,17 +9,17 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C1 | different | Installs on macOS and Linux with `curl -fsSL https://pi.dev/install.sh` piped to `sh`, on Windows with the install.ps1 script, with all dependencies pinned and updatable by `pi update`. | quickstart.md:7 | ca/package-command-paths | Installer scripts are outside the CLI; README adds that they can install Node.js; test covers only the managed update side. `scripts/try_install.py`, on macOS and Linux. A release is one program, so there is nothing to pin and no Node.js. No Windows build |
-| C2 | todo | Installs from npm with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` on Node.js 22.19 or newer, needing no dependency lifecycle scripts. | quickstart.md:7 | ca/package-distribution | Transitive dependencies are not pinned on this route; Node-specific |
-| C3 | todo | Installs from the Nix flake `github:earendil-works/pi/stable` or a version tag such as v1.0.0, building from source. | quickstart.md:7 | - | Updated with nix profile upgrade; pi update cannot do it |
+| C2 | different | Installs from npm with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` on Node.js 22.19 or newer, needing no dependency lifecycle scripts. | quickstart.md:7 | ca/package-distribution | Serum is one native program and isn't on npm. `install.sh` gets it, without Node.js (C1) |
+| C3 | different | Installs from the Nix flake `github:earendil-works/pi/stable` or a version tag such as v1.0.0, building from source. | quickstart.md:7 | - | There is no Nix flake. `install.sh` gets a release, and `blood build` makes it from source |
 | C4 | different | Uninstalls through npm uninstall, the installer's `Uninstall Pi` choice, or nix profile remove, always leaving ~/.pi/agent in place. | quickstart.md:120 | - | `scripts/try_install.py`. `install.sh --uninstall`; npm and nix aren't ways to get serum |
-| C5 | todo | The published package runs the CLI from a bundled entry point and serves library imports from modular output. | - | ca/package-distribution | Node packaging detail |
-| C6 | todo | A packaged Bun binary restores its environment from /proc/self/environ when Bun starts with an empty process.env. | - | ca/restore-sandbox-env | Bun and Linux sandbox workaround |
+| C5 | different | The published package runs the CLI from a bundled entry point and serves library imports from modular output. | - | ca/package-distribution | Serum is one native program, and not a library |
+| C6 | different | A packaged Bun binary restores its environment from /proc/self/environ when Bun starts with an empty process.env. | - | ca/restore-sandbox-env | A bug of Bun's. Serum is compiled by Blood, which always has the real environment |
 
 ## Fork and rebrand
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C7 | todo | A source fork changes the app name and config directory through `piConfig.name` and `piConfig.configDir` in package.json, which also changes the banner, paths and derived environment variable names. | cli-integration.md:82 | ca/first-time-setup-fork | The test only proves that a fork skips first-time setup; Google AI Ultra sign-in needs a fork's own OAuth client (README) |
+| C7 | different | A source fork changes the app name and config directory through `piConfig.name` and `piConfig.configDir` in package.json, which also changes the banner, paths and derived environment variable names. | cli-integration.md:82 | ca/first-time-setup-fork | A `package.json` setting. Serum has no such file: a fork changes the source |
 
 ## Interactive use
 
@@ -204,7 +204,7 @@ See [README.md](README.md) for how to read and update a row.
 | C154 | matched | Refuses to self-update an install owned by an unknown wrapper such as Nix, or one it cannot write to. | cli.md:273 | ca/config | `update_tests`. An install it can't write to fails in install.sh and keeps the old version |
 | C155 | matched | PI_SELF_UPDATE_COMMAND or selfUpdateCommand replaces self-update, filling {packageName}, {version} and {installSpec}, and runs only when a newer release exists. | cli.md:273 | ca/config, ca/package-command-paths | serum/self_update_tests, with `SERUM_SELF_UPDATE_COMMAND`; {packageName} is `serum` |
 | C156 | matched | Installer-managed updates are staged and switched atomically, keep the old release on failure, reject concurrent updates and clean up old releases. | - | ca/package-command-paths | `scripts/try_install.py` |
-| C157 | todo | Self-update follows a renamed npm package and warns when the `pi` on PATH does not report the new version. | - | ca/package-command-paths, ca/config | - |
+| C157 | different | Self-update follows a renamed npm package and warns when the `pi` on PATH does not report the new version. | - | ca/package-command-paths, ca/config | There is no npm package to follow: releases come from one address. The second half is there for a command of your own (C155): `self_update_tests.blood` "… but `serum --version` reports …" |
 | C158 | matched | `pi update` never asks for project trust and uses only a saved decision. | - | ca/package-command-paths | `update_tests "update: a project's packages need a saved yes, and nobody is asked"` |
 | C159 | matched | `-a` and `-na` trust or ignore project files for one package command. | cli.md:299 | ca/package-command-paths | install, remove, update, list and config all go through `store_here`. serum/packages_command_tests |
 | C160 | matched | `-h` after a command prints its usage, and unknown options or a missing source give a friendly error. | cli.md:299 | ca/package-command-paths | Messages and exit status 2 are those of Blood's `cli`; `packages_command_tests`, `update_tests "update: packages, Serum or both, as the arguments say"` |
@@ -545,7 +545,7 @@ See [README.md](README.md) for how to read and update a row.
 | C425 | todo | Custom shell tools get the same variables before spawnHook, and exposeSessionEnvironment false removes them, inherited ones included. | environment-variables.md:51 | ca/agent-session-dynamic-tools | TypeScript API |
 | C426 | matched | PI_CODING_AGENT_DIR sets the config directory, below --agent-dir. | environment-variables.md:75 | ca/agent-dir-arg | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" |
 | C427 | matched | PI_CODING_AGENT_SESSION_DIR sets session storage, below --session-dir. | environment-variables.md:75 | - | `SERUM_CODING_AGENT_SESSION_DIR`, as W155: serum/settings_start_tests "conversations are kept where the file says, after the flag and the environment" |
-| C428 | todo | PI_PACKAGE_DIR overrides the package directory for Nix or Guix store paths. | environment-variables.md:75 | ca/package-command-paths | - |
+| C428 | different | PI_PACKAGE_DIR overrides the package directory for Nix or Guix store paths. | environment-variables.md:75 | ca/package-command-paths | Nothing lies beside the program that would have to be found: themes and the page for exports are in it, and it knows its docs by address |
 | C429 | matched | PI_OFFLINE disables startup requests to pi.dev, and also package installs and update checks. | environment-variables.md:75, packages.md:7 | ca/package-manager, ca/package-command-paths | `SERUM_OFFLINE`, as C110: serum/update_tests, serum/catalog_tests "offline, no list is asked for" |
 | C430 | matched | PI_SKIP_VERSION_CHECK disables only the version check at start, not explicit `pi update` checks. | environment-variables.md:75 | ca/version-check, ca/package-command-paths | `update_tests`, with SERUM_SKIP_VERSION_CHECK |
 | C431 | matched | PI_SELF_UPDATE_COMMAND sets the update command, split on whitespace, above the setting. | environment-variables.md:75 | ca/config, ca/package-command-paths | serum/self_update_tests, with `SERUM_SELF_UPDATE_COMMAND` |
@@ -584,12 +584,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C457 | todo | Runs whole inside plain Docker from a small Node image, keeping settings in a named volume and working in the mounted /workspace. | containerization.md:7, containerization.md:30, containerization.md:34, containerization.md:56, containerization.md:72 | - | Setup recipe; needs Docker |
-| C458 | todo | Runs whole inside Docker Sandboxes with `sbx run --kit docker.io/sbx/pi-kit:latest pi`, or once with `sbx exec <name> -- pi -p`. | containerization.md:82, containerization.md:105 | - | Needs Docker Sandboxes |
-| C459 | todo | Accepts a placeholder ANTHROPIC_OAUTH_TOKEN that the sandbox proxy swaps for the real Claude token. | containerization.md:88 | - | The sandbox does the swap; needs a Claude Pro or Max plan |
-| C460 | todo | Runs whole inside an OpenShell sandbox created with `openshell sandbox create --name pi-sandbox --from pi -- pi`. | containerization.md:121, containerization.md:125, containerization.md:134 | - | Needs an OpenShell gateway |
-| C461 | todo | Works on files uploaded to and downloaded from a remote OpenShell sandbox. | containerization.md:142 | - | OpenShell feature, not Pi code |
-| C462 | todo | The example Gondolin extension routes read, write, edit, bash, grep, find, ls and ! commands into a local micro-VM while Pi stays on the host. | containerization.md:153, containerization.md:161, containerization.md:172 | - | TypeScript extension; needs Node.js 23.6 and QEMU; host environment variables are visible in the VM |
+| C457 | matched | Runs whole inside plain Docker from a small Node image, keeping settings in a named volume and working in the mounted /workspace. | containerization.md:7, containerization.md:30, containerization.md:34, containerization.md:56, containerization.md:72 | - | `scripts/try_docker.py` builds the image in docs/USING.md, has a tool write into the mounted folder, and finds settings and sessions again in the next container |
+| C458 | different | Runs whole inside Docker Sandboxes with `sbx run --kit docker.io/sbx/pi-kit:latest pi`, or once with `sbx exec <name> -- pi -p`. | containerization.md:82, containerization.md:105 | - | The kit is Docker's image with Pi in it. There is none for Serum |
+| C459 | different | Accepts a placeholder ANTHROPIC_OAUTH_TOKEN that the sandbox proxy swaps for the real Claude token. | containerization.md:88 | - | Serum refuses tokens of a Claude plan (M39) |
+| C460 | different | Runs whole inside an OpenShell sandbox created with `openshell sandbox create --name pi-sandbox --from pi -- pi`. | containerization.md:121, containerization.md:125, containerization.md:134 | - | The sandbox is an image with Pi in it. There is none for Serum |
+| C461 | different | Works on files uploaded to and downloaded from a remote OpenShell sandbox. | containerization.md:142 | - | OpenShell's own commands. Nothing of it is in Pi either |
+| C462 | different | The example Gondolin extension routes read, write, edit, bash, grep, find, ls and ! commands into a local micro-VM while Pi stays on the host. | containerization.md:153, containerization.md:161, containerization.md:172 | - | The example needs packages of Node.js, which Serum doesn't run. Tools that work elsewhere are W380, the examples W276 |
 
 ## Packages
 
@@ -603,7 +603,7 @@ See [README.md](README.md) for how to read and update a row.
 | C468 | matched | `-e npm:...` or a git source tries a package for one run, caches it under tmp/extensions and checks it on every start. | packages.md:7 | ca/package-manager, ca/git-update, ca/resource-loader | `resources/store_tests "packages for one run are fetched, refreshed and found as in pi"`; with real git too. Exact versions and checked-out commits are not checked; offline uses the cache |
 | C469 | matched | A package without a manifest exposes its extensions, skills, prompts and themes folders. | packages.md:46 | ca/package-manager | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
 | C470 | matched | A `pi` manifest in package.json lists resource paths and globs with exclusions relative to the package root. | packages.md:46 | ca/package-manager, ca/suite/regressions/7187-malformed-package-manifest | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
-| C471 | todo | The pi-package keyword, pi.image and pi.video control the listing in the pi.dev package gallery. | packages.md:46 | - | Website feature |
+| C471 | different | The pi-package keyword, pi.image and pi.video control the listing in the pi.dev package gallery. | packages.md:46 | - | The gallery is Pi's website, and Serum has none. The packages themselves install (C463 and after) |
 | C472 | matched | After an update shows new changelog entries of extension packages once, on a fresh launch, recording the version silently the first time. | packages.md:80 | ca/interactive-mode-extension-changelog, ca/changelog | As T301 |
 | C473 | matched | `pi.changelogPath` points to another changelog inside the package, or `""` disables it. | packages.md:80 | ca/package-manager | Found as in pi (`resources/found_tests`), and shown as T301 |
 | C474 | matched | Installs a package's own dependencies for npm and git sources, without installing peer dependencies. | packages.md:100 | ca/package-manager | `resources/store_tests "packages are installed, updated and removed as in pi"`; npm, pnpm and Bun |

@@ -1259,6 +1259,31 @@ serum --mode json "tidy up the imports" |
   jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
 ```
 
+## keep it in a box
+
+serum has no sandbox of its own, but it runs in a container. then it only reaches the folder you give it, and the network.
+Put this in a file named `Dockerfile.serum`:
+
+```dockerfile
+FROM debian:12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
+ENV PATH="/root/.local/bin:$PATH"
+WORKDIR /workspace
+ENTRYPOINT ["serum"]
+```
+
+Build it once, then start it in the folder you want to work on:
+
+```sh
+docker build -t serum -f Dockerfile.serum .
+docker run --rm -it -e ANTHROPIC_API_KEY -v "$PWD:/workspace" -v serum-home:/root/.serum/agent serum
+```
+
+`serum-home` keeps settings, keys and sessions for the next time. What serum changes in `/workspace` changes in your folder
+too: that's the point, and the risk. Don't mount your own `~/.serum/agent` unless the container may have your keys.
+For a newer serum, build again with `--no-cache`.
+
 ## keep it fresh
 
 ```sh
