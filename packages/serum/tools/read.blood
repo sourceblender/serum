@@ -84,7 +84,12 @@ fn LineSelection.truncated(s: LineSelection) -> TruncationResult {
 }
 
 /// Reads one file (pi `createReadToolDefinition().execute`).
-pub fn read_file(args: std.json.Value, place: Place, images: ImageOptions) -> serum.agent.AgentToolResult needs { std.sys.Fs } fails { serum.agent.ToolError } {
+pub fn read_file(
+    args: std.json.Value,
+    place: Place,
+    images: ImageOptions,
+    signal: Option<std.tasks.CancelToken>,
+) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
     let written = text_argument(args, "path")
     let offset = whole_number(args, "offset")?
     let limit = whole_number(args, "limit")?
@@ -96,12 +101,17 @@ pub fn read_file(args: std.json.Value, place: Place, images: ImageOptions) -> se
     let end: u64 = if limit is .Some(n) { start.saturating_add(n.to_u64()) } else { std.u64.MAX }
 
     let file = find_file(written, place)?
-    if image_type(first_bytes(file.absolute)?) is .Some(mime_type) {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file.absolute)) catch { e => fail io_failure(e, "open '${file.absolute}'") }
+    if stat.kind == std.sys.FileKind.File && image_type(first_bytes(file.absolute)?) is .Some(mime_type) {
         let bytes = std.sys.Fs.read(file.absolute) catch { e => fail io_failure(e, "open '${file.absolute}'") }
         return image_result(prepare_image(move bytes, mime_type, images), file.spelling, mime_type)
     }
     let selection = LineSelection { start, end }
-    select_lines(file.absolute, mut selection)?
+    if stat.kind == std.sys.FileKind.Other {
+        select_stream_lines(file.absolute, signal, mut selection)?
+    } else {
+        select_lines(file.absolute, signal, mut selection)?
+    }
 
     let total = selection.line + 1
     if start >= total {
@@ -176,14 +186,10 @@ struct ImageOutput {
     note: str,
 }
 
-/// Enough of a regular file to tell an image from text; empty for anything else. A pipe isn't even
-/// opened: its writer would send to this reader and be gone before the text is read.
+/// Enough of a regular file to tell an image from text. Not for a pipe: its writer would send to
+/// this reader and be gone before the text is read.
 fn first_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { serum.agent.ToolError } {
     let start = std.bytes.Bytes.with_capacity(IMAGE_SNIFF_BYTES)
-    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail io_failure(e, "open '$path'") }
-    if stat.kind != std.sys.FileKind.File {
-        return start
-    }
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail io_failure(e, "open '$path'") }
     defer { let _ = try std.sys.Fs.close(move fd) }
     while start.len() < IMAGE_SNIFF_BYTES {
@@ -211,29 +217,82 @@ fn whole_number(args: std.json.Value, name: str) -> Option<i64> fails { serum.ag
 
 /// Feeds the file to `selection` as text, invalid UTF-8 replaced. A regular file is read up to its
 /// size when opened, so one that keeps growing still ends.
-fn select_lines(path: str, mut selection: LineSelection) needs { std.sys.Fs } fails { serum.agent.ToolError } {
+fn select_lines(
+    path: str,
+    signal: Option<std.tasks.CancelToken>,
+    mut selection: LineSelection,
+) needs { std.sys.Fs, std.tasks.Tasks } fails { serum.agent.ToolError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail io_failure(e, "open '$path'") }
     defer { let _ = try std.sys.Fs.close(move fd) }
     let stat = std.sys.Fs.stat_fd(fd) catch { e => fail io_failure(e, "fstat") }
     let left = if stat.kind == std.sys.FileKind.File && stat.len > 0 { stat.len } else { std.u64.MAX }
     let chunk = std.bytes.Bytes.with_capacity(READ_CHUNK)
     loop () {
+        if signal is .Some(token) && token.is_cancelled() {
+            fail aborted()
+        }
         let read = std.sys.Fs.read_some(fd, mut chunk) catch { e => fail io_failure(e, "read") }
         let wanted = std.num.min(read, left)
         chunk.truncate(chunk.len() - (read - wanted))
         left -= wanted
         let last = wanted == 0 || left == 0
-        // A character split between chunks waits for its other half.
-        let whole = if last { chunk.len() } else { complete_utf8(chunk) }
-        selection.add(std.text.from_utf8_lossy(chunk.view_of()[0..whole]))
-        let rest = chunk.view_of()[whole..].to_vec()
-        chunk.clear()
-        chunk.push_bytes(rest)
+        selection.take(mut chunk, last)
         if last {
             return
         }
         continue()
     }
+}
+
+/// `select_lines` for a pipe or a device, which may never answer: even opening a pipe waits for its
+/// writer. `cat` does the waiting, because it can be killed when the user stops the run.
+fn select_stream_lines(
+    path: str,
+    signal: Option<std.tasks.CancelToken>,
+    mut selection: LineSelection,
+) needs { std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let child = std.sys.spawn_io(std.sys.Command { args: [path.clone()], ..std.sys.command("/bin/cat") }, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        ..std.sys.SpawnOptions.piped()
+    }) catch { e => fail not_run("cat", e) }
+    let chunk = std.bytes.Bytes.with_capacity(READ_CHUNK)
+    let open = true
+    while open {
+        if signal is .Some(token) && token.is_cancelled() {
+            child.abort()
+            fail aborted()
+        }
+        let read: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut chunk, LOOK_NS)
+        match read {
+            .Ok(n) => {
+                open = n > 0
+                selection.take(mut chunk, !open)
+            },
+            .Err(e) => {
+                if e.kind != std.sys.IoKind.TimedOut {
+                    child.abort()
+                    fail io_failure(e, "read")
+                }
+            },
+        }
+    }
+    let ended = child.close() catch { e => fail not_run("cat", e) }
+    if exit_code(ended.status) != 0 {
+        fail serum.agent.ToolError { message: ended.stderr.trim().clone() }
+    }
+}
+
+/// Adds what `chunk` holds as text. A character split between chunks stays in it, waiting for its
+/// other half, unless this is the `last` one.
+fn LineSelection.take(mut s: LineSelection, mut chunk: std.bytes.Bytes, last: bool) {
+    let whole = if last { chunk.len() } else { complete_utf8(chunk) }
+    s.add(std.text.from_utf8_lossy(chunk.view_of()[0..whole]))
+    let rest = chunk.view_of()[whole..].to_vec()
+    chunk.clear()
+    chunk.push_bytes(rest)
 }
 
 /// How many of `bytes` come before a character that is cut off at the end.
