@@ -1,0 +1,118 @@
+/// Pi's own protocol. `pi_own_protocol.jsonl` has conversations, options and answers that are made up, and next to them what
+/// the protocol code of real pi 1.12.0 sends and makes of each.
+namespace serum
+
+/// One answer, whatever is asked. A refusal has its words, as over the network.
+layer OneAnswer(status: u16, body: str, move asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.WireRequest>>>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        asked.with_mutex { mut all => all.push(request.clone()) }
+        on_head(serum.ai.WireHead { status })
+        if status != 200 { return serum.ai.WireOutcome { status, failure: .Some("HTTP $status from the provider: $body") } }
+        for piece in body.split("\n\n") {
+            if piece.starts_with("data:") && !on_event(http.SseEvent { data: piece[5..].trim().clone() }) { break }
+        }
+        serum.ai.WireOutcome { status }
+    }
+}
+
+/// The reply to `asked`, its events and the request, each as JSON.
+fn in_pis_protocol(case: std.json.Value) -> (std.json.Value, std.json.Value, serum.ai.WireRequest) needs { std.sys.Clock, std.tasks.Tasks } fails { std.json.Bad } {
+    let (options, requests) = (case.get("options") ?? std.json.Value.Null, std.sync.Shared.new_mutex<Vec<serum.ai.WireRequest>>([]))
+    let cache = saved_word(options, "cacheRetention")
+    let channel = std.sync.Channel.new<serum.ai.AssistantEvent>(200)
+    let sink = channel.sink()
+    let model = serum.ai.Model { id: "m", provider: "gate", api: "pi-messages", base_url: saved_text(case, "baseUrl"), abilities: serum.ai.Abilities { reasoning: .Some(true) } }
+    let request = serum.ai.RequestOptions {
+        api_key: "k1",
+        temperature: serum.ai.field_number(options, "temperature"),
+        max_tokens: saved_count(options, "maxTokens") ?? 0,
+        reasoning_effort: saved_word(options, "reasoning"),
+        one_off: cache == .Some("none"),
+        cache_word: cache,
+        session_id: saved_word(options, "sessionId"),
+        tool_choice: saved_field(options, "toolChoice"),
+    }
+    let reply = provide { OneAnswer((saved_count(case, "status") ?? 200).to_u16(), saved_text(case, "sse"), requests.share()) } {
+        serum.ai.stream_reply(model, serum.ai.TranscriptContext { messages: model_messages(saved_items(case, "messages")) }, request, sink)
+    }
+    std.sync.Sink.release(move sink)
+    let events = std.sync.Channel.into_vec(move channel).map({ event => assistant_event_json(event) }).filter { text => !text.is_empty() }
+    let sent = requests.with_mutex { all => all[0].clone() }
+    std.sync.Shared.release_mutex(move requests)
+    (std.json.Value.parse(message_json(.Assistant(reply)))?, std.json.Value.parse(json_array(events))?, sent)
+}
+
+/// Without what the clock says, and with refusals in pi's words.
+fn to_compare(reply: std.json.Value) -> std.json.Value fails { std.json.Bad } {
+    let out = Obj {}
+    let std.json.Value.Object { keys, values } = reply else { return reply.clone() }
+    for at in 0..keys.len() {
+        let text = values[at].encode()
+        match keys[at] {
+            "timestamp" => (),
+            "errorMessage" => out.set("errorMessage", text.replace("HTTP ", "").replace(" from the provider: ", " : ")),
+            "diagnostics" => out.set("diagnostics", json_array(saved_items(reply, "diagnostics").map { note =>
+                "{\"type\":${json_string(saved_text(note, "type"))},\"details\":${(saved_field(note, "details") ?? std.json.Value.Null).encode()}}"
+            })),
+            key => out.set(key, text),
+        }
+    }
+    std.json.Value.parse(out.text())?
+}
+
+test "pi's own protocol: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_own_protocol.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let (name, pi) = (saved_text(case, "name"), case.get("pi") ?? std.json.Value.Null)
+            let (reply, events, sent) = in_pis_protocol(case)?
+            std.test.assert_eq_str("$name: address and key", "${sent.url} Bearer ${sent.api_key}", "${saved_text(pi, "url")} ${saved_text(pi, "authorization")}")
+            for (what, ours, theirs) in [("body", std.json.Value.parse(sent.body)?, pi.get("body")?), ("events", events, pi.get("events")?), ("reply", to_compare(reply)?, pi.get("reply")?)] {
+                std.test.assert_msg(same_json(ours, theirs), "$name, $what\nours ${ours.encode()}\npi's ${theirs.encode()}")
+            }
+            count += 1
+        }
+        assert count == 40
+    }
+}
+
+test "pi's own protocol: a broken stream leaves what was said, and an extension's message goes out as the user's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let half = "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\ndata: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"half\"}\n\n"
+        let own = "{\"role\":\"custom\",\"customType\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"by the way\"}],\"display\":true,\"timestamp\":1}"
+        for (rest, why) in [("", "gate stream ended without a terminal event"), ("data: {oops\n\n", "Invalid JSON in a stream chunk: {oops"), ("data: {\"type\":\"text_end\",\"contentIndex\":4}\n\n", "Invalid contentIndex 4 in pi-messages text_end event")] {
+            let case = json("{\"baseUrl\":\"https://gate.test\",\"messages\":[$own],\"sse\":${json_string("$half$rest")}}")
+            let (reply, _, sent) = in_pis_protocol(case)?
+            std.test.assert_eq_str("said", "${saved_text(saved_items(reply, "content")[0], "text")}|${saved_text(reply, "stopReason")}|${saved_text(reply, "errorMessage")}", "half|error|$why")
+            std.test.assert_eq_str("sent", sent.body, "{\"model\":\"m\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"by the way\"}],\"timestamp\":1}]},\"options\":{}}")
+        }
+    }
+}
+
+const CALLS_A_GATEWAY: str = r#"import { piMessagesApi } from "@earendil-works/pi-ai/compat";
+export default (pi: any) => pi.registerCommand("go", { handler: async () => {
+	const model = { id: "m", name: "M", api: "pi-messages", provider: "other", baseUrl: "https://gate.test/v1", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 };
+	await piMessagesApi().stream(model as any, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { apiKey: "k" }).result();
+} });
+"#
+
+test "pi's own protocol: an extension can speak it by itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let folder = std.r#test.TempDir.with_prefix("serum-gateway")?
+        defer { let _ = try folder.close() }
+        std.sys.write_text("${folder.path()}/go.ts", CALLS_A_GATEWAY)?
+        let (told, _, sent) = direct_run("${folder.path()}/go.ts", "/go", DIRECT_MODELS)?
+        std.test.assert_msg(sent.len() == 1, told)
+        std.test.assert_eq_str("sent", "${sent[0].url} ${sent[0].api_key} ${sent[0].body}", "https://gate.test/v1/messages k {\"model\":\"m\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{}}")
+    }
+}
+
+test "pi's own protocol: the server judges what a tool asks of it, and not Serum" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let case = std.json.Value.parse(r#"{"baseUrl":"https://gate.test/v1","sse":"data: {\"type\":\"done\",\"reason\":\"stop\"}","messages":[{"role":"system","content":"s","timestamp":1,"toolsAdded":[{"name":"t","description":"d","parameters":{"type":"object","properties":{"a":{}}},"constrainedSampling":{"type":"json_schema","strict":"require"}}]},{"role":"user","content":"hi","timestamp":1}]}"#)?
+        let (reply, _, sent) = in_pis_protocol(case)?
+        std.test.assert_msg(saved_word(reply, "errorMessage").is_none(), reply.encode())
+        std.test.assert_msg(sent.body.contains("\"constrainedSampling\""), sent.body)
+    }
+}

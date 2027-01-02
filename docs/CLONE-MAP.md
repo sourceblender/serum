@@ -815,7 +815,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
     `hasPendingMessages`, `shutdown`, `scopedModels`, a
-    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams and Node's other modules, npm packages, folders and `.serum/extensions`.
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams and Node's other modules, and npm packages.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -832,6 +832,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
+- 2027-01-01 · `serum.ai` (`packages/ai/pi_messages.blood`): **pi's own protocol**, `pi-messages`, from pi's
+  `packages/ai/src/api/pi-messages.ts`. Part of it follows pi-blood's
+  [`pi_messages.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/pi_messages.blood) (MIT). Messages are written by
+  `packages/ai/pi_json.blood`, which the sessions and `--mode json` use, too.
+  - Different: when the stream breaks off or is stopped, what was said stays, as with every other API. Pi's reply is empty then.
+  - Different: a refusal reads "HTTP 400 from the provider: …", as with every other API. Pi has "400 Bad Request: …". The saved
+    details don't have the status in words.
+  - Different: an event without `contentIndex` that needs one is passed over. Pi hands it on.
+  - The `debug` option is only for programs that use pi as a library.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -1309,7 +1318,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
-  - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
+  - A saved address and key for LiteLLM count at once too. Its list is fetched as part of the login, so a wrong key is said
+    there. The command line still goes before them, and the environment after them (`LiteLLMConfig.today`).
+    A key from the command line stays with the gateway it was given for, so a login to another one brings its own.
   - Not here yet: completing a provider's name.
 - 2027-01-01 · Settings under the names they had once: `packages/serum/resources/old_settings.blood`, from `migrateSettings` in pi's
   `core/settings-manager.ts`. `queueMode`, `websockets`, `showCacheMissNotices`, `skills` as an object and `retry.maxDelayMs` count as
@@ -1325,7 +1336,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
     its own list lacks the one to choose. `/model` looks again by itself.
   - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
-  - Different: LiteLLM counts from the next start, so its login chooses nothing.
+  - LiteLLM has no model of its own to choose, as with any provider without a known default. It says so and points to `/model`.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
   files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
@@ -1491,7 +1502,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and a call before that says so.
   - Different: of an `env` in the options only the key counts. With anything else in it, Serum says that it doesn't have that yet.
   - Different: pi crashes on a provider called `toString`.
-  - Not there yet: the APIs `openai-codex-responses`, `google-interactions` and `pi-messages`, the lists for image and decision
+  - Not there yet: the APIs `openai-codex-responses` and `google-interactions`, the lists for image and decision
     models, `registerFauxProvider` and the rest of what `pi-ai` exports. Each says so by name.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
@@ -1727,7 +1738,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and what the chat was started with, which goes to the model even when it begins with `!`. The model got the same.
   - Different: no lines around a command and no colours. Below the prompt it says what Enter will do, where pi colours the lines.
   - Different: for a long output pi counts one line more than there are, the empty one after the last.
-  - Not there yet: a command while an answer is running. `serum chat` has no prompt then.
+  - 2027-01-02: `chat_beside.blood`, **a command while an answer is being given**. As in pi, it runs at once, stands below the answer
+    until that is done, and the model hears of it with the next prompt. Alt+Enter sends the text to the model instead.
+  - Different: that a command is already running is said below the prompt, where pi puts a warning into the conversation.
+  - Different: a command typed when nothing is being answered still holds back the next prompt until it ends. In pi it doesn't.
+  - Different: with `-c`, what extensions say at the start stands below the saved conversation, as after `/reload`. pi puts a
+    notification above it, out of sight.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -1850,6 +1866,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Remembered while the chat runs: an answer that isn't saved, and every answer when an extension listens for `project_trust`. Each conversation that opens looks at the project and
     at `trust.json` again. pi remembers every decision it made about a project with files to trust.
   - Not there yet: `/trust`.
+- 2027-01-01 · `packages/serum/resources/found.blood`, **packages that bring what Serum brings** (C476), from
+  `collectExtensionPackageWarnings` in pi's `core/resource-loader.ts`. The same packages count, and like pi it says nothing
+  about those of `--extension`. The words are Serum's own.
+- 2027-01-01 · `packages/extensions/extensions.blood`, **an extension that's a folder**. pi hands the folder to jiti, which takes
+  the `main` of its `package.json`, or else its `index` (`.js` before `.ts`). Found with real pi 1.12.0 and 13 folders.
+  - Different: a `package.json` that starts with a byte order mark still names the `main`. Pi passes over it and runs the `index`.
 - 2027-01-01 · `packages/serum/opening.blood`, **extensions that decide about a project** (W280, W320), from pi's
   `core/project-trust.ts`, `core/resource-loader.ts` and `core/extensions/runner.ts` (`emitProjectTrustEvent`) at `65caf26a5a`.
   The user's extensions and those of `-e` load first and get `project_trust`. Then the project's own join them, in pi's order.
@@ -2166,7 +2188,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. It uses the queue that `--mode rpc` has. `parity/reconcile_queue.py` types the same into both.
   - Different: Ctrl+C with an empty prompt stops the answer, as it did before. In pi only Esc does.
   - Different: no more than six lines of what waits are shown, and none in a low window, so that the conversation stays in sight.
-  - Not there yet: most of the chat's commands, those of extensions, `!commands` and the model keys during an answer. pi runs them
+  - Not there yet: the chat's commands, those of extensions and the model keys during an answer. pi runs them beside
+    it. Here the command stays in the prompt, and the chat says that it has to wait.
+  - Not there yet: most of the chat's commands, those of extensions and the model keys during an answer. pi runs them
     beside it. Here the command stays in the prompt, and the chat says that it has to wait. `/tree` and `/compact` don't wait.
 - 2027-01-02 · `packages/serum/chat_crossing.blood`: **`/tree` and `/compact` while an answer is being given**, from
   `showTreeSelector`, `handleCompactCommand`, `queueCompactionMessage` and `flushCompactionQueue` in pi's
@@ -2261,6 +2285,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
     xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
     `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
+- 2027-01-02 · Questions outside the chat (C132), from pi's `utils/terminal-question.ts` and `cli/auth-terminal.ts` at `65caf26a5a`.
+  - Different: Ctrl+D cancels at a key as well. pi takes no notice of it there, and waits on.
+  - Different: after Ctrl+C `serum mcp login` exits with 130, as Serum does elsewhere. pi exits with 1.
 - 2027-01-02 · **No warning about paid Anthropic usage.** pi warns once that a Claude plan's login is billed per token
   (`maybeWarnAboutAnthropicSubscriptionAuth` in `interactive-mode.ts` at `65caf26a5a`), and `warnings.anthropicExtraUsage` turns
   that off.
@@ -2277,3 +2304,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: at most 4 MB of an answer wait for an extension that doesn't read them.
   - Not here yet: `data:` and `blob:` addresses, names with letters past ASCII, `FormData`, `Blob`, `TransformStream`, `WebSocket`, and
     `crypto`. pi's example providers that sign in with PKCE need `crypto`.
+- 2027-01-02 · `packages/serum/easter_eggs.blood`: **`/arminsayshi` and `/dementedelves`**, from pi's `components/armin.ts` and
+  `components/earendil-announcement.ts` at `65caf26a5a`. Like pi, Serum doesn't list them anywhere.
+  - Different: in fullscreen, pi plays Armin in 3D (`easter-egg-3d.ts`, 1,768 lines). Serum always shows the flat picture that pi
+    has on its regular screen, with the same seven effects.
+  - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
+  - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
+  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).

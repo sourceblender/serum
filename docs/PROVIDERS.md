@@ -23,7 +23,7 @@ any LiteLLM or OpenAI-compatible gateway will do. Export three names:
 export LITELLM_API_BASE="https://<gateway>"
 export LITELLM_API_KEY="sk-..."
 export LITELLM_MODEL="<model-id>"
-serum run "prompt"
+serum -p "prompt"
 ```
 
 or save the first two once, and leave them out of your environment:
@@ -44,10 +44,10 @@ save the key once, or set it in your environment, and name a model:
 
 ```sh
 serum auth login groq        # asks for the key, and doesn't show it
-serum run --model groq/gpt-oss "prompt"
+serum -p --model groq/gpt-oss "prompt"
 
 export GROQ_API_KEY="..."    # works too
-serum run --provider groq --model gpt-oss --api-key "..." "prompt"    # only this time, never saved
+serum -p --provider groq --model gpt-oss --api-key "..." "prompt"    # only this time, never saved
 ```
 
 OpenRouter can also make the key for you. sign in with your account in the browser, and serum saves what comes back:
@@ -82,7 +82,7 @@ serum auth logout openai               # forgets it. do this first to change acc
 - OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
   and turns down a made-up login as expected, and that's as far as we got.
 
-in `serum chat`, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
+in the chat, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
 what is saved and forgets the one you pick. next to each provider it says how it stands: `✓` and where its key comes from,
 `• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
 again and it's run again.
@@ -182,7 +182,7 @@ tools do, and takes the first of these that's there:
 aws sso login --profile work
 export AWS_PROFILE=work
 export AWS_REGION=us-west-2
-serum run --provider amazon-bedrock --model claude-sonnet-5-5 "hi"
+serum -p --provider amazon-bedrock --model claude-sonnet-5-5 "hi"
 ```
 
 the region is the one in the model's ARN, then `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's. keys that
@@ -200,11 +200,13 @@ writes a token into a file, and a federation rule in the Claude Console says whi
 export ANTHROPIC_FEDERATION_RULE_ID=fdrl_...
 export ANTHROPIC_ORGANIZATION_ID=...
 export ANTHROPIC_IDENTITY_TOKEN_FILE=/var/run/secrets/anthropic/token
-serum run --provider anthropic --model claude-opus-4-5 "hi"
+serum -p --provider anthropic --model claude-opus-4-5 "hi"
 ```
 
 `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` go along when they're set. serum trades the file's token
 for a short one, gets another before that runs out, and never writes one down. any key wins over this.
+
+this is newer than 0.2.0. until the next release it needs serum [from source](../README.md#from-source).
 
 ### Google Vertex AI
 
@@ -214,7 +216,7 @@ an API key is enough. without one serum uses the Google login on this machine:
 gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT=your-project     # or GCLOUD_PROJECT
 export GOOGLE_CLOUD_LOCATION=us-central1     # or global, us, eu
-serum run --provider google-vertex --model gemini-4-argon "hi"
+serum -p --provider google-vertex --model gemini-4-argon "hi"
 ```
 
 for a service account, put the path of its key file in `GOOGLE_APPLICATION_CREDENTIALS`. serum gets a
@@ -239,7 +241,7 @@ vLLM, Ollama, LM Studio, SGLang, a proxy: if it speaks a protocol serum speaks, 
 }
 ```
 
-then `serum run --model house/Qwen/Qwen3.6-35B "hi"`.
+then `serum -p --model house/Qwen/Qwen3.6-35B "hi"`.
 
 - it's the format of Pi's `models.json`, so yours works here. `//` comments and a comma too many are fine.
 - a server that wants no key still gets an `apiKey`. any word will do.
@@ -395,7 +397,7 @@ export default function (pi) {
   copies the code, once. `openBrowserOnConfirm: false` or `copyCodeOnConfirm: false` leaves one of them out.
 - `refreshModels` looks up the models while serum runs. it gets `allowNetwork`, the key or login as `credential`, a `signal`, and
   what you kept the last time as `stored`, and gives back the whole list. `publish({ persist })` keeps one for the next start.
-  serum asks without the network when it starts, and with it once a chat or `serum rpc` is open. `SERUM_OFFLINE=1` stops that.
+  serum asks without the network when it starts, and with it once a chat or `serum --mode rpc` is open. `SERUM_OFFLINE=1` stops that.
   `ctx.modelRegistry.refresh()` asks again.
 - `serum --list-models -e house.ts` lists them.
 
@@ -420,7 +422,7 @@ when only the address or the key is special, hand over to one of serum's own:
 
 to just ask a model, import `streamSimple()` or `completeSimple()` from there. give it `getModel("groq", "…")` from a command or an
 event, once all extensions are loaded. without an `apiKey` it uses the provider's variable, such as `GROQ_API_KEY`, and not a key
-you saved in serum. for that, ask `ctx.modelRegistry`.
+you saved in serum. for that, ask `ctx.modelRegistry`. `getModel()` and the key from the environment are newer than 0.2.0.
 
 models that make images or decide work the same way. name the API in the model, and bring the code that asks it:
 
@@ -562,7 +564,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
 | `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
 | `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Yes, for Amazon Bedrock. |
-| `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
+| `pi-messages` | `api/pi-messages.ts` | Yes, for providers in `models.json`. Radius itself isn't there yet. |
 
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
   one that speaks a protocol serum knows starts there.
