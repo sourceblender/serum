@@ -91,7 +91,7 @@ See [README.md](README.md) for how to read and update a row.
 | W56 | matched | Grep answers `No matches found` when nothing matches and fails with `Path not found` for a missing path | - | ca/tools | `grep says why it can't search` |
 | W57 | matched | Patterns that look like command flags are searched as text, not passed to ripgrep as options | - | ca/tools | `grep takes the pattern as text or as a regular expression, never as an option` |
 | W58 | matched | Grep aborted before it starts never launches ripgrep | - | ca/grep-abort-before-spawn | `a cancelled grep doesn't start, or stops` |
-| W59 | todo | Grep can use custom operations to read context lines from another file system | extensions.md:2420 | ca/grep-operations | SDK option |
+| W59 | matched | Grep can use custom operations to read context lines from another file system | extensions.md:2420 | ca/grep-operations | `isDirectory` is the only hook that counts. Pi 1.12.0 accepts `readFile` but no longer calls it: context lines come from ripgrep (its `grep-operations` test), and Serum does the same |
 
 ## Tool find
 
@@ -373,7 +373,7 @@ See [README.md](README.md) for how to read and update a row.
 | W258 | matched | Broken resource fields in a package manifest are ignored while valid ones still load | - | ca/suite/regressions/7187-malformed-package-manifest, ca/resource-loader | `resources/found_tests`: pi's answers for manifests with wrong fields |
 | W259 | matched | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | `resources_tests "a skill needs a description, and an odd name is only a warning"`, `settings_save_tests`, and mcp.json, trust.json and auth.json tried with the built program |
 | W260 | different | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | Serum is a program, not a TypeScript library. The command line adds and leaves out resources |
-| W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi (`resources/themes_tests`), but aren't watched yet |
+| W261 | matched | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi, and each load refuses a field that doesn't exist (`resources/themes_tests`). Watching: pi follows only the active user theme, and so does Serum (T171, `live_theme_tests`). The color setting is C376 |
 
 ## Extension loading
 
@@ -522,8 +522,8 @@ See [README.md](README.md) for how to read and update a row.
 | W377 | matched | A tool can stream progress updates, which are ignored after it settles | extensions.md:2251 | agent/agent | `partial results arrive while tools run, and a cancelled call ends once with nothing after it` |
 | W378 | matched | One extension can register several tools that share state | extensions.md:2534 | ca/extensions-discovery | `event_bus_tests.blood`: two tools share a count |
 | W379 | matched | Registering a tool with a built-in's name replaces it, keeping the built-in drawing where none is given | extensions.md:2387 | ca/tool-execution-component | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. The model gets the new description and result, and the chat still names the file |
-| W380 | todo | Built-in tools accept replacement file and process operations, so they can work over SSH or in containers | extensions.md:2420 | ca/tools, ca/grep-operations, ca/suite/agent-session-bash-persistence | SDK and extension option |
-| W381 | todo | A bash spawn hook can change the command, folder or environment before it runs | extensions.md:2420 | - | - |
+| W380 | matched | Built-in tools accept replacement file and process operations, so they can work over SSH or in containers | extensions.md:2420 | ca/tools, ca/grep-operations, ca/suite/agent-session-bash-persistence | All seven tools with replaced operations: 40 calls give the same results as in Pi 1.12.0 (`fixtures/elsewhere.ts`). Pi's `ssh.ts` runs unchanged. `createLocalBashOperations` too. The PowerShell tool is only for Windows |
+| W381 | matched | A bash spawn hook can change the command, folder or environment before it runs | extensions.md:2420 | - | Command, folder and environment, with local and replaced operations. Pi's `bash-spawn-hook.ts` gives the same in both |
 | W382 | matched | Truncation helpers cut text by lines and bytes from the head or tail; tools should stay under 50KB and 2000 lines | extensions.md:2482 | ca/truncate-surrogates | side by side with pi 1.12.0; `exports_tests` |
 | W383 | matched | Tools can draw their own call and result, with state, elapsed time and configured keys | extensions.md:2554 | ca/tool-execution-component, ca/extension-keybinding-hints | `drawing_tests`, `chat_custom_tests` (the saved duration); the same `context` and key hints as Pi 1.12.0 in a terminal |
 | W384 | matched | If a tool renderer is missing or fails, Pi shows the tool's name and text output | extensions.md:2554 | ca/tool-execution-component | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Drawing that fails leaves the name and the text |

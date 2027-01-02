@@ -206,6 +206,8 @@ spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pa
 `/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
 the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
 
+On Linux, copying needs `wl-clipboard` on Wayland, and `xclip` or `xsel` on X11. Pasting on X11 works without them.
+
 While serum waits for you to sign in somewhere, Ctrl+X copies the address. if it shows a code instead, Enter opens the page
 and copies the code. both stay on the screen, in case you'd rather type it into your phone.
 
@@ -572,6 +574,25 @@ pi.on("user_bash", ({ command }) => {
 
 `exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
 doesn't run.
+
+serum's own tools can work somewhere else too: on another machine, in a container, in a zip file if you must. rebuild one with your own
+way to reach files or run commands, and keep the rest of it, the cutting, the numbers, the diffs:
+
+```ts
+import { createBashToolDefinition, createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  const there = { readFile: (path) => fetchFromServer(path), access: (path) => checkOnServer(path) };
+  pi.registerTool(createReadToolDefinition(process.cwd(), { operations: there }));
+  pi.registerTool(createBashToolDefinition(process.cwd(), {
+    spawnHook: ({ command, cwd, env }) => ({ command: `source ~/.nvm/nvm.sh\n${command}`, cwd, env: { ...env, CI: "1" } }),
+  }));
+}
+```
+
+a tool with the name of one of serum's takes its place. there's one for each: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`.
+pi's own [`ssh.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/ssh.ts) runs as it is:
+`serum -e ssh.ts --ssh you@server`. `spawn`, `exec` and `execFile` from `node:child_process` are there as well, if you'd rather do it all yourself.
 
 you can also switch tools at any other time, even from inside a tool:
 
@@ -1261,6 +1282,31 @@ with [`jq`](https://jqlang.org), that's a log of every tool it used:
 serum --mode json "tidy up the imports" |
   jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
 ```
+
+## keep it in a box
+
+serum has no sandbox of its own, but it runs in a container. then it only reaches the folder you give it, and the network.
+Put this in a file named `Dockerfile.serum`:
+
+```dockerfile
+FROM debian:12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
+ENV PATH="/root/.local/bin:$PATH"
+WORKDIR /workspace
+ENTRYPOINT ["serum"]
+```
+
+Build it once, then start it in the folder you want to work on:
+
+```sh
+docker build -t serum -f Dockerfile.serum .
+docker run --rm -it -e ANTHROPIC_API_KEY -v "$PWD:/workspace" -v serum-home:/root/.serum/agent serum
+```
+
+`serum-home` keeps settings, keys and sessions for the next time. What serum changes in `/workspace` changes in your folder
+too: that's the point, and the risk. Don't mount your own `~/.serum/agent` unless the container may have your keys.
+For a newer serum, build again with `--no-cache`.
 
 ## keep it fresh
 
