@@ -1,0 +1,117 @@
+/// Summaries and skills in the chat (pi `test/collapsible-message-components.test.ts` and `test/interactive-mode-compaction.test.ts`).
+namespace serum
+
+const FOLDED_TEXT: str = "Did **this**.\n\n- one\n- two"
+
+fn summary_value(role: str, text: str, tokens: u64 = 0) -> std.json.Value {
+    parsed("{\"role\":\"$role\",\"summary\":${json_string(text)},\"tokensBefore\":$tokens,\"fromId\":\"x\",\"timestamp\":1}")
+}
+
+fn skill_message(text: str, said: str = "") -> serum.ai.Message {
+    serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "<skill name=\"tidy\" location=\"/x/SKILL.md\">\n$text\n</skill>${if said.is_empty() { "" } else { "\n\n$said" }}" } })
+}
+
+fn folded_chat(message: serum.ai.Message, pad: u64 = 1) -> ChatScreen {
+    let s = ChatScreen { look: dark_look(), editing: true, bindings: EditorBindings.parse("", "{}") }
+    s.look.rows.pad = pad
+    reset_transcript(mut s, [message.clone()])
+    s
+}
+
+/// The first row of the conversation as it's drawn.
+fn drawn_fold(mut s: ChatScreen) -> str {
+    s.drawn.starts = []
+    s.folds = []
+    let (lines, painted): (Vec<str>, Vec<(u64, RenderLine)>) = ([], [])
+    if s.transcript.rows[0] is .Message(.User(user)) {
+        if compacted_tokens(user) is .Some(tokens) { s.append_compacted(mut lines, mut painted, tokens, 60) } else { s.append_folded(mut lines, mut painted, user, 0, 60, TextFrom {}) }
+    }
+    std.text.join(lines.map { line => line.trim_end() }, "|")
+}
+
+test "summaries and skills: they look as in Pi, closed and open" {
+    let (long, short, branch) = (summary_value("compactionSummary", FOLDED_TEXT, 1_234_567), summary_value("compactionSummary", "", 12), summary_value("branchSummary", FOLDED_TEXT))
+    // What Pi 1.12.0 draws of the same messages, with the key as Serum writes it.
+    let cases: Vec<(serum.ai.Message, str, str)> = [
+        (shown_messages([long])[0].clone(), "| [compaction]|| Compacted from 1,234,567 tokens (Ctrl+O to expand)|", "| [compaction]|| Compacted from 1,234,567 tokens|| Did this.|| - one| - two|"),
+        (shown_messages([branch])[0].clone(), "| [branch]|| Branch summary (Ctrl+O to expand)|", "| [branch]|| Branch Summary|| Did this.|| - one| - two|"),
+        (shown_messages([short])[0].clone(), "| [compaction]|| Compacted from 12 tokens (Ctrl+O to expand)|", "| [compaction]|| Compacted from 12 tokens||"),
+        (skill_message(FOLDED_TEXT), "| [skill] tidy (Ctrl+O to expand)|", "| [skill]| tidy|| Did this.|| - one| - two|"),
+        (compacted_message("987,637"), "| [earlier messages compacted]|| Messages before this point (987,637 tokens) were compacted| into the summary below. /tree shows the full history.|", ""),
+    ]
+    for (message, closed, open) in cases {
+        for (pad, space) in [(1u64, " "), (0, "")] {
+            let s = folded_chat(message, pad)
+            std.test.assert_eq_str("closed", drawn_fold(mut s), closed.replace("| ", "|$space"))
+            if open.is_empty() { continue }
+            s.toggle_tools()
+            std.test.assert_eq_str("open", drawn_fold(mut s), open.replace("| ", "|$space"))
+        }
+    }
+}
+
+test "summaries and skills: a click opens one and closes it again, and the key all of them" {
+    provide { std.sys.Host } {
+        let messages: Vec<serum.ai.Message> = shown_messages([summary_value("compactionSummary", "compaction details", 1234), summary_value("branchSummary", "branch details")])
+        messages.push(skill_message("skill details", "now *tidy* up"))
+        let s = ChatScreen { look: dark_look(), editing: true, bindings: EditorBindings.parse("", "{}") }
+        reset_transcript(mut s, messages)
+        let app = tui.TestApp.new<ChatEvent>(60, 40)
+        for (marker, text) in [("[compaction]", "compaction details"), ("[branch]", "branch details"), ("[skill]", "skill details")] {
+            for open in [false, true] {
+                app.draw { mut view => draw_chat(mut s, mut view) }
+                assert app.contains(text) == open && app.contains("now tidy up")
+                assert s.toggle_fold(s.selection.lines.find_index({ line => line.contains(marker) }) ?? 99)
+            }
+        }
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert !app.contains("details") && !s.toggle_fold(s.selection.lines.find_index({ line => line.contains("now tidy up") }) ?? 99)
+        // One that is open alone is closed with the others.
+        assert s.toggle_fold(s.selection.lines.find_index({ line => line.contains("[branch]") }) ?? 99)
+        s.toggle_tools()
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("compaction details") && app.contains("branch details") && app.contains("skill details")
+        s.toggle_tools()
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert !app.contains("details")
+    }
+}
+
+test "summaries and skills: extensions rewrite the text, and not what stands above it" {
+    for (message, kind, title) in [(shown_messages([summary_value("compactionSummary", "details", 1234)])[0].clone(), "summary", "Compacted from 1,234 tokens"), (shown_messages([summary_value("branchSummary", "details")])[0].clone(), "summary", "Branch Summary"), (skill_message("details"), "custom", "tidy")] {
+        let s = folded_chat(message)
+        s.rewrite(["summary", "custom"])
+        drawn_fold(mut s)
+        assert asked_texts(mut s).is_empty()
+        s.toggle_tools()
+        drawn_fold(mut s)
+        let asks = asked_texts(mut s)
+        assert asks.len() == 1 && asks[0].row.kind == kind && asks[0].row.text == "details"
+        s.reword(asks[0].at, asks[0].number, "transformed")
+        let now = drawn_fold(mut s)
+        assert now.contains(title) && now.contains("transformed") && !now.contains("details")
+    }
+}
+
+test "summaries and skills: only a whole skill is one" {
+    for text in ["<skill name=\"\" location=\"/x\">\na\n</skill>", "<skill name=\"a\" location=\"\">\na\n</skill>", "<skill name=\"a\" location=\"/x\">\na", "<skill name=\"a\" location=\"/x\">\na\n</skill>\nb", " <skill name=\"a\" location=\"/x\">\na\n</skill>", "<skill name=\"a\">\na\n</skill>", "hello"] { assert called_skill(text).is_none() }
+    let inner = called_skill("<skill name=\"a\" location=\"/x\">\none\n</skill>\ntwo\n</skill>\n\n what now ") ?? FoldedText { label: "", closed: "", title: "", text: "", kind: "" }
+    assert inner.title == "a" && inner.text == "one\n</skill>\ntwo" && inner.said == "what now"
+}
+
+test "summaries and skills: after shortening, the chat shows what was kept, with a line above it and the summary below" {
+    let kept: serum.ai.Message = .User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "kept" } })
+    let s = folded_chat(.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "older" } }))
+    s.transcript.running = true
+    s.transcript.warnings = ["later"]
+    s.show_shortened([kept], summary_value("compactionSummary", "details", 987_637))
+    let app = tui.TestApp.new<ChatEvent>(90, 30)
+    provide { std.sys.Host } { app.draw { mut view => draw_chat(mut s, mut view) } }
+    let all = std.text.join(s.selection.lines, "\n")
+    let (notice, text, summary) = (all.find("[earlier messages compacted]")?, all.find("kept")?, all.find("[compaction]")?)
+    assert notice < text && text < summary && !all.contains("older") && all.contains("(987,637 tokens)")
+    assert s.transcript.running && s.transcript.warnings == ["later"]
+    // Nothing was kept, so the line would only say the same as the summary.
+    s.show_shortened([], summary_value("compactionSummary", "details", 987_637))
+    assert s.transcript.rows.len() == 1 && drawn_fold(mut s).contains("[compaction]")
+}

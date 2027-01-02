@@ -113,7 +113,7 @@ shell's `fg` brings it back. Native Windows can't do that.
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
 | `Ctrl+T` | show or hide what the model thinks. A click does that for one thought |
-| `Ctrl+O` | open or fold what tools returned. A click does that for one of them |
+| `Ctrl+O` | open or fold what tools returned, summaries and skills. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
@@ -333,6 +333,8 @@ Esc waits for the rest of a key: 10 usually, 100 over SSH. set a higher number i
 a terminal can also bring your session back after it restarts, if it gives serum an `OSC7577_TOKEN`. serum then tells it the command,
 with the flags you typed for tools, extensions, skills and instructions. leaving the chat takes the command back. programs that serum
 starts never see the token.
+
+most of these are in `/settings` too. what you change there counts as soon as you close it.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).

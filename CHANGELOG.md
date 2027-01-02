@@ -16,6 +16,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
+  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
+  second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
@@ -26,6 +29,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 - A regular screen mode: with `--tui-mode regular`, or `"tuiMode": "regular"` in your settings, the chat stays in the terminal's own
   screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
+- Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
+  Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered

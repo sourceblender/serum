@@ -372,6 +372,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
   - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
   - Different: a failed edit has one empty line above its error, where pi has two.
+- 2027-01-02 · **Summaries and skills in the chat, which open with a click**, in `packages/serum/chat_folded.blood`, from pi's
+  `components/compaction-summary-message.ts`, `branch-summary-message.ts`, `skill-invocation-message.ts`,
+  `compacted-history-notice.ts` and `renderKeptEntriesBelowNotice` in `interactive-mode.ts` at `65caf26a5a`.
+  - Different: the key that opens them is written as elsewhere in Serum, `Ctrl+O`.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
@@ -1566,8 +1570,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
-  - Serum's chat shows a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
-  - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
   `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
   `65caf26a5a`. Two extensions with ten shortcuts ran in the terminal of pi 1.12.0 and of Serum, with a `keybindings.json` that moves two
@@ -2200,6 +2202,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
   `cli/setup.ts` at 1.12.0.
   - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.
+- 2027-01-02 · `packages/serum/settings_lines.blood`: **fifteen more lines of `/settings`**, from pi's `settings-selector.ts` at
+  `65caf26a5a`, by way of [pi-blood's `settings_screen.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/settings_screen.blood)
+  at `29ad5c4`. They have pi's names and values, and the file has the same in it afterwards.
+  - Different: they stand below the lines that were there before, and not in pi's order.
+  - Different: the conversation hears of them once the panel is closed, and nothing is said about it. pi has a line about the
+    HTTP idle timeout.
 - 2027-01-02 · `packages/serum/background_lists.blood` and `packages/ai/shared_work.blood`: **newer model lists in the background**, from
   pi's `model-catalog-refresh.ts` and `interactive-mode.ts` at `65caf26a5a`. The chat starts with the saved lists and has 15 seconds to
   fetch those older than four hours. `/model` and `/scoped-models` open with what is saved and share requests that are on their way.
