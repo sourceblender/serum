@@ -1,0 +1,217 @@
+/// pi `ai/test/openai-codex-oauth.test.ts`. `test_data/pi_codex_login.json` is what pi itself asked for, showed and saved
+/// (`parity/record_codex_login.py`). OpenAI is pretended; the browser's way back is a real connection.
+namespace serum.mcp
+
+fn recorded(part: str) -> Vec<(str, std.json.Value)> needs { std.sys.Fs } {
+    let all = json_in(std.sys.Fs.read_text("packages/mcp/test_data/pi_codex_login.json") ?? "")
+    let out: Vec<(str, std.json.Value)> = []
+    if member(all, part) is .Object { keys, .. } {
+        for at in 0..keys.len() { out.push((keys[at].clone(), member(member(all, part), keys[at]))) }
+    }
+    out
+}
+
+fn recorded_token() -> str needs { std.sys.Fs } { text_at(json_in(std.sys.Fs.read_text("packages/mcp/test_data/pi_codex_login.json") ?? ""), "access") }
+
+/// What the service said to pi, in order.
+fn answers_in(one: std.json.Value) -> Vec<(u16, str)> {
+    let out: Vec<(u16, str)> = []
+    if member(one, "answers") is .List { items } {
+        for at in 0..items.len() {
+            if items[at] is .List { items: pair } { out.push(((pair[0].as_u64() ?? 0).to_u16(), pair[1].as_str() ?? "")) }
+        }
+    }
+    out
+}
+
+/// What pi asked for, each as `address body`.
+fn asked_in(one: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if member(one, "asked") is .List { items } {
+        for at in 0..items.len() {
+            if items[at] is .List { items: parts } { out.push("${parts[0].as_str() ?? ""} ${parts[2].as_str() ?? ""}") }
+        }
+    }
+    out
+}
+
+fn codex_told(stop: std.tasks.CancelToken) -> str needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } {
+    let login = codex_code_login(stop) catch { GaveUp {} => return "gave up", Failed { why, .. } => return why }
+    "in ${login.access} ${login.refresh} ${login.account}"
+}
+
+/// How a sign-in with a code ends, what was asked, and what was shown.
+fn codex_trial(answers: Vec<(u16, str)>, stop_after_ms: i64 = 0) -> (str, Vec<str>, str) needs { std.sys.Clock, std.tasks.Tasks } {
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let ended = provide { Desk.InTurn(answers, asked, std.sys.Clock.now()), Person.Elsewhere(errands, typed) } {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        scope {
+            let stop = over.token()
+            let signing = fork { codex_told(stop) }
+            if stop_after_ms > 0 {
+                std.sys.Clock.sleep(std.time.millis(stop_after_ms))
+                over.cancel()
+            }
+            signing.join_ok()
+        }
+    }
+    let shown = ""
+    for errand in std.sync.Channel.into_vec(move errands) {
+        match errand {
+            .ShowCode { page, code } => shown.push("$page $code|"),
+            .Show { url } => shown.push("opened $url|"),
+            .Done => shown.push("done"),
+        }
+    }
+    std.sync.Channel.release(move typed)
+    (ended, std.sync.Channel.into_vec(move asked), shown)
+}
+
+test "signing in to Codex with a code asks, waits and fails as pi does" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases = recorded("logins")
+        let token = recorded_token()
+        assert cases.len() == 11
+        // At once, since a code is asked about every second.
+        let trials = std.tasks.par_map(cases, { one => codex_trial(answers_in(one.1)) })
+        for at in 0..cases.len() {
+            let (name, one) = cases[at].clone()
+            let (ended, asked, shown) = trials[at].clone()
+            // Without the second that it was asked in.
+            let sent = asked.map { line => line[(line.find(" ") ?? 0) + 1..].clone() }
+            std.test.assert_eq_str(name, std.text.join(sent, "\n"), std.text.join(asked_in(one), "\n"))
+            let said = text_at(one, "said")
+            if member(one, "exit").as_u64() == .Some(0) {
+                std.test.assert_eq_str(name, ended, "in $token refresh-1 acc-1")
+            } else {
+                // pi shows the whole answer behind it, and there may be a secret in that.
+                let front = ended[..ended.find(": ") ?? ended.len()].clone()
+                std.test.assert_msg(said.replace("(400)", "with status 400").contains(front), "$name: $ended")
+            }
+            let has_code = said.contains("enter code: ABCD-1234")
+            std.test.assert_eq_str(name, shown, if has_code { "https://auth.openai.com/codex/device ABCD-1234|done" } else { "" })
+        }
+    }
+}
+
+test "OpenAI is asked about a code at once, and then at its pace until the code is over" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let code = r#"{"device_auth_id":"d","user_code":"u","interval":"7"}"#
+        let (_, asked, _) = codex_trial([(200, code.clone()), (403, ""), (400, r#"{"error":"slow_down"}"#), (403, ""), (400, "{}")])
+        let seconds = asked.map { line => line.split(" ")[0].clone() }
+        std.test.assert_eq_str("seconds", std.text.join(seconds, " "), "0 0 7 19 31")
+        let forever: Vec<(u16, str)> = [(200, code.replace("\"7\"", "300"))]
+        for _ in 0..9 { forever.push((404, "")) }
+        let (late, often, _) = codex_trial(forever)
+        assert late.contains("timed out") && often.len() == 4
+        let (stopped, _, shown) = codex_trial([(200, code), (403, ""), (403, "")], 2_000)
+        assert stopped == "gave up" && shown.ends_with("|done")
+    }
+}
+
+/// Signs in through a browser that brings `visits`, or by pasting `paste`. `taken` is whether another program has the port.
+/// Gives how it ended, the page, what was asked and what the browser got.
+fn codex_page_trial(visits: Vec<str>, paste: str, taken: bool, answer: (u16, str)) -> (str, str, Vec<str>, Vec<str>) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    let other = open_door(OAuth { callback_url: "http://localhost/auth/callback" }, 0)?
+    let back = other.redirect.clone()
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let stop = std.tasks.CancelSource.new()
+    let held: Option<Porch> = if taken { .Some(move other) } else {
+        other.close()
+        .None
+    }
+    let (said, url, pages) = scope {
+        let browser = fork {
+            match errands.recv_timeout(3_000_000_000) {
+                .Ok(Errand.Show { url }) => {
+                    if !paste.is_empty() { let _ = typed.send(paste.replace("STATE", param(url, "state")).replace("http://localhost:1455/auth/callback", param(url, "redirect_uri"))) }
+                    (url.clone(), browse(url, visits))
+                }
+                _ => ("", Vec.new<str>()),
+            }
+        }
+        let said = provide { Desk.InTurn([answer.clone()], asked, std.sys.Clock.now()), Person.Elsewhere(errands, typed) } {
+            try {
+                let login = codex_browser_login(4_000, stop.token(), back)?
+                "in ${login.refresh} ${login.account}"
+            } catch {
+                GaveUp {} => "gave up",
+                Failed { why, .. } => why,
+            }
+        }
+        let (url, pages) = browser.join_ok()
+        (said, url, pages)
+    }
+    match move held {
+        .Some(porch) => porch.close(),
+        .None => (),
+    }
+    stop.close()
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move typed)
+    (said, url, std.sync.Channel.into_vec(move asked), pages)
+}
+
+test "the browser brings the code back, and hears how it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tokens = "{\"access_token\":\"${recorded_token()}\",\"refresh_token\":\"r\",\"expires_in\":60}"
+        let (said, url, asked, pages) = codex_page_trial(["PATH?code=old&state=old", "PATH?code=c%2F1&state=STATE"], "", false, (200, tokens.clone()))?
+        assert said == "in r acc-1" && pages[0].contains(" 400 ") && pages[1].contains(" 200 OK")
+        // The same page as pi's, but for what is new each time and who asks.
+        let (_, one) = recorded("pastes")[0]
+        let lines = text_at(one, "said").lines()
+        let theirs = lines.filter({ line => line.trim().starts_with("https://") })[0].trim().clone()
+        assert url.starts_with("https://auth.openai.com/oauth/authorize?") && theirs.starts_with("https://auth.openai.com/oauth/authorize?")
+        for name in ["response_type", "client_id", "scope", "code_challenge_method", "id_token_add_organizations", "codex_cli_simplified_flow"] {
+            std.test.assert_eq_str(name, param(url, name), param(theirs, name))
+            assert !param(url, name).is_empty()
+        }
+        assert param(theirs, "redirect_uri") == CODEX_BACK && param(url, "originator") == "serum"
+        assert url.split("&").len() == theirs.split("&").len()
+        let form = asked[0][asked[0].find("grant_type") ?? 0..].clone()
+        assert field_in(form, "code") == "c/1" && field_in(form, "redirect_uri") == param(url, "redirect_uri") && proof_of(field_in(form, "code_verifier")) == param(url, "code_challenge")
+
+        let (no, _, none, page) = codex_page_trial(["PATH?error=access_denied&state=STATE"], "", false, (200, tokens.clone()))?
+        assert no == "access_denied" && none.is_empty() && page[0].contains(" 400 ")
+        let (bad, _, _, sorry) = codex_page_trial(["PATH?code=c&state=STATE"], "", false, (400, "{\"error\":\"invalid_grant\"}"))?
+        assert bad.contains("token exchange failed with status 400") && sorry[0].contains(" 502 ")
+    }
+}
+
+test "what is pasted is read as pi reads it, also when another program has the port" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tokens = "{\"access_token\":\"${recorded_token()}\",\"refresh_token\":\"r\",\"expires_in\":60}"
+        let cases = recorded("pastes")
+        assert cases.len() == 7
+        for (name, one) in cases {
+            for taken in [true, false] {
+                let (said, url, asked, _) = codex_page_trial([], text_at(one, "pasted"), taken, (200, tokens.clone()))?
+                if member(one, "exit").as_u64() == .Some(0) {
+                    std.test.assert_eq_str(name, said, "in r acc-1")
+                    assert asked.len() == 1 && asked[0].contains("&code=code-1&") && !param(url, "state").is_empty()
+                } else {
+                    std.test.assert_msg(asked.is_empty() && text_at(one, "said").ends_with(": $said"), "$name: $said")
+                }
+            }
+        }
+    }
+}
+
+test "a login of Codex is renewed with pi's form, and its account is in the token" {
+    provide { std.sys.Host } {
+        for (_, one) in recorded("renewals") {
+            std.test.assert_eq_str("form", "$CODEX_TOKENS ${codex_renewal(AccountLogin { refresh: "old-refresh" })}", asked_in(one)[0])
+        }
+        let token = recorded_token()
+        let good = codex_tokens(200, "{\"access_token\":\"$token\",\"refresh_token\":\"r\",\"expires_in\":60}", 1_000)?
+        assert good.ends_at == 61_000 && good.account == "acc-1"
+        let over = try codex_tokens(400, r#"{"error":{"code":"refresh_token_reused"}}"#, 0)
+        assert over is .Err(NoTokens { code, .. }) && code == "refresh_token_reused"
+        for bad in ["", "a.b.c", "a.b", "a.e30.c"] { assert codex_account_in(bad).is_empty() }
+    }
+}

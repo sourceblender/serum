@@ -17,7 +17,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
-- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`. Signing in to it comes later.
+- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
+- Sign in to GitHub Copilot: `serum auth login github-copilot` or `/login`, also at your company's GitHub Enterprise. Serum
+  shows a code, turns on the models that your plan leaves undecided, and lists only those that the plan has.
 - iTerm2 shows pictures between the text in regular mode, also those that extensions draw.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
@@ -30,6 +32,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
   `/login`. Serum shows a code to enter in a browser on any device, and renews the login by itself.
+- OpenAI Codex is a provider, for a ChatGPT Plus or Pro plan: `serum auth login openai-codex` or `/login`, in the browser or with a
+  code (`--no-browser`). It has GPT-5.6 and GPT-6 models and needs no API key.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
@@ -90,6 +94,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- While a failed request waits to be made again, the chat counts down and says which keys stop it. It showed the error with a stray
+  `\n` in it. Compaction and branch summaries say how to stop them too.
 - An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
   the first update in place of the result.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,

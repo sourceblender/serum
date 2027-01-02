@@ -1,0 +1,204 @@
+/// Signing in to OpenAI Codex with a ChatGPT plan, in the browser or with a code (pi `ai/src/auth/oauth/openai-codex.ts`).
+namespace serum.mcp
+
+const CODEX_PAGE: str = "https://auth.openai.com/oauth/authorize"
+pub const CODEX_TOKENS: str = "https://auth.openai.com/oauth/token"
+/// Where the browser is sent back to. OpenAI knows no other address for this app, so the port can't be another one.
+const CODEX_BACK: str = "http://localhost:1455/auth/callback"
+const CODEX_SCOPES: str = "openid profile email offline_access"
+const CODEX_CODES: str = "https://auth.openai.com/api/accounts/deviceauth/usercode"
+const CODEX_CODE_STATE: str = "https://auth.openai.com/api/accounts/deviceauth/token"
+const CODEX_CODE_PAGE: str = "https://auth.openai.com/codex/device"
+const CODEX_CODE_BACK: str = "https://auth.openai.com/deviceauth/callback"
+const CODEX_CODE_SECONDS: f64 = 900.0
+/// Where the account is in a token.
+const CODEX_CLAIM: str = "https://api.openai.com/auth"
+
+/// Waits for the person to allow it in the browser. When another program has the port, such as OpenAI's own Codex, the
+/// address or the code has to be pasted. Nothing is saved here. `back` is for tests.
+pub fn codex_browser_login(limit_ms: u64, stop: std.tasks.CancelToken, back: str = CODEX_BACK) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let ends = std.sys.Clock.now() + limit_ms * 1_000_000
+    try {
+        let (verifier, state) = (random_text()?, random_text()?)
+        let awaited = Awaited { redirect: back.clone(), state: state.clone(), takes_code: true }
+        let page = codex_page(back, state, proof_of(verifier))
+        let opened = try open_door(OAuth { callback_url: back.clone() }, 0)
+        match move opened {
+            .Ok(porch) => {
+                defer porch.close()
+                Person.show(page)
+                let arrival = {
+                    defer Person.done()
+                    porch.wait(awaited, ends, stop)?
+                }
+                let done = try codex_finish(arrival.code, verifier, back, stop)
+                let is_stopped = stop.is_cancelled()
+                arrival.tell(match done {
+                    _ if is_stopped => "it was cancelled in Serum",
+                    .Ok(_) => "",
+                    .Err(Failed { why, .. }) => why.clone(),
+                })
+                if is_stopped { fail GaveUp {} }
+                done?
+            }
+            .Err(_) => {
+                Person.show(page)
+                let code = {
+                    defer Person.done()
+                    wait_for_paste(awaited, ends, stop)?
+                }
+                codex_finish(code, verifier, back, stop)?
+            }
+        }
+    } catch {
+        GaveUp {} => fail GaveUp {},
+        // What is cut short by Ctrl+C fails in many ways.
+        Failed { reason, why, is_passing, .. } => if stop.is_cancelled() { fail GaveUp {} } else { fail Failed { reason, why, is_passing } },
+    }
+}
+
+/// Shows a code, and waits until the person entered it at OpenAI. Nothing is saved here.
+pub fn codex_code_login(stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    try {
+        let reply = codex_post(CODEX_CODES, [("client_id", CODEX_APP)], stop)?
+        if reply.status == 404 {
+            fail broken("OpenAI Codex device code login is not enabled for this server. Use browser login or verify the server URL.")
+        }
+        if !is_fine(reply) { fail broken(codex_refusal("device code request", reply)) }
+        let said = json_in(reply.body)
+        let (device, code, pace) = (text_at(said, "device_auth_id"), text_at(said, "user_code"), seconds_in(member(said, "interval")))
+        if device.is_empty() || code.is_empty() || pace.is_none() { fail broken("Invalid OpenAI Codex device code response") }
+        Person.show_code(CODEX_CODE_PAGE, code)
+        defer Person.done()
+        let (given, verifier) = wait_for_code<(str, str)>(CodePace { interval: pace, expires_in: .Some(CODEX_CODE_SECONDS) }, stop) {
+            match try codex_post(CODEX_CODE_STATE, [("device_auth_id", device.clone()), ("user_code", code.clone())], stop) {
+                .Ok(reply) => codex_code_state(reply),
+                .Err(failed) => CodeState.Over(failed.clone()),
+            }
+        }?
+        codex_finish(given, verifier, CODEX_CODE_BACK, stop)?
+    } catch {
+        GaveUp {} => fail GaveUp {},
+        Failed { reason, why, is_passing, .. } => if stop.is_cancelled() { fail GaveUp {} } else { fail Failed { reason, why, is_passing } },
+    }
+}
+
+fn codex_page(back: str, state: str, proof: str) -> str {
+    let fields: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", CODEX_APP),
+        ("redirect_uri", back.clone()),
+        ("scope", CODEX_SCOPES),
+        ("code_challenge", proof.clone()),
+        ("code_challenge_method", "S256"),
+        ("state", state.clone()),
+        ("id_token_add_organizations", "true"),
+        ("codex_cli_simplified_flow", "true"),
+        ("originator", "serum"),
+    ]
+    "$CODEX_PAGE?${form_of(fields)}"
+}
+
+fn codex_post(url: str, fields: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {
+    let body = std.json.Value.Null
+    for (name, text) in fields { body = with_default(body, name, text) }
+    Desk.send(Ask { url: url.clone(), headers: [("accept", "application/json"), ("content-type", "application/json")], body: body.encode(), limit_ms: DESK_MS * 2 }, stop)?
+}
+
+/// What OpenAI says of a code that is being waited for: the code for the tokens, and the proof that goes with it.
+fn codex_code_state(reply: Reply) -> CodeState<(str, str)> {
+    let said = json_in(reply.body)
+    if is_fine(reply) {
+        let (code, verifier) = (text_at(said, "authorization_code"), text_at(said, "code_verifier"))
+        return if code.is_empty() || verifier.is_empty() { CodeState.Over(broken("Invalid OpenAI Codex device auth token response")) } else { CodeState.Done((code, verifier)) }
+    }
+    if reply.status == 403 || reply.status == 404 { return CodeState.Pending }
+    match codex_error(said) {
+        "deviceauth_authorization_pending" => CodeState.Pending,
+        "slow_down" => CodeState.SlowDown(.None),
+        _ => CodeState.Over(broken(codex_refusal("device auth", reply))),
+    }
+}
+
+/// Trades the code for tokens.
+fn codex_finish(code: str, verifier: str, back: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, std.sys.Clock } fails { Failed } {
+    let form = form_of([("grant_type", "authorization_code"), ("client_id", CODEX_APP), ("code", code.clone()), ("code_verifier", verifier.clone()), ("redirect_uri", back.clone())])
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    let reply = Desk.send(Ask { url: CODEX_TOKENS, headers, body: form, limit_ms: DESK_MS * 2 }, stop)?
+    codex_tokens(reply.status, reply.body, unix_ms(), "exchange") catch { NoTokens { why, .. } => fail broken(why) }
+}
+
+/// The form that asks for the next tokens of `login`.
+pub fn codex_renewal(login: AccountLogin) -> str {
+    form_of([("grant_type", "refresh_token"), ("refresh_token", login.refresh.clone()), ("client_id", CODEX_APP)])
+}
+
+/// The tokens in an answer, with the account that they are for. `what` they were asked for.
+pub fn codex_tokens(status: u16, body: str, now_ms: u64, what: str = "refresh") -> AccountLogin fails { NoTokens } {
+    let (reply, said) = (Reply { status, body: body.clone() }, json_in(body))
+    if !is_fine(reply) { fail NoTokens { code: codex_error(said), why: codex_refusal("token $what", reply) } }
+    let (access, refresh, seconds) = (text_at(said, "access_token"), text_at(said, "refresh_token"), member(said, "expires_in").as_f64())
+    if access.is_empty() || refresh.is_empty() || seconds.is_none() { fail NoTokens { why: "OpenAI Codex token $what response missing fields" } }
+    let account = codex_account_in(access)
+    if account.is_empty() { fail NoTokens { why: "Failed to extract accountId from token" } }
+    AccountLogin { access, refresh, ends_at: now_ms + whole_ms(seconds ?? 0.0), account }
+}
+
+/// The ChatGPT account that `token` is for. Empty when it names none.
+pub fn codex_account_in(token: str) -> str {
+    let parts = token.split(".")
+    if parts.len() != 3 { return "" }
+    let claims = json_in(std.text.from_utf8_lossy(unpacked(parts[1].replace("+", "-").replace("/", "_").replace("=", "")).view_of()))
+    text_at(member(claims, CODEX_CLAIM), "chatgpt_account_id")
+}
+
+/// OpenAI's own word for what is wrong: the error itself, or a member of it.
+fn codex_error(said: std.json.Value) -> str {
+    let inner = text_at(member(said, "error"), "code")
+    if inner.is_empty() { text_at(said, "error") } else { inner }
+}
+
+/// Why OpenAI said no, in its own short words. What else is in the answer may be a secret.
+fn codex_refusal(what: str, reply: Reply) -> str {
+    let detail = key_trouble(json_in(reply.body))
+    "OpenAI Codex $what failed with status ${reply.status}${if detail.is_empty() { "" } else { ": $detail" }}"
+}
+
+/// A number of seconds, which OpenAI also writes as a text.
+fn seconds_in(value: std.json.Value) -> Option<f64> {
+    let number = match value.as_str() {
+        .Some(text) => std.num.parse_f64(text.trim()) ?? -1.0,
+        .None => value.as_f64() ?? -1.0,
+    }
+    if number >= 0.0 && number.is_finite() { .Some(number) } else { .None }
+}
+
+/// For when the browser can't come back here by itself.
+fn wait_for_paste(awaited: Awaited, ends: u64, stop: std.tasks.CancelToken) -> str needs { Person, std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    loop {
+        if is_over(ends, stop) { fail GaveUp {} }
+        match Person.pasted() {
+            .Nothing => std.sys.Clock.sleep(std.time.millis(DOOR_LOOK_MS)),
+            .GaveUp => fail GaveUp {},
+            .Line { text } => return read_pasted(text, awaited)?.0,
+        }
+    }
+}
+
+/// The code in what was pasted: an address with it, `code#state`, `code=…&state=…`, or the code alone.
+fn code_pasted(text: str, state: str) -> str fails { Failed } {
+    let given = address(text)
+    let (code, other) = if given.is_some() {
+        (field_in(query_in(given), "code"), field_in(query_in(given), "state"))
+    } else if text.contains("#") {
+        let parts = text.split("#")
+        (parts[0].clone(), parts[1].clone())
+    } else if text.contains("code=") {
+        (field_in(text, "code"), field_in(text, "state"))
+    } else {
+        (text.clone(), "")
+    }
+    if !other.is_empty() && other != state { fail broken("State mismatch") }
+    if code.is_empty() { fail broken("Missing authorization code") }
+    code
+}

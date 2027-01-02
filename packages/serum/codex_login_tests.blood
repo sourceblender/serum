@@ -1,0 +1,119 @@
+/// Tests for everything that meets a login of OpenAI Codex (pi `coding-agent/test/auth-login.test.ts` and
+/// `ai/test/openai-codex-oauth.test.ts`). OpenAI is pretended.
+namespace serum
+
+/// Made up. It says that the account is `acc-1`.
+const CODEX_TOKEN: str = "eyJhbGciOiAibm9uZSJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOiB7ImNoYXRncHRfYWNjb3VudF9pZCI6ICJhY2MtMSJ9fQ.bWFkZS11cA"
+
+fn codex_login(left_ms: i64) -> str needs { std.sys.Clock } {
+    "{\"openai-codex\":{\"type\":\"oauth\",\"access\":\"$CODEX_TOKEN\",\"refresh\":\"r1\",\"expires\":${serum.agent.now_ms() + left_ms},\"accountId\":\"acc-1\"}}"
+}
+
+/// What `serum auth login openai-codex` says when the address that the browser ends up at is pasted.
+fn codex_pasted() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let page = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move page)
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.signer.Signer.None, Hands.AtPlanPage("", page), serum.mcp.Log.Nowhere, serum.mcp.Web.Guarded, serum.mcp.Desk.Simple, Config.Env, serum.ai.Fetch.Offline } {
+        let code = run_auth(log_in(CODEX))?
+        "$code ${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}"
+    }
+}
+
+test "Codex is signed in to in the browser, or with a code where there is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-codex")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), ".serum/agent/auth.json")
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let done = "Logged in to OpenAI Codex. Credentials saved to $path\n"
+            let said = codex_pasted()?
+            for want in ["0 ", "Sign in to OpenAI Codex in your browser:\nhttps://auth.openai.com/oauth/authorize?response_type=code&client_id=", "\nTo use \"Device code login (headless)\" instead, run \"serum auth login openai-codex --no-browser\"\n", done.clone()] {
+                std.test.assert_msg(said.contains(want), said)
+            }
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+            let entry = std.json.Value.parse(std.sys.Fs.read_text(path)?)?.get(CODEX) ?? std.json.Value.Null
+            let ends = (entry.get("expires") ?? std.json.Value.Null).as_i64() ?? 0
+            std.test.assert_eq_str("entry", entry.encode(), "{\"type\":\"oauth\",\"access\":\"$CODEX_TOKEN\",\"refresh\":\"rt-1\",\"expires\":$ends,\"accountId\":\"acc-1\",\"origins\":[\"https://chatgpt.com\"]}")
+            std.test.assert_eq_str("out", auth_says(log_out(CODEX), [])?, "0 Logged out of OpenAI Codex.\n")
+
+            std.test.assert_eq_str("code", auth_says(no_browser(CODEX), ["x"])?, "0 <OpenAI Codex: https://auth.openai.com/codex/device AB-12>\nSelect OpenAI Codex login method: Device code login (headless)\n$done")
+            let by_key = AuthCommand.Login(AuthLoginArgs { provider: CODEX, api_key: true, no_browser: false })
+            std.test.assert_eq_str("key", auth_says(by_key, ["x"])?, "1 OpenAI Codex has no API key login. Omit --api-key to sign in.\n")
+        }
+    }
+}
+
+test "the chat asks which way to sign in to Codex" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-codex-chat")?
+        defer { let _ = try home.close() }
+        let said = std.text.join(login_talk(home.path(), [.LogIn(CODEX)], [.Some(.Chosen(CODEX_BY_CODE)), .None])?, "|")
+        for want in [CODEX_METHOD, CODEX_BY_PAGE, "https://auth.openai.com/codex/device\nEnter code: AB-12", "Logged in to OpenAI Codex. Credentials saved to ~/.serum/agent/auth.json"] { std.test.assert_msg(said.contains(want), said) }
+        // There is no key to ask for.
+        assert !said.contains(BY_KEY)
+        let left = std.text.join(login_talk(home.path(), [.LogIn(CODEX)], [.Some(.Cancelled)])?, "|")
+        std.test.assert_msg(left.contains(LOGIN_STOPPED) && !left.contains("Enter code"), left)
+    }
+}
+
+test "a login of Codex is renewed, and goes nowhere but to ChatGPT" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(plan) = plan_of(CODEX) else { std.test.assert_msg(false, "no plan"); return }
+        // None of the marks is in another one, or the wrong login would be sent.
+        for one in plans() { assert plan_in(["Bearer ${one.mark()}"]) == .Some(one.clone()) }
+        let (token, asked, file) = code_renewal(plan, codex_login(0), 200, "{\"access_token\":\"$CODEX_TOKEN\",\"refresh_token\":\"r2\",\"expires_in\":900}")?
+        assert token == CODEX_TOKEN && asked.len() == 1 && asked[0].url == "https://auth.openai.com/oauth/token" && file.contains("\"refresh\":\"r2\"") && file.contains("\"accountId\":\"acc-1\"")
+        let (over, _, same) = code_renewal(plan, codex_login(0), 400, r#"{"error":{"code":"refresh_token_expired"}}"#)?
+        std.test.assert_eq_str("over", over, "no: Your OpenAI Codex login has ended. Log in again with serum auth login openai-codex.")
+        assert same.contains("\"r1\"")
+        // A token that names no account is of no use, so the old login stays.
+        let (odd, _, kept) = code_renewal(plan, codex_login(0), 200, r#"{"access_token":"a","refresh_token":"r2","expires_in":900}"#)?
+        assert odd.contains("Failed to extract accountId from token") && kept.contains("\"r1\"")
+
+        let home = std.r#test.TempDir.with_prefix("serum-codex-send")?
+        defer { let _ = try home.close() }
+        std.sys.write_text(std.path.join(home.path(), "auth.json"), codex_login(900_000))?
+        provide { serum.ai.Fetch.Offline } {
+            for url in ["https://api.openai.com/v1/x", "https://chatgpt.com.example.com/x", "http://chatgpt.com/x"] {
+                let _ = login_for([plan.mark()], url, home.path(), .None) catch { NoToken { why } => { assert why.starts_with("An OpenAI Codex login is only good at https://chatgpt.com, and this request goes to "); continue } }
+                std.test.assert_msg(false, "the login went to $url")
+            }
+        }
+    }
+}
+
+/// Notes the address, who pays and whether the token is there, and sends nothing.
+layer serum.ai.Wire.Payer(heard: std.sync.Channel<str>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let socket = match request.socket { .Some(ask) => ask.account.clone(), .None => "" }
+        let _ = heard.send("${request.url} ${header_of(request.headers, "chatgpt-account-id")} $socket ${header_of(request.headers, "authorization") == "Bearer $CODEX_TOKEN"}")
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "a question to a model of Codex carries the token and its account" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-codex-ask")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), codex_login(900_000))?
+        let environment = std.sys.EnvMap.from([("HOME", home.path().clone())])?
+        let heard: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move events)
+        let sink = events.sink()
+        let keys = std.sync.Shared.new_mutex(SaidKeys {})
+        defer std.sync.Shared.release_mutex(move keys)
+        provide { std.sys.Env.Fixed(environment), serum.ai.Fetch.Offline, serum.ai.Wire.Payer(heard) } {
+            provide { Wire.LoggedIn(folder) } {
+                if run_model_named(LiteLLMConfig {}, CODEX, "gpt-6.2-sol") is .Some(there) {
+                    let _ = ask_chat_model(there.config, keys, there.model, serum.ai.TranscriptContext { messages: [] }, serum.ai.RequestOptions {}, sink)
+                }
+            }
+        }
+        std.sync.Sink.release(move sink)
+        let sent = std.sync.Channel.into_vec(move heard)
+        std.test.assert_msg(sent == ["https://chatgpt.com/backend-api/codex/responses acc-1 acc-1 true"].to_vec(), std.text.join(sent, "|"))
+    }
+}
