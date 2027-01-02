@@ -206,10 +206,10 @@ See [README.md](README.md) for how to read and update a row.
 | T176 | matched | Colors render as truecolor when available, otherwise as the nearest of 256 colors; OKLCH is gamut-mapped to sRGB. | themes.md:70 | ca/theme-detection, tui/colors | themes/color_tests "a color finds the same one among 256 as in pi", "colors are read, converted and mixed as in pi"; serum/chat_theme_tests "with true color turned off, a theme only uses the terminal's 256 colors" |
 | T177 | matched | `export` overrides page and panel backgrounds in HTML exports, with OKHSL converted to hex; when omitted they derive from `userMessageBg`. | themes.md:70, themes.md:102 | ca/theme-export | `export_colors_tests "export colors: a page has the ones that pi gives it"`, `"export colors: a theme file brings nothing but colors into the page"` |
 | T178 | matched | Invalid theme files are reported at startup and on `/reload`. | themes.md:70 | ca/resource-loader-theme | `chat_theme_tests`; after `/reload` tried in a terminal |
-| T179 | todo | Color tokens cover interface, selection and fullscreen, messages, tools, Markdown, diffs, syntax, editor modes and HTML export. | themes.md:102 | ca/config-schemas, ca/syntax-highlight, ca/scrollbar-theme | Messages, tools, Markdown and syntax use them. Scrollbar and search covered by T180–181. Selection still needs work. |
+| T179 | todo | Color tokens cover interface, selection and fullscreen, messages, tools, Markdown, diffs, syntax, editor modes and HTML export. | themes.md:102 | ca/config-schemas, ca/syntax-highlight, ca/scrollbar-theme | Messages, tools, Markdown and syntax use them. The editor, selection, scrollbar and search don't yet |
 | T180 | matched | `scrollbarTrack` falls back to `muted` and `scrollbarThumb` to `text`. | themes.md:102 | ca/scrollbar-theme | `viewport_colors_tests.blood` and paired Pi and Serum PTYs with explicit and omitted colors, comparing rendered RGB values. |
 | T181 | matched | `searchMatchBg` falls back to `selectedBg` and `searchMatchText` to `text`. | themes.md:102 | ca/scrollbar-theme | `viewport_colors_tests.blood` and paired Pi and Serum PTYs with explicit and omitted colors, comparing rendered RGB values. |
-| T182 | todo | `thinkingMax` falls back to `thinkingXhigh`. | themes.md:102 | ca/max-thinking | `packages/themes` does it; nothing in the chat shows it yet |
+| T182 | matched | `thinkingMax` falls back to `thinkingXhigh`. | themes.md:102 | ca/max-thinking | `prompt_border_tests.blood`. The prompt border uses the legacy xhigh color when max is omitted, as in Pi max-thinking. |
 | T183 | matched | Project themes load from `.pi/themes/` only after the project is trusted. | themes.md:132 | ca/resource-loader | `chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's"` |
 | T184 | matched | Themes also load from the `themes` setting and from Pi packages. | themes.md:132 | ca/resource-loader, ca/package-manager | `resources/themes_tests`: a dozen setups with what pi finds in them |
 | T185 | matched | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | `themes/library_tests "the first theme of a name counts, and the others are reported"`, `chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's"` |
@@ -283,7 +283,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T237 | todo | `@` starts a fuzzy file search that respects regex characters literally, includes hidden paths but not `.git`, follows symlinks and ranks directories first. | - | tui/autocomplete | needs `fd`; README: packages/tui/README.md CombinedAutocompleteProvider |
+| T237 | matched | `@` starts a fuzzy file search that respects regex characters literally, includes hidden paths but not `.git`, follows symlinks and ranks directories first. | - | tui/autocomplete | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. The same files in the same order for seven searches. Needs `fd` |
 | T238 | matched | Accepting an `@` item inserts the plain path without `@`, quoting paths with spaces, and keeps searching inside a chosen directory. | - | tui/editor, tui/autocomplete | Paired PTYs in `parity/reconcile_terminal.py` check @two and a quoted filename. Directory continuation in `prompt_completion_tests.blood`. |
 | T239 | matched | Tab completes file paths, including `./`, absolute, quoted and wrapped ones; a single match is applied at once. | - | tui/autocomplete, tui/editor | Paired PTYs check Enter after typed paths and Tab-completed folders. Unit tests check filtering after Tab. Absolute, quoted and wrapped paths in `completion_tests.blood` and `prompt_completion_tests.blood`. |
 | T240 | matched | Autocomplete works after CJK punctuation and ignores email addresses. | - | tui/autocomplete, tui/editor | CJK punctuation and email cases in `completion_tests.blood`. Paired PTYs check file suggestions. |
@@ -304,7 +304,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T250 | todo | Resuming a session whose folder is gone offers to fork it into, or continue it from, the current folder. | - | ca/interactive-mode-resume-missing-cwd | - |
 | T251 | matched | The tree screen starts at the nearest visible ancestor of the current point, searches by typing, and resets folds on search or filter change. | - | ca/tree-selector | - |
 | T252 | todo | Navigating the tree to a user message puts its text back in the editor; navigation is refused during compaction and aborts an active response first. | - | ca/interactive-mode-tree-navigation, ca/agent-session-tree-navigation, ca/suite/regressions/9178-tree-during-compaction | Prompt restoration works. The picker is available between responses. |
-| T253 | todo | The provider sign-in picker shows whether each provider is configured by stored key, environment, models.json or OAuth, with preferred partners first. | - | ca/oauth-selector | - |
+| T253 | matched | The provider sign-in picker shows whether each provider is configured by stored key, environment, models.json or OAuth, with preferred partners first. | - | ca/oauth-selector | `login_states_tests`, as M4; side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Radius isn't a provider of Serum's yet |
 | T254 | todo | Device-code sign-in opens the verification page and copies the code after confirmation, and still works by hand if both fail. | - | ca/login-dialog-device-code | needs a provider account |
 | T255 | todo | Sign-in dialogs keep earlier answers and instructions visible when a later prompt appears. | - | ca/suite/regressions/5433-extension-oauth-prompt-input | - |
 | T256 | todo | The Hugging Face search in `/llama` keeps the browsed model selected and accepts a typed owner/repository. | - | ca/llama-ui | - |
@@ -323,13 +323,13 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T261 | todo | Only changed rows are rewritten, and large updates are split without changing the output. | - | tui/tui-render, ca/edit-tool-no-full-redraw | README: updates are wrapped in synchronized output (CSI 2026) |
-| T262 | todo | Content that shrinks or empties leaves no stale rows. | - | tui/tui-render, tui/tui-shrink | - |
+| T262 | matched | Content that shrinks or empties leaves no stale rows. | - | tui/tui-render, tui/tui-shrink | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. A menu that closes leaves the screen as it was |
 | T263 | todo | A changed terminal width or height triggers a full redraw; in Termux height changes do not. | - | tui/tui-render | - |
 | T264 | todo | Width measuring handles ANSI, tabs (3 columns), emoji, flags, CJK, Thai, Lao, Indic and Myanmar text. | tui.md:20 | tui/visible-width, tui/truncate-to-width, tui/tab-width, tui/regression-regional-indicator-width, tui/slice-graphemes | - |
 | T265 | todo | Truncating and slicing keep styles, close links and never split a character. | tui.md:20 | tui/truncate-to-width, ca/truncate-to-width, tui/slice-graphemes, tui/regression-slice-by-column-ansi-order, ca/truncate-surrogates | - |
 | T266 | todo | Wrapping keeps colors, backgrounds and OSC 8 links across line breaks. | tui.md:20 | tui/wrap-ansi | - |
 | T267 | todo | Terminal size falls back to `COLUMNS` and `LINES`, and refreshing it after resume tolerates refused signals. | - | tui/terminal, tui/regression-sigwinch-kill-eacces | - |
-| T268 | todo | Tool output is stripped of ANSI control sequences, including ones split across chunks. | - | ca/ansi-utils | - |
+| T268 | todo | Tool output is stripped of ANSI control sequences, including ones split across chunks. | - | ca/ansi-utils | Serum shows the sequences as text (`\e[31m`) in tool output. `!` commands are clean |
 
 ## Markdown
 
@@ -356,9 +356,9 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T282 | todo | A reply cut off by the output limit shows a neutral truncation note. | - | ca/assistant-message | - |
 | T283 | todo | Tool results are collapsed to a preview until expanded; tools without a renderer show arguments and text. | tui.md:180 | ca/tool-execution-component | Bash command and read, write, and edit paths appear on live and restored tool rows. Collapsing and other argument displays are pending. |
 | T284 | todo | Tool calls render while their arguments are still streaming. | tui.md:180 | ca/tool-execution-component, ca/code-highlighter | - |
-| T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | - |
+| T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | The output is live. The times are missing |
 | T286 | todo | The read tool shows its line range, and reads of skills, AGENTS.md and Pi docs are compact. | - | ca/tool-execution-component, ca/read-line-range-display | - |
-| T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | - |
+| T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | Serum only says how many blocks it replaced |
 | T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | Serum shows script, calls, output and live/final time. Model cost remains. |
 | T289 | matched | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/mcp_rows_tests "mcp rows: a saved call has its server's name and its arguments, without the server"; the same session in pi 1.12.0 and Serum in a terminal |
 | T290 | todo | Extensions can override a built-in tool's renderer and inherit the parts they leave out. | - | ca/tool-execution-component, ca/tool-renderer-examples | - |
@@ -385,10 +385,10 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T303 | matched | The footer shows the folder (home as `~`), git branch and session name, cut to the width. | - | ca/footer-width, ca/footer-data-provider | serum/footer_tests |
-| T304 | todo | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | WSL polls extra under /mnt/<drive>; polling not seen in tests |
+| T304 | todo | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | Worktrees work. The line keeps the branch the chat started with until the next answer |
 | T305 | matched | The footer shows token totals, cache hit rate, cost, context use, model and thinking level. | - | ca/footer-width | cost includes summaries and tool results. serum/footer_tests |
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
-| T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
+| T307 | matched | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Serum has one line for them, below the prompt |
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
 | T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
 | T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
