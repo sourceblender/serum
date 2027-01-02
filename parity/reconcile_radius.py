@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Run the same pi-messages credit transitions in two real chats, with a loopback provider."""
-import fcntl, http.server, json, os, pty, re, select, signal, struct, sys, tempfile, termios, threading, time
+"""Run the same pi-messages credit transitions in two real chats, and over RPC, with a loopback provider."""
+import fcntl, http.server, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
 REPLY = json.loads(Path("packages/serum/test_data/pi_own_protocol.jsonl").read_text().splitlines()[0])["sse"]
@@ -8,7 +8,7 @@ POOLS = ["plan", "payg", "payg", "plan", None]
 WARNING = "Your Radius membership credits have been used up."
 
 
-def run(binary, extension=False, switch=False):
+def run(binary, extension=False, switch=False, rpc=False):
     pools = POOLS[:2] if switch else POOLS
     asked = []
 
@@ -41,6 +41,10 @@ def run(binary, extension=False, switch=False):
             folder = agent / "extensions"
             folder.mkdir()
             (folder / "listen.ts").write_text('export default pi => { pi.on("after_provider_response", () => {}); }')
+        if rpc:
+            talk(binary, path, env, pools, switch)
+            server.shutdown()
+            return
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(path)
@@ -91,6 +95,39 @@ def run(binary, extension=False, switch=False):
             server.shutdown()
 
 
+def talk(binary, path, env, pools, switch):
+    """One prompt for each pool, as an RPC client sends them. With `switch`, in a new session from the second on."""
+    with subprocess.Popen([binary, "--mode", "rpc", "--model", "fixture/m", "--no-session"], cwd=path, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        limit = threading.Timer(40, child.kill)
+        limit.start()
+
+        def until(command, kind):
+            child.stdin.write(json.dumps(command) + "\n")
+            child.stdin.flush()
+            told = []
+            for line in child.stdout:
+                event = json.loads(line)
+                if event["type"] == "extension_ui_request" and event["method"] == "notify":
+                    told.append((event["notifyType"], event["message"]))
+                if event["type"] == kind:
+                    return told
+            raise AssertionError((binary, command, "no answer"))
+
+        try:
+            for i, pool in enumerate(pools):
+                if switch and i == 1:
+                    until({"type": "new_session"}, "response")
+                told = until({"type": "prompt", "message": "hello"}, "agent_settled")
+                due = not switch and i > 0 and pools[i - 1:i + 1] == ["plan", "payg"]
+                assert [kind for kind, _ in told] == (["warning"] if due else []), (binary, i, told)
+                assert all(text.startswith(WARNING) for _, text in told), (binary, told)
+                print(Path(binary).name, "rpc", "new session" if switch and i else pool, told)
+        finally:
+            limit.cancel()
+            child.kill()
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit("usage: python3 parity/reconcile_radius.py SERUM PI")
@@ -98,3 +135,5 @@ if __name__ == "__main__":
         run(os.path.abspath(name))
         run(os.path.abspath(name), extension=True)
         run(os.path.abspath(name), switch=True)
+        run(os.path.abspath(name), rpc=True)
+        run(os.path.abspath(name), switch=True, rpc=True)

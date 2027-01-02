@@ -111,6 +111,20 @@ serum -p --model openai-codex/gpt-6.2-sol "hi"
 - serum has no app ID of its own here either and uses pi's, which is the one of OpenAI's Codex. nobody has signed in with a real
   plan yet.
 
+a GitHub Copilot plan works as well:
+
+```sh
+serum auth login github-copilot        # enter for github.com, or your company's, such as company.ghe.com
+```
+
+- serum shows a code for GitHub's page, like above. the login is renewed before it ends, and the list of models with it.
+- `/model` shows the models that your plan has. signing in turns on the ones that you never decided about, as pi does. **that changes
+  your account's settings at GitHub.** the ones that you or your company turned off stay off.
+- requests go to the address that GitHub gives for your plan, and nowhere else.
+- to GitHub, serum looks like Copilot's extension for VS Code, as pi does. GitHub's page may name that one.
+- while you're signed in, `COPILOT_GITHUB_TOKEN` isn't used.
+- nobody has signed in with a real plan yet. we compared it with pi's sign-in, against a pretend GitHub.
+
 in the chat, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
 what is saved and forgets the one you pick. next to each provider it says how it stands: `✓` and where its key comes from,
 `• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
@@ -128,7 +142,7 @@ your default, or else the one the provider is known for. `/model` changes it. on
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
 - saving doesn't try the key out. a llama.cpp server has to answer first, though. Vertex AI can't be saved yet, and only the
-  accounts of OpenRouter, OpenAI (ChatGPT and Codex), xAI and Kimi Code can be signed in to.
+  accounts of OpenRouter, OpenAI (ChatGPT and Codex), xAI, Kimi Code and GitHub Copilot can be signed in to.
 
 is a provider ready, and what is its key?
 
@@ -155,6 +169,7 @@ serum auth print-bearer-token --provider openrouter   # the same for a sign-in w
 | Cloudflare Workers AI | `cloudflare-workers-ai` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` |
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
 | Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
+| GitHub Copilot | `github-copilot` | `COPILOT_GITHUB_TOKEN` |
 | Google | `google` | `GEMINI_API_KEY` |
 | Google Vertex AI | `google-vertex` | `GOOGLE_CLOUD_API_KEY`, or a Google Cloud login (below) |
 | Groq | `groq` | `GROQ_API_KEY` |
@@ -380,7 +395,7 @@ an ordinary tool. for a server of yours that takes OpenAI's custom tools, set `"
 
 some models don't chat. a **decision model** (`"type": "classifier"`) answers typed questions: which of these, how much, yes or
 no, each with how sure it is. an **image model** (`"type": "image"`) makes pictures. serum knows Pi's built-in ones, from
-TypeSafe, OpenRouter, Cloudflare Workers AI, Vercel, OpenCode, OpenAI and Baseten. they're never in `/model`, as you can't talk
+TypeSafe, OpenRouter, Cloudflare Workers AI, Vercel, OpenCode, OpenAI, Baseten and GitHub Copilot. they're never in `/model`, as you can't talk
 with them.
 
 your own go in `models.json` too, next to the others:
@@ -575,7 +590,9 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 - with a `baseUrl` of its own, `radius` itself goes to that address, and so does `RADIUS_API_KEY`. that's how it is for every provider
   here. a key you saved with `/login` doesn't: save it again for the new address.
 - serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
-- signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
+- when your membership's credits run out and the model goes on with pay-as-you-go credits, serum says so once. the footer shows
+  `(sub)` or `(payg)`.
+- signing in with a browser isn't here yet.
 - `serum auth login radius` also adds Radius's own MCP server to the `mcp.json` for all your projects, and that server then uses
   the same login. if the file has that server already, it only gets the login, in place of a sign-in of its own. another server of
   yours that is called `radius` stays as it is. `/login radius` in the chat asks you first.
@@ -584,14 +601,13 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
 speaks `google-generative-ai` (`google-vertex` in its cloud), Mistral speaks `mistral-conversations`, Amazon speaks `bedrock-converse-stream`, and most of the others speak `openai-completions`. Vercel
-speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway three and
+speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway and GitHub Copilot three, and
 OpenCode all four, depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
 | `google-ai-ultra` | `google-interactions` |
-| `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
 the [models checklist](parity/models.md) has every
 row.
@@ -605,10 +621,10 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | Pi API | Implementation | In Serum |
 |---|---|---|
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
-| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
+| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode, Cloudflare and Copilot. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Yes, for OpenAI Codex, over a WebSocket or over HTTP with server-sent events. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel, Cloudflare and Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |

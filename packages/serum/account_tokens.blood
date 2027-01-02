@@ -24,6 +24,10 @@ const GROK: str = "xai"
 const KIMI: str = "kimi-coding"
 /// Where a login with a code was given out, in `auth.json`, if that isn't the usual place. Our own.
 const LOGIN_HOST: str = "oauthHost"
+/// What a login to Copilot says besides, as pi writes it.
+const LOGIN_COMPANY: str = "enterpriseUrl"
+const CHAT_IDS: str = "availableModelIds"
+const DECIDING_IDS: str = "availableClassifierModelIds"
 
 fn plans() -> Vec<Plan> {
     [
@@ -31,6 +35,8 @@ fn plans() -> Vec<Plan> {
         Plan { id: GROK, name: "xAI", origin: "https://api.x.ai" },
         Plan { id: KIMI, name: "Kimi Code", origin: "https://api.kimi.com" },
         Plan { id: CODEX, name: "OpenAI Codex", origin: "https://chatgpt.com" },
+        // Where it really goes is in the login. It's put in with the token.
+        Plan { id: serum.ai.COPILOT, name: "GitHub Copilot", origin: serum.ai.COPILOT_URL },
     ]
 }
 
@@ -58,18 +64,18 @@ struct NoToken {
 
 /// The login for `plan` in `folder`, good for `least_ms` at least. `stop` only ends the wait for another Serum: once the
 /// service has been asked, the old login is used up, and the new one has to be saved.
-fn plan_token(plan: Plan, folder: str, stop: Option<std.tasks.CancelToken>, least_ms: u64 = RENEW_BEFORE_MS) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { NoToken } {
+fn plan_token(plan: Plan, folder: str, stop: Option<std.tasks.CancelToken>, least_ms: u64 = RENEW_BEFORE_MS) -> serum.mcp.AccountLogin needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { NoToken } {
     let (name, command) = (plan.name.clone(), "serum auth login ${plan.id}")
     let file = key_file(folder)
     let before = saved_login(file, plan)?
     if before.ends_at > wall_ms() + least_ms {
-        return before.access
+        return before
     }
     let held = turn_to_renew(folder, stop, plan.id, name)?
     defer held.release()
     let now = saved_login(file, plan)?
     if now.ends_at > wall_ms() + least_ms {
-        return now.access
+        return now
     }
     let new = plan.renewed(now) catch {
         serum.mcp.NoTokens { code, why } => {
@@ -86,7 +92,7 @@ fn plan_token(plan: Plan, folder: str, stop: Option<std.tasks.CancelToken>, leas
     if kept.access.is_empty() {
         fail NoToken { why: "You have logged out of $name." }
     }
-    kept.access
+    kept
 }
 
 /// Asks the service for the next tokens of `now`.
@@ -101,6 +107,7 @@ fn Plan.renewed(plan: Plan, now: serum.mcp.AccountLogin) -> serum.mcp.AccountLog
         if answer.failure is .Some(why) { fail serum.mcp.NoTokens { why } }
         return serum.mcp.codex_tokens(answer.status, answer.body, wall_ms())?
     }
+    if plan.id == serum.ai.COPILOT { return copilot_renewed(now)? }
     let service = if plan.id == GROK { serum.mcp.CodeService.Xai } else {
         serum.mcp.kimi_at(now.host) catch { serum.mcp.Failed { why, .. } => fail serum.mcp.NoTokens { why } }
     }
@@ -119,6 +126,17 @@ fn Plan.renewed(plan: Plan, now: serum.mcp.AccountLogin) -> serum.mcp.AccountLog
         if answer.failure is .Some(why) { fail serum.mcp.NoTokens { why } }
         return service.tokens(answer.status, answer.body, wall_ms(), now.refresh)?
     }
+}
+
+/// A new token for Copilot, and the models that the plan has now.
+fn copilot_renewed(now: serum.mcp.AccountLogin) -> serum.mcp.AccountLogin needs { serum.ai.Fetch } fails { serum.mcp.NoTokens } {
+    let service = serum.mcp.CopilotService { editor: serum.ai.COPILOT_HEADERS.clone() }
+    let token = serum.ai.Fetch.get(serum.ai.FetchRequest { url: serum.mcp.copilot_tokens_at(now), headers: service.asks_with(now.refresh), limit_ms: RENEWAL_MS }, .None)
+    if token.failure is .Some(why) { fail serum.mcp.NoTokens { why } }
+    let login = serum.mcp.copilot_login(now, token.status, token.body)?
+    let list = serum.ai.Fetch.get(serum.ai.FetchRequest { url: "${serum.mcp.copilot_at(login)}/models", headers: service.lists_with(login.access), limit_ms: 5_000 }, .None)
+    if list.failure is .Some(why) { fail serum.mcp.NoTokens { why } }
+    serum.mcp.copilot_models(login, list.status, list.body)?
 }
 
 fn saved_login(file: serum.mcp.JsonFile, plan: Plan) -> serum.mcp.AccountLogin needs { std.sys.Fs } fails { NoToken } {
@@ -145,13 +163,23 @@ fn login_in(entry: std.json.Value) -> serum.mcp.AccountLogin {
         subject: serum.ai.field_text(entry, "subject") ?? "",
         host: serum.ai.field_text(entry, LOGIN_HOST) ?? "",
         account: serum.ai.field_text(entry, "accountId") ?? "",
+        company: serum.ai.field_text(entry, LOGIN_COMPANY) ?? "",
+        chat_models: ids_in(entry, CHAT_IDS),
+        deciding_models: ids_in(entry, DECIDING_IDS),
     }
+}
+
+/// The models named in an entry, if it has a list of names.
+fn ids_in(entry: std.json.Value, name: str) -> Option<Vec<str>> {
+    let list = entry.get(name) ?? std.json.Value.Null
+    let ids = serum.mcp.texts_in(entry, name)
+    if list.kind() == std.json.Kind.Array && ids.len() == list.len() { .Some(ids) } else { .None }
 }
 
 /// A login as pi writes it down. `origins` and `subject` are our own.
 fn account_entry(login: serum.mcp.AccountLogin, origins: Vec<str>) -> std.json.Value {
     let out = renewed_entry(std.json.Value.Null, login)
-    for (name, text) in [("clientId", login.client_id.clone()), ("subject", login.subject.clone()), (LOGIN_HOST, login.host.clone())] {
+    for (name, text) in [("clientId", login.client_id.clone()), ("subject", login.subject.clone()), (LOGIN_HOST, login.host.clone()), (LOGIN_COMPANY, login.company.clone())] {
         if !text.is_empty() {
             out = serum.mcp.with_member(out, name, .Some(json_of(std.json.encode(text))))
         }
@@ -166,6 +194,9 @@ fn renewed_entry(entry: std.json.Value, login: serum.mcp.AccountLogin) -> std.js
         parts.push(("scopes", std.json.encode(login.scopes)))
     }
     if !login.account.is_empty() { parts.push(("accountId", std.json.encode(login.account))) }
+    for (name, ids) in [(CHAT_IDS, login.chat_models.clone()), (DECIDING_IDS, login.deciding_models.clone())] {
+        if ids is .Some(ids) { parts.push((name.clone(), std.json.encode(ids))) }
+    }
     for (name, text) in parts {
         out = serum.mcp.with_member(out, name, .Some(json_of(text)))
     }
@@ -199,6 +230,18 @@ fn wall_ms() -> u64 needs { std.sys.Clock } {
 struct Login {
     mark: str,
     token: str,
+    /// Where it is good, and where that really is. Empty when it's the same.
+    origin: str = "",
+    there: str = "",
+}
+
+/// `url` at the place that the login is for.
+fn Login.at(login: Login, url: str) -> str {
+    if login.there.is_empty() || origin_of(url) != login.origin { url.clone() } else { "${login.there}${url[login.origin.len()..]}" }
+}
+
+fn Plan.login_of(plan: Plan, account: serum.mcp.AccountLogin) -> Login {
+    Login { mark: plan.mark(), token: account.access.clone(), origin: plan.origin.clone(), there: if plan.id == serum.ai.COPILOT { serum.mcp.copilot_at(account) } else { "" } }
 }
 
 /// `text` with the login in the place of the mark.
@@ -215,7 +258,7 @@ fn login_for(parts: Vec<str>, url: str, folder: str, stop: Option<std.tasks.Canc
     if origin_of(url) != plan.origin {
         fail NoToken { why: "${plan.only_good_at()}, and this request goes to ${origin_of(url)}." }
     }
-    .Some(Login { mark: plan.mark(), token: plan_token(plan, folder, stop)? })
+    .Some(plan.login_of(plan_token(plan, folder, stop)?))
 }
 
 fn header_values(headers: Vec<(str, str)>) -> Vec<str> {
@@ -240,7 +283,7 @@ layer Wire.LoggedIn(folder: str): serum.ai.Wire needs { serum.ai.Wire, serum.ai.
             .Err(NoToken { why }) => serum.ai.WireOutcome { failure: .Some(why.clone()) },
             .Ok(.None) => serum.ai.Wire.send(request, stop, on_head, on_event),
             .Ok(.Some(login)) => {
-                let signed = serum.ai.WireRequest { api_key: login.into(request.api_key), headers: headers_with_login(request.headers, login), ..request.clone() }
+                let signed = serum.ai.WireRequest { url: login.at(request.url), api_key: login.into(request.api_key), headers: headers_with_login(request.headers, login), ..request.clone() }
                 if signed.socket is .Some(ask) { signed.socket = .Some(serum.ai.SocketAsk { account: login.into(ask.account), ..ask.clone() }) }
                 serum.ai.Wire.send(signed, stop, on_head, on_event)
             }
@@ -256,7 +299,7 @@ layer Fetch.LoggedIn(folder: str): serum.ai.Fetch needs { serum.ai.Fetch, std.sy
         match try login_for(parts, request.url, folder, cancel) {
             .Err(NoToken { why }) => serum.ai.Fetched { failure: .Some(why.clone()) },
             .Ok(.None) => serum.ai.Fetch.get(request, cancel),
-            .Ok(.Some(login)) => serum.ai.Fetch.get(serum.ai.FetchRequest { api_key: login.into(request.api_key), headers: headers_with_login(request.headers, login), ..request.clone() }, cancel),
+            .Ok(.Some(login)) => serum.ai.Fetch.get(serum.ai.FetchRequest { url: login.at(request.url), api_key: login.into(request.api_key), headers: headers_with_login(request.headers, login), ..request.clone() }, cancel),
         }
     }
 }

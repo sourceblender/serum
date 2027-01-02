@@ -1,0 +1,118 @@
+/// serum.ai — GitHub Copilot: the models a plan offers, each over its maker's API (pi
+/// `catalog/providers/github-copilot.ts`, `providers/github-copilot.ts` and `api/github-copilot-headers.ts`).
+namespace serum.ai
+
+pub const COPILOT: str = "github-copilot"
+pub const COPILOT_URL: str = "https://api.individual.githubcopilot.com"
+
+/// Copilot only answers editors that it knows. These are the ones pi names.
+pub const COPILOT_HEADERS: Vec<(str, str)> = [
+    ("User-Agent", "GitHubCopilotChat/0.35.0"), ("Editor-Version", "vscode/1.107.0"), ("Editor-Plugin-Version", "copilot-chat/0.35.0"),
+    ("Copilot-Integration-Id", "vscode-chat"),
+]
+
+/// GitHub's own table gives these a window of a million tokens.
+const COPILOT_LONG_WINDOW: Vec<str> = [
+    "claude-opus-4.8", "claude-opus-5.5", "claude-sonnet-4.6", "claude-sonnet-5", "gpt-5.3-codex", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+]
+
+/// Follow a system message after the first, though OpenAI doesn't say so of them.
+const COPILOT_LATER_MESSAGES: Vec<str> = ["gpt-5.3-codex", "mai-code-1.1-flash", "mai-code-2", "mai-code-2-flash"]
+
+/// Claude from the fourth generation on has Anthropic's API there, and GPT, Grok, OSWE and MAI-Code have OpenAI's newer one.
+fn copilot_api(id: str) -> str {
+    for family in ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"] {
+        if id.starts_with(family) && id.len() > family.len() {
+            let (made, after) = (id.byte(family.len()), family.len() + 1)
+            let ends = id.len() == after || id.byte(after) == '.' || id.byte(after) == '-'
+            if (made == '4' || made == '5') && ends { return "anthropic-messages" }
+        }
+    }
+    if ["gpt-", "grok-", "oswe", "mai-"].to_vec().any({ start => id.starts_with(start) }) { "openai-responses" } else { "openai-completions" }
+}
+
+/// `model` as Copilot has it, before what holds for its family anywhere.
+fn copilot_model(move model: Model, row: Listed) -> Model {
+    model.api = copilot_api(model.id)
+    model.headers = COPILOT_HEADERS.clone()
+    model.context_window = Option.Some(if COPILOT_LONG_WINDOW.contains(model.id) { 1_000_000 } else { model.context_window ?? 128_000 })
+    model.max_tokens = Option.Some(model.max_tokens ?? 8_192)
+    match model.api {
+        "anthropic-messages" => {
+            model.messages_compat = MessagesCompat { strict_tools: true, eager_tool_input: model.id != "claude-haiku-4.5" }
+            model.prompt_cache = CacheLife { short: Option.Some(300.0), long: Option.Some(3600.0) }
+        }
+        // A tool that doesn't say whether it's strict counts as strict there.
+        "openai-responses" => { model.responses_compat = ResponsesCompat { strict_tools: true } }
+        _ => {
+            model.compat = CompatSettings {
+                supports_store: Option.Some(false),
+                supports_reasoning_effort: Option.Some(row.efforts.is_some()),
+                supports_strict_mode: Option.Some(true),
+            }
+        }
+    }
+    if model.id == "claude-opus-5.5" {
+        model.thinking_level_map = with_levels(without_levels(["minimal"]), ["low", "medium", "high"].to_vec().map { level => LevelWord { level: level.clone(), word: Option.Some(level.clone()) } })
+    }
+    model
+}
+
+/// What Copilot does differently with a model, over what holds for its family.
+fn copilot_rules(move model: Model) -> Model {
+    let low = model.id.starts_with("gpt-5") || model.id == "claude-opus-4.8" || model.id == "claude-sonnet-4.6"
+    if low {
+        model.thinking_level_map = with_levels(model.thinking_level_map, [LevelWord { level: "minimal", word: Option.Some("low") }])
+    }
+    if COPILOT_LATER_MESSAGES.contains(model.id) {
+        model.responses_compat = ResponsesCompat { later_messages: true, ..model.responses_compat }
+    }
+    model
+}
+
+/// GPT-6 Luna, for a list that doesn't have it yet.
+fn copilot_luna() -> Listed {
+    Listed {
+        id: "gpt-6-luna",
+        name: "GPT-6 Luna",
+        tools: true,
+        deprecated: false,
+        made_as: "",
+        apis: [],
+        abilities: Abilities { images: Option.Some(true), tools: Option.Some(true), reasoning: Option.Some(true) },
+        text_only_fits: true,
+        toggle: false,
+        efforts: Option.None,
+        follows_schemas: false,
+        capped_budget: false,
+        context_window: Option.None,
+        max_input_tokens: Option.None,
+        max_tokens: Option.Some(128_000),
+        cost: with_long_prompt_price(gpt_cost("gpt-6-luna") ?? ModelCost {}),
+        priced: true,
+    }
+}
+
+/// `model` with what Copilot wants to hear of every request: whether the person asks or the agent goes on by itself, which
+/// is what it bills by, and whether there are pictures. These go over the user's own headers, as in pi.
+fn with_copilot_headers(model: Model, messages: Vec<Message>) -> Model {
+    if model.provider != COPILOT { return model.clone() }
+    let by_person = messages.is_empty() || messages[messages.len() - 1] is Message.User(_)
+    let more: Vec<(str, str)> = [("X-Initiator", if by_person { "user" } else { "agent" }), ("Openai-Intent", "conversation-edits")]
+    if messages.any({ message => has_picture(message) }) { more.push(("Copilot-Vision-Request", "true")) }
+    Model { headers: with_usual_headers(more, model.headers), ..model.clone() }
+}
+
+fn has_picture(message: Message) -> bool {
+    match message {
+        .User(said) => said.content is UserContent.Blocks { blocks } && blocks.any({ block => block is UserBlock.Image { .. } }),
+        .ToolResult(result) => result.content.any({ block => block is UserBlock.Image { .. } }),
+        _ => false,
+    }
+}
+
+/// `model` where Copilot answers it: its decision models are under `/v1`, and its chat models aren't.
+fn at_copilot(model: MediaModel) -> MediaModel {
+    if model.provider != COPILOT { return model.clone() }
+    MediaModel { base_url: "${without_end_slashes(model.base_url)}/v1", ..model.clone() }
+}
