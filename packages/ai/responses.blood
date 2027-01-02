@@ -29,6 +29,10 @@ pub struct ResponsesCompat {
     pub developer_role: bool = true,
     /// Tools say whether they are strict.
     pub strict_tools: bool = false,
+    /// The model was said not to take strict tools, where it's taken to unless told.
+    pub never_strict: bool = false,
+    /// A tool that isn't strict says so with `null`.
+    pub strict_or_null: bool = false,
     /// Takes tools with a grammar (pi `supportsOpenAIGrammarTools`).
     pub grammar_tools: bool = false,
     pub max_output_tokens: bool = true,
@@ -221,7 +225,7 @@ fn responses_tool(tool: Tool, quirks: ResponsesCompat, loose: bool, found: bool 
         out.set("defer_loading", "true")
     }
     if quirks.strict_tools {
-        out.set("strict", if as_sent.strict { "true" } else { "false" })
+        out.set("strict", if as_sent.strict { "true" } else if quirks.strict_or_null { "null" } else { "false" })
     }
     out.text()
 }
@@ -232,6 +236,9 @@ const UPDATED_EFFORT: str = "medium"
 /// How hard to think, for a model that is told among the messages. None if it's told in `reasoning` (pi
 /// `getConfigurationUpdateEffort`).
 fn effort_update(model: Model, options: RequestOptions) -> Option<str> {
+    if model.api == CODEX_API {
+        return if model.responses_compat.effort_updates { codex_effort(model, options) } else { Option.None }
+    }
     let .Some(level) = options.reasoning_effort else { return Option.None }
     if !model.responses_compat.effort_updates || model.abilities.reasoning != Option.Some(true) || model.api == AZURE_RESPONSES || is_chatgpt_token(model, options.api_key) {
         return Option.None
@@ -1038,25 +1045,30 @@ pub fn stream_responses(
         grammars: grammar_arguments(model, context.messages),
         sent_effort: effort_update(model, options),
     })
-    let problem = responses_key_problem(model, options)
+    let codex = model.api == CODEX_API
+    let problem = if codex { codex_problem(model, options) } else { responses_key_problem(model, options) }
     let outcome = if options.is_cancelled() {
         WireOutcome {}
     } else if problem.is_some() {
         WireOutcome { failure: problem }
     } else {
-        let request = WireRequest {
-            url: responses_url(model),
-            body: build_responses_body(model, context, options),
-            headers: responses_headers(model, options),
-            allow_http: options.allow_http,
-            allow_private_ips: options.allow_private_ips,
+        let request = if codex { codex_request(model, context, options) } else {
+            WireRequest {
+                url: responses_url(model),
+                body: build_responses_body(model, context, options),
+                headers: responses_headers(model, options),
+                allow_http: options.allow_http,
+                allow_private_ips: options.allow_private_ips,
+            }
         }
         Wire.send(request, options.signal, |head: WireHead| {
             for one in state.with_mutex({ current => current.answered(head) }) {
                 let _ = events.try_send(one.clone())
             }
         }, |event: http.SseEvent| -> bool {
-            let produced = state.with_mutex { current => current.push_response_event(event.event, event.data) }
+            let produced = state.with_mutex { current =>
+                if codex { current.push_codex_event(event.data) } else { current.push_response_event(event.event, event.data) }
+            }
             for one in produced.events {
                 let _ = events.try_send(one.clone())
             }
@@ -1064,7 +1076,8 @@ pub fn stream_responses(
         })
     }
     let aborted = options.is_cancelled()
-    let settled = state.with_mutex { current => current.finish_response(outcome, aborted) }
+    let ended = if codex { codex_outcome(outcome, std.time.wall_ns() / 1_000_000) } else { outcome }
+    let settled = state.with_mutex { current => current.finish_response(ended, aborted) }
     for one in settled.tail {
         let _ = events.try_send(one.clone())
     }

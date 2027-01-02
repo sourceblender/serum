@@ -15,6 +15,7 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -225,6 +226,10 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("arguments")) return arguments(ctx);
     if (IS("program")) return program(ctx);
     if (IS("machine")) return machine(ctx);
+    if (IS("random")) {
+        uint8_t bytes[256];
+        return getentropy(bytes, sizeof bytes) < 0 ? refuse(ctx, errno) : JS_NewArrayBufferCopy(ctx, bytes, sizeof bytes);
+    }
     if (IS("pid")) return JS_NewInt64(ctx, getpid());
     if (IS("decode")) {
         size_t len;
