@@ -5,7 +5,7 @@ import * as https from "node:https";
 import * as net from "node:net";
 import { duplexPair } from "node:stream";
 import * as tls from "node:tls";
-import { ca, guest, here, locked, old, own, pfx, rsa } from "./tls_keys.ts";
+import { ca, guest, here, hereRevoked, locked, narrow, nothingRevoked, old, own, pfx, rsa } from "./tls_keys.ts";
 
 export default async function () {
 	const say = (name: string, ...rest: unknown[]) => console.error("@", name, ...rest.map((one) => JSON.stringify(one, (_, value) => value === undefined ? "undefined" : value?.type === "Buffer" ? `${value.data.length} bytes` : value)));
@@ -51,7 +51,8 @@ export default async function () {
 		["nobody known", here, { ca: undefined }], ["made by itself", own, { servername: "own.test" }], ["itself trusted", own, { servername: "own.test", ca: own.cert }], ["another name", here, { servername: "there.test" }], ["a wild name", here, { servername: "a.wild.test" }], ["by address", here, { servername: undefined }], ["too old", old, { servername: "old.test", ca: old.cert }],
 		["all the same", own, { rejectUnauthorized: false }], ["another name, all the same", here, { servername: "there.test", rejectUnauthorized: false }], ["my own look", here, { checkServerIdentity: (name: string) => new Error(`not ${name}`) }],
 		["too new for it", { ...here, maxVersion: "TLSv1.2" }, { minVersion: "TLSv1.3" }], ["too old for it", { ...here, minVersion: "TLSv1.3" }, { maxVersion: "TLSv1.2" }], ["no cipher", { ...here, ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256", maxVersion: "TLSv1.2" }, { ciphers: "ECDHE-ECDSA-AES256-GCM-SHA384" }],
-		["nothing to show", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, {}], ["shown", { ...here, requestCert: true, ca: ca.cert }, guest], ["shown by a stranger", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, own], ["no common protocol", { ...here, ALPNProtocols: ["a"] }, { ALPNProtocols: ["b"] }],
+		["nothing to show", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, {}], ["shown", { ...here, requestCert: true, ca: ca.cert }, guest], ["shown by a stranger", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, own], ["only for clients", narrow, {}], ["a client's own", { ...here, requestCert: true, ca: ca.cert }, narrow], ["nothing taken back", here, { crl: nothingRevoked }], ["taken back", here, { crl: hereRevoked }], ["not up to its root", here, { ca: here.cert }], ["not up to its root, and fine", here, { ca: here.cert, allowPartialTrustChain: true }],
+		["no common protocol", { ...here, ALPNProtocols: ["a"] }, { ALPNProtocols: ["b"] }],
 	] as [string, tls.TlsOptions, tls.ConnectionOptions][]) say(name, ...await pair(serves, asks, (client, peer) => [client.authorized, client.authorizationError && String(client.authorizationError), peer.authorized, String(peer.authorizationError), (peer.getPeerCertificate() as any).subject]));
 	say("asked, not needed", ...await pair({ ...here, requestCert: true, rejectUnauthorized: false, ca: ca.cert }, own, (client, peer) => [client.authorized, peer.authorized, peer.authorizationError, (peer.getPeerCertificate() as any).subject]));
 
@@ -70,6 +71,13 @@ export default async function () {
 		const first = tls.connect(asks), keeps: Buffer[] = []; first.on("session", (one) => keeps.push(one)); await text(first);
 		const again = tls.connect({ ...asks, session: keeps.at(-1) }); await once(again, "secureConnect"); say("again", maxVersion, keeps.length > 0, Buffer.isBuffer(keeps[0]), first.isSessionReused(), again.isSessionReused(), again.authorized, await text(again));
 		server.close();
+	}
+	for (const maxVersion of ["TLSv1.2", "TLSv1.3"] as const) { // Who wasn't trusted the first time isn't the second time either
+		const server = tls.createServer({ ...own, maxVersion }, (one) => { one.on("error", () => {}); one.end("hi"); }); server.listen(0, "127.0.0.1"); await once(server, "listening");
+		const asks = { port: (server.address() as any).port, host: "127.0.0.1", servername: "own.test", ca: ca.cert }, keeps: Buffer[] = [];
+		const first = tls.connect({ ...asks, rejectUnauthorized: false }); first.on("session", (one) => keeps.push(one)); await text(first);
+		const loose = tls.connect({ ...asks, rejectUnauthorized: false, session: keeps.at(-1) }); await once(loose, "secureConnect"); say("a stranger again", maxVersion, first.authorized, loose.isSessionReused(), loose.authorized, loose.authorizationError); loose.destroy();
+		const again = tls.connect({ ...asks, session: keeps.at(-1) }); again.on("secureConnect", () => say("TRUSTED")); say("and refused", failed((await once(again, "error"))[0])); server.close();
 	}
 	say("much", ...await pair(here, {}, async (client, peer) => {
 		const much = Buffer.alloc(3_000_000, "0123456789abcdef"); let got = 0, isSame = true, waits = 0;
@@ -108,6 +116,7 @@ export default async function () {
 	attempt("server", () => { const one = tls.createServer({ ...here, ticketKeys: Buffer.alloc(48, 1) }); const keys = one.getTicketKeys(); one.setTicketKeys(Buffer.alloc(48, 2)); one.setSecureContext(rsa); return [keys.equals(Buffer.alloc(48, 1)), one.getTicketKeys().length, one instanceof net.Server, one.listening]; });
 	attempt("names of a name", () => tls.createServer(here).addContext("", {}));
 
+	{ const before = tls.getCACertificates(); tls.setDefaultCACertificates([ca.cert]); say("trusted from now on", ...await pair(here, { ca: undefined })); tls.setDefaultCACertificates([]); say("nobody any more", ...await pair(here, { ca: undefined })); tls.setDefaultCACertificates(before); }
 	{ // https
 		const server = https.createServer(here, (ask, answer) => { const { url, method, httpVersion } = ask, socket = ask.socket as tls.TLSSocket; if (url === "/post") return void text(ask).then((body) => answer.end(body.toUpperCase())); if (url === "/much") return void answer.end("y".repeat(300_000)); answer.setHeader("X-Port", socket.remotePort!); answer.end(JSON.stringify([method, url, httpVersion, socket.encrypted, socket.servername, socket.alpnProtocol])); });
 		server.listen(0, "127.0.0.1"); await once(server, "listening");
