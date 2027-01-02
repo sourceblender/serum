@@ -46,7 +46,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T34 | todo | `<agent-dir>/keybindings.json` maps each action id to one key or a list of keys; a value replaces that action's defaults. | keybindings.md:7 | tui/keybindings, ca/keybindings, ca/config-schemas | Editor and completion menu actions in `editor_bindings_tests.blood` and `parity/reconcile_terminal.py`. All of Pi's 90 ids but `app.interrupt` work: `key_hints_tests.blood` and `parity/reconcile_key_hints.py` for dialogs and the tree. |
+| T34 | todo | `<agent-dir>/keybindings.json` maps each action id to one key or a list of keys; a value replaces that action's defaults. | keybindings.md:7 | tui/keybindings, ca/keybindings, ca/config-schemas | Editor and completion menu actions in `editor_bindings_tests.blood` and `parity/reconcile_terminal.py`. Serum knows all of Pi's 90 ids but `app.interrupt`; `key_hints_tests.blood` and `parity/reconcile_key_hints.py` for dialogs and the tree. |
 | T35 | matched | An empty list disables an action's keybindings. | keybindings.md:7 | - | Empty cursorRight list in Pi and Serum PTYs in `parity/reconcile_terminal.py`. Scope is the editor and completion menu. |
 | T36 | matched | `/reload` applies an edited keybindings.json to the active session. | keybindings.md:7 | ca/keybindings | Tried in a terminal: an edited key works after `/reload`, the old one doesn't |
 | T37 | matched | An invalid keybindings.json is reported with its path and the defaults are used. | - | ca/keybindings | `editor_bindings_tests.blood` verifies the path and fallback for malformed JSON and non-object roots. |
