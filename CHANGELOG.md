@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
   longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
@@ -26,6 +27,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
   a tool's call and result, for tools of others as well (`registerToolRenderer`).
+- Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
@@ -187,6 +189,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   share the one line above the prompt, and came back with every session you opened.
 - Saving `/scoped-models` while `settings.json` is broken no longer makes extensions forget your settings.
 - When `settings.json` breaks while the chat is open, the next session you open keeps the settings from before.
+- `serum -p` prints only the last reply, once it's whole, as in Pi. It used to print what the model said before its tool calls too.
+- With `--mode json` a failed reply no longer makes the exit status 1, and the messages after it are sent. The events say what
+  went wrong.
 
 ## [0.1.0] - 2027-01-01
 

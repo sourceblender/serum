@@ -109,6 +109,9 @@ enum ChatEvent {
     Extras(serum.extensions.Shown),
     /// A finished renderer snapshot. Older snapshots are ignored after a resize or tool update.
     Rendered { version: u64, ids: Vec<str>, rows: Vec<serum.extensions.Drawn> },
+    /// Which kinds of Markdown extensions rewrite, and what they made of some of it: its place, its number and the text.
+    Rewrites(Vec<str>),
+    Reworded(Vec<(u64, u64, str)>),
     /// A frame is out, and the pictures in it are to follow.
     Pictures,
     /// What Ctrl+V found.
@@ -149,6 +152,9 @@ struct RenderJob {
     look: serum.extensions.Look,
     /// The colors, when they changed. See [[serum.ChatTheme.for_extensions]].
     themes: Option<str> = .None,
+    /// Markdown to rewrite. Sometimes there is nothing else to do.
+    texts: Vec<TextAsk> = [],
+    has_rows: bool = true,
 }
 
 layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show needs { terminal.TermWakeSys, std.sys.Clock } {
@@ -594,6 +600,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     for at in 0..screen.transcript.rows.len() {
         let row = screen.transcript.rows[at]
         starts.push(lines.len())
+        let from = TextFrom { entry: screen.transcript.entries.lookup(at) }
         match row {
             TranscriptRow.Entry(_) => {
                 if rendered_tool(screen, screen.row_id(at)) is .Lines(rows) {
@@ -610,18 +617,18 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                         .Plain { text } => text.clone(),
                         .Blocks { blocks } => serum.ai.user_block_text(blocks),
                     }
-                    screen.append_custom(mut lines, mut painted, custom_kind(user) ?? "", text, width)
+                    screen.append_custom(mut lines, mut painted, custom_kind(user) ?? "", text, width, from)
                 }
             },
             TranscriptRow.Message(serum.ai.Message.User(user)) if is_hidden(user) => (),
             TranscriptRow.Message(serum.ai.Message.User(user)) => {
                 match user.content {
-                    .Plain { text } => screen.append_prompt(mut lines, text, width),
-                    .Blocks { blocks } => screen.append_prompt(mut lines, serum.ai.user_block_text(blocks), width),
+                    .Plain { text } => screen.append_prompt(mut lines, text, width, from),
+                    .Blocks { blocks } => screen.append_prompt(mut lines, serum.ai.user_block_text(blocks), width, from),
                 }
             },
             TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
-                screen.append_reply(mut lines, mut painted, assistant, width)
+                screen.append_reply(mut lines, mut painted, assistant, width, from)
             },
             TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
                 append_chat_lines(mut lines, serum.tools.tool_display_text(result.content), width)
@@ -672,14 +679,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             TranscriptRow.Warning(text) => paint_lines(mut lines, mut painted, text, width, screen.look.style(.Warning)),
             TranscriptRow.News(text) => {
                 append_gap(mut lines)
-                screen.append_markdown(mut lines, text, false, width)
+                screen.append_markdown(mut lines, text, false, width, false, TextFrom { kind: "changelog" })
             },
             _ => (),
         }
     }
     starts.push(lines.len())
     if screen.transcript.preview() is .Some(assistant) {
-        screen.append_reply(mut lines, mut painted, assistant, width)
+        screen.append_reply(mut lines, mut painted, assistant, width, TextFrom { streaming: true })
     }
     screen.drawn.kept.truncate(screen.drawn.starts.len())
 
@@ -1043,7 +1050,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
             }
         },
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
-        TalkEvent.RetryStart { retry, .. } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
+        TalkEvent.RetryStart { retry } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
         TalkEvent.ShorteningStart { .. } | TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
         TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
@@ -1091,6 +1098,8 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.prompt_press = .None
     screen.transcript = ChatTranscript.from_history(messages)
     screen.rendered = []
+    // A clone of a session has the same entries, and extensions may say something else about them there.
+    screen.drawn.kept.clear()
     screen.transcripts += 1
     // What is drawn for the old rows has nothing to do with these.
     screen.render_version += 1
@@ -1300,6 +1309,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
                 screen.rendered.push((ids[at].clone(), rows[at].clone()))
             }
         },
+        ChatEvent.Rewrites(kinds) => screen.rewrite(kinds),
+        ChatEvent.Reworded(texts) => {
+            for (at, number, text) in texts { screen.reword(at, number, text) }
+        },
         ChatEvent.Tick(at_ns) => {
             let was_visible = screen.bar.visible(screen.now_ns)
             screen.now_ns = at_ns
@@ -1354,9 +1367,10 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.Pasted(text)) => screen.paste_prompt(text),
         ChatEvent.Clipboard { draft, found } => screen.paste_found(draft, found),
         ChatEvent.Extras(.Quit) => screen.quits = true,
-        ChatEvent.Undressed => screen.dressed = .None,
+        ChatEvent.Undressed => { screen.dressed = .None; screen.drawn.is_new_to_them = true },
         ChatEvent.Themes(library) => screen.restock(library),
-        ChatEvent.Extras(.Redraw(_)) => screen.render_dirty = true,
+        // Without an ID, an extension wants to rewrite Markdown from now on. That is asked along with the colors.
+        ChatEvent.Extras(.Redraw(id)) => { if id.is_empty() { screen.dressed = .None } else { screen.render_dirty = true } },
         ChatEvent.Extras(.TimeLeft { id, seconds }) => screen.questions.time_left(id, seconds),
         ChatEvent.Extras(.Expanded(all)) => { if screen.expand_scripts != all { let _ = screen.toggle_tools() } },
         ChatEvent.Extras(shown) => screen.extras.keep(shown),
@@ -1878,11 +1892,28 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
         if gone.is_cancelled() || over.is_cancelled() { return }
         let latest: Option<RenderJob> = .None
         let themes: Option<str> = .None
+        let texts: Vec<TextAsk> = []
         while drawings.try_recv() is .Ok(job) {
             if job.themes is .Some(now) { themes = .Some(now.clone()) }
-            latest = .Some(job)
+            texts.append_cloned(job.texts)
+            if job.has_rows { latest = .Some(job) }
         }
-        if themes is .Some(now) { extensions.dress(now) }
+        if themes is .Some(now) {
+            extensions.dress(now)
+            send_chat_event(.Rewrites(extensions.text_kinds()), output, waker)
+        }
+        if !texts.is_empty() {
+            let drawn = extensions.draw(texts.map { ask => serum.extensions.Row.Text(ask.row.clone()) }, serum.extensions.Look { width: 0 })
+            let now: Vec<(u64, u64, str)> = []
+            for at in 0..texts.len() {
+                let text = match drawn[at] {
+                    .Lines(lines) => lines[0].clone(),
+                    _ => texts[at].row.text.clone(),
+                }
+                now.push((texts[at].at, texts[at].number, text))
+            }
+            if !gone.is_cancelled() && !over.is_cancelled() { send_chat_event(.Reworded(now), output, waker) }
+        }
         if latest is .Some(job) {
             let rows = extensions.draw(job.rows, job.look)
             if !gone.is_cancelled() && !over.is_cancelled() {
@@ -2414,6 +2445,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 // The frame is sent after this, and the message is read after that.
                 if screen.own_cursor.shows() && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
                 let pending = std.mem.replace(mut screen.render_job, .None)
+                if !screen.drawn.asks.is_empty() {
+                    let job = pending ?? RenderJob { version: 0, ids: [], rows: [], look: serum.extensions.Look { width: 0 }, has_rows: false }
+                    job.texts = std.mem.take(mut screen.drawn.asks)
+                    pending = .Some(job)
+                }
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
                 screen.pictures.ask()
                 if screen.pictures.wants_update() { let _ = inbox_sink.try_send(ChatEvent.Pictures); let _ = waker.wake() }
