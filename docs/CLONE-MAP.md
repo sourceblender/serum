@@ -2448,6 +2448,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
   - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
     `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · From pi's `tui/src/terminal.ts`: nothing for `PI_TUI_WRITE_LOG`, a file with all that the chat writes to the terminal.
+  Blood's `terminal` writes by itself, and nobody can listen. `script`, which macOS and Linux have, records the same bytes
+  ([how](USING.md#when-it-goes-wrong)).
 - 2027-01-02 · Also in `code_sign_in.blood`: **signing in to Meta**, from pi's `ai/src/auth/oauth/meta.ts` at `65caf26a5a`. In 47
   sign-ins and 5 renewals against a pretend Meta, Serum asks for the same at the same moment as pi 1.12.0, shows the same page and
   ends with the same login or with none (`parity/record_meta_login.mjs`, `meta_cases_tests.blood`).
