@@ -39,7 +39,7 @@ See [README.md](README.md) for how to read and update a row.
 | T29 | matched | Each prompt template is a command under its template name. | slash-commands.md:55 | - | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: a named prompt template expands to the same provider input. |
 | T30 | matched | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | Bare skill names and full names in `completion_tests.blood`. `prompt_completion_tests.blood` checks acceptance and indentation. |
 | T31 | different | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | As C34, also while a reply is running, with Shift+Ctrl+D |
-| T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
+| T32 | different | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | serum/easter_eggs_tests: every frame of the seven effects as pi 1.12.0 draws them. Pi has a 3D version in fullscreen, and a picture in the announcement (CLONE-MAP) |
 | T33 | matched | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | `command_arguments_tests.blood`, paired Pi and Serum PTYs with scoped and unscoped model searches, Enter and Tab |
 
 ## Keybindings
