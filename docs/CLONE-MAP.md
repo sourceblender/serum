@@ -1543,7 +1543,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
 - 2027-01-02 · `packages/extensions/modules.blood` and `url.blood`, **extensions of several files and with npm packages**. pi has
   [jiti](https://github.com/unjs/jiti) 2.7.0 for that (`core/extensions/loader.ts` at `65caf26a5a`). Ours is written after Node's
-  documentation of modules and packages and the WHATWG URL standard. `fixtures/pi_own_files.txt`, `own_names.txt` and `pi_lines.txt`
+  documentation of modules and packages and the WHATWG URL standard. `fixtures/pi_own_files.txt`, `own_names.txt` and `pi_file_lines.txt`
   are what pi 1.12.0 says to the same files, `fixtures/node_urls.txt` is what Node 24 makes of the same addresses, and Serum's is the
   same. pi's own example `subagent` starts Serum from within Serum, with the same results. 71 of pi's examples ran side by side over RPC,
   each with a prompt, a tool call and all of its commands: 61 say the same, 7 the same in another order, and 3 differ because Serum has

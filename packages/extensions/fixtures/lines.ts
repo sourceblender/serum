@@ -1,29 +1,27 @@
-// Lines of a file, and the head of a Markdown file.
-import { createReadStream } from "node:fs";
-import * as readline from "node:readline";
-import { createInterface } from "node:readline";
-import { join } from "node:path";
-import { spawn } from "node:child_process";
-import { parseFrontmatter, stripFrontmatter } from "@earendil-works/pi-coding-agent";
-
-const say = (...x: any[]) => console.error("@", ...x.map((y) => typeof y === "string" ? y : JSON.stringify(y)));
-const at = (name: string) => join(import.meta.dirname, name);
-const heads = [
-	"---\nname: a\ndescription: \"b: c\"\ntools: read, grep\n---\n\nbody\n", "no head\r\nat all", "---\nname: never closed\n", "---\n---\nempty", "\uFEFF---\r\na: 1\r\nb: [x, 'y', 2.5, true, null, ~]\r\n---\r\nbody\r\n",
-	"---\nlist:\n  - one\n  - two: 2\n    three: 3\ntext: |\n  kept\n  lines\nfolded: >-\n  put\n  together\n---\nx", "---\nbase: &b { k: v }\nagain: *b\ndate: 2026-01-02\noct: 0o17\nhex: 0xff\n---", "---\njust text\n---\nbody", "---\n# only a note\n---\nbody", "---name: x\n---\ny",
-	"---\na: b: c\n---\nbody", "---\nkey: [1, 2\n---\nbody", "---\na: 1\na: 2\n---\n",
-];
-export default async function () {
-	const read = async (input: any) => { const lines: string[] = []; for await (const line of createInterface({ input })) lines.push(line); return lines; };
-	say("iterated", await read(createReadStream(at("lines.txt"), "utf-8")));
-	say("as bytes", await read(createReadStream(at("lines.txt"))));
-	say("empty", await read(createReadStream(at("empty.txt"))));
-	say("gone", await read(createReadStream(at("gone.txt"))).catch((error: any) => `threw ${error.code}`));
-	say("of a program", await read(spawn("/bin/sh", ["-c", "echo a; sleep 0.05; printf 'b\\nc'"]).stdout));
-	say("heard", await new Promise((done) => { const lines: string[] = [], all = readline.createInterface({ input: createReadStream(at("lines.txt"), { encoding: "utf8", start: 5, end: 9 }), crlfDelay: Infinity }); all.on("line", (line) => lines.push(line)); all.on("close", () => done([...lines, "closed"])); }));
-	say("events", await new Promise((done) => { const told: string[] = [], file = createReadStream(at("lines.txt")); for (const name of ["open", "data", "end", "close"]) file.on(name, (x: any) => { told.push(name === "data" ? `data ${x.length}` : name); if (name === "close") done(told); }); }));
-	say("error", await new Promise((done) => createReadStream(at("gone.txt")).on("error", (error: any) => done([error.code, error.syscall]))));
-	for (const text of heads) {
-		try { say("head", parseFrontmatter(text), [stripFrontmatter(text)]); } catch (error: any) { say("head", "THREW", error.name, error.message); }
+// Draws random texts with pi's components. `test_data/pi_tui.txt` is what pi 1.12.0 makes of them.
+import { Text, visibleWidth, Markdown, truncateToWidth, wrapTextWithAnsi, Input, SelectList, setCapabilities } from "@earendil-works/pi-tui";
+import { getMarkdownTheme, getSelectListTheme, highlightCode } from "@earendil-works/pi-coding-agent";
+export default function () {
+	const pool = ["a", "hello", "world", " ", "  ", "\t", "\n", "漢字", "かな", "한글", "é", "e\u0301", "👨‍👩‍👧", "👍🏽", "🇩🇪", "❤️", "❤", "\x1b[31m", "\x1b[0m", "\x1b[1m", "\x1b]8;;http://x.y\x07", "\x1b]8;;\x07", "**", "`", "- ", "# ", "|", "---", "> ", "1. ", "```\n", "ที่นี่", "किताब", "नमस्ते", "\u200b", "①", "…", "—", "[a](http://b.c)", "averyveryverylongwordindeed", "\ud800", "ﷺ"];
+	let r = 11; const rnd = (k: number) => (r = (r * 48271) % 2147483647) % k;
+	const some = (n: number) => { let s = ""; for (let k = rnd(n) + 1; k--;) s += pool[rnd(pool.length)]; return s; };
+	const lines: string[] = [], put = (...all: unknown[]) => lines.push(JSON.stringify(all));
+	const theme = getMarkdownTheme();
+	for (let i = 0; i < 90; i++) {
+		// Terminals with links that can be clicked, and those without, wherever this runs.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: i % 2 === 0 });
+		const s = some(14), w = 2 + rnd(40);
+		put(s, w, visibleWidth(s), truncateToWidth(s, w), truncateToWidth(s, w, "…", true), wrapTextWithAnsi(s, w));
+		put(new Text(s, rnd(3), rnd(2)).render(w + 6), new Markdown(s, rnd(2), 0, theme).render(w + 10));
 	}
+	for (let i = 0; i < 30; i++) {
+		// Without languages whose words only a dictionary knows.
+		const s = some(8).replace(/[\x1b\n\t\ud800]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Thai}]\p{M}*/gu, ""), input = new Input(); input.setValue(s);
+		for (const key of ["\x1bb", "\x1b[D", "\x7f", "\x1bf", "x", "\x17"]) { input.handleInput(key); put(s, key, input.getValue()); }
+		put(input.render(20));
+	}
+	const list = new SelectList([{ value: "a", label: "Apple", description: "red" }, { value: "b", label: "漢字 pear" }], 5, getSelectListTheme());
+	list.handleInput("\x1b[B"); put(list.render(30));
+	for (const lang of ["ts", "python", "bash", "json", "rust", "go", "css", "nope"]) put(highlightCode("# hi\nconst x = { \"a\": 'b', n: 12 }; // no\ndef f(a): return a\nfn main() { println!(\"x\"); }", lang));
+	console.log(lines.join("\n"));
 }
