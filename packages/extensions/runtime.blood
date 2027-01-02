@@ -18,9 +18,16 @@ const RUNTIME: str = r##"(function (send) {
 	const pending = [], heard = [];
 	// What extensions want of Serum while nothing is being answered. `wants` counts it, and `rested` is how much of it was
 	// over when nothing went on any more. Once a prompt is `asked`, those after it go into `later` until its run begins.
-	let wants = 0, rested = 0, asked = false, settling = false;
+	let wants = 0, rested = 0, told = 0, asked = false, settling = false;
 	const later = [], sleepers = [];
 	const isIdle = () => !active && !asked;
+	// Goes up when another session takes the place of this one. What extensions got before that doesn't work any more.
+	let age = 0;
+	const STALE = "This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
+	const ofNow = (object) => {
+		const born = age;
+		return new Proxy(object, { get(target, key) { if (age !== born) throw new Error(STALE); return target[key]; } });
+	};
 	const wake = () => { asked = false; rested = wants; for (const one of sleepers.splice(0)) one(); };
 	const take = (list, text) => { const at = list.indexOf(text); if (at >= 0) list.splice(at, 1); return at >= 0; };
 	const words = (content) => typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
@@ -203,37 +210,61 @@ const RUNTIME: str = r##"(function (send) {
 		if (!facts.dialogs || signal?.aborted || over?.aborted) return Promise.resolve(null);
 		return new Promise((resolve) => {
 			const id = ++lastAsk, enough = [signal, over];
+			const dialog = { component: stage.ofSerum() };
 			const finish = (value) => {
 				waiting.delete(id);
+				stage.remove(dialog.component);
 				clearTimeout(limit);
+				clearInterval(ticks);
 				for (const one of enough) one?.removeEventListener("abort", withdraw);
 				resolve(value);
 			};
 			const withdraw = () => { say("withdrawn", id); finish(null); };
 			const limit = timeout > 0 ? setTimeout(withdraw, timeout) : undefined;
+			// pi `countdown-timer.ts`, which says 1 until the end.
+			let seconds = timeout > 0 && facts.mode === "tui" ? Math.ceil(timeout / 1000) : undefined;
+			const ticks = seconds && setInterval(() => { if (--seconds > 0) show("left", id, seconds); }, 1000);
 			waiting.set(id, finish);
 			for (const one of enough) one?.addEventListener("abort", withdraw, { once: true });
-			say("question", id, called(path), { ...ask, blockedKind: blockedKind ?? (ask.kind === "confirm" ? "permission" : "question") });
+			stage.push(dialog);
+			say("question", id, called(path), { ...ask, seconds, blockedKind: blockedKind ?? (ask.kind === "confirm" ? "permission" : "question") });
 		});
 	};
 	// Without a screen pi's dialogs answer at once and the rest does nothing.
 	const nothing = () => {};
 	const show = (...change) => { if (facts.mode === "tui") say("show", ...change); };
+	// A component that is open counts as something that waits, so its timers go on.
+	const stage = __stage({ show, complain: (error) => complain(error), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); } });
+	delete globalThis.__stage;
 	const uiOf = (path, over) => module("ctx.ui", {
 		select: async (title, options, more) => (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined,
 		confirm: async (title, message, more) => (await question(path, over, { kind: "confirm", title: String(title), message: String(message ?? "") }, more)) === true,
 		input: async (title, placeholder, more) => (await question(path, over, { kind: "line", title: String(title), placeholder: String(placeholder ?? "") }, more)) ?? undefined,
 		editor: async (title, text) => (await question(path, over, { kind: "lines", title: String(title), text: String(text ?? "") })) ?? undefined,
-		custom: async () => undefined,
+		custom: async (factory, options) => facts.mode === "tui" ? stage.custom(factory, options) : undefined,
 		// The same way as `console.log`, so the two stay in order.
 		notify(message, type) { if (facts.mode === "tui") logs.push(({ error: "Error: ", warning: "Warning: " }[type] ?? "") + message); },
-		setStatus(key, text) { show("status", String(key), text === undefined ? null : String(text)); },
-		// A component needs pi's screen library, so it only takes away what was there.
-		setWidget(key, lines, options) { show("widget", String(key), Array.isArray(lines) ? lines.slice(0, 11).map(String) : null, options?.placement === "belowEditor"); },
+		setStatus(key, text) { stage.setStatus(String(key), text === undefined ? undefined : String(text)); show("status", String(key), text === undefined ? null : String(text)); },
+		setWidget(key, lines, options) {
+			if (facts.mode !== "tui") return;
+			const under = options?.placement === "belowEditor";
+			stage.setWidget(String(key), typeof lines === "function" ? lines : undefined, under);
+			show("widget", String(key), Array.isArray(lines) ? lines.slice(0, 11).map(String) : null, under);
+		},
+		setHeader(make) { if (facts.mode === "tui") stage.setHeader(make); },
+		setFooter(make) { if (facts.mode === "tui") stage.setFooter(make); },
 		setWorkingMessage(text) { show("working", text === undefined ? null : String(text)); },
 		setWorkingVisible(visible) { show("working_visible", !!visible); },
+		setWorkingIndicator(options) {
+			// pi has its own animation where there are no frames. Serum's words stand still unless asked.
+			const frames = options && (options.frames ?? ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]);
+			show("indicator", (frames || []).map(String), options?.intervalMs > 0 ? Math.round(options.intervalMs) : 80);
+		},
 		setTitle(text) { show("title", String(text)); },
-		setEditorText(text) { show("prompt", String(text)); },
+		setEditorText(text) { stage.write(String(text)); show("prompt", String(text)); },
+		getEditorText: () => stage.text(),
+		getToolsExpanded: () => stage.expanded(),
+		setToolsExpanded(all) { if (stage.expand(!!all)) show("expanded", !!all); },
 		pasteToEditor(text) { show("paste", String(text)); },
 		get theme() { return __tui().rest.theme; },
 		getAllThemes: () => facts.mode === "tui" ? __tui.themes.list() : [],
@@ -244,13 +275,13 @@ const RUNTIME: str = r##"(function (send) {
 			show("theme", typeof wanted === "string" ? wanted : null, __tui.themes.change(wanted));
 			return isKnown ? { success: true } : { success: false, error: `Theme not found: ${wanted}` };
 		},
-		setWorkingIndicator: nothing, setHiddenThinkingLabel: nothing, setFooter: nothing, setHeader: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
-		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
+		setHiddenThinkingLabel: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
+		onTerminalInput: () => nothing,
 	});
 	// The conversation as Serum has it, and after that what extensions added and Serum hasn't saved yet.
-	const book = { facts: {}, entries: [], own: [], leaf: null };
-	let index = null;
-	const byId = () => index ??= new Map([...book.entries, ...book.own].map((entry) => [entry.id, entry]));
+	const emptyBook = () => ({ facts: {}, entries: [], own: [], leaf: null, index: null });
+	let book = emptyBook();
+	const byId = () => book.index ??= new Map([...book.entries, ...book.own].map((entry) => [entry.id, entry]));
 	const leafId = () => book.own.at(-1)?.id ?? book.leaf;
 	const pathIn = (entries, from) => {
 		const path = [], seen = new Set();
@@ -275,13 +306,21 @@ const RUNTIME: str = r##"(function (send) {
 		for (const node of nodes.values()) node.children.sort((a, b) => Date.parse(a.entry.timestamp) - Date.parse(b.entry.timestamp));
 		return roots;
 	};
-	const sessionManager = module("ctx.sessionManager", {
+	// What somebody holds stays about the session it was made for.
+	const managerOf = (mine, ways) => module("ctx.sessionManager", Object.fromEntries(Object.entries(ways).map(([name, way]) => [name, (...args) => {
+		const now = book;
+		book = mine;
+		try { return way(...args); } finally { book = now; }
+	}])));
+	const readings = {
 		getCwd: () => facts.cwd, getSessionDir: () => book.facts.dir ?? "", getSessionId: () => book.facts.id, getSessionFile: () => book.facts.file ?? undefined,
 		getSessionName: nameOf, getHeader: () => book.facts.header ?? null, getLeafId: leafId, getLeafEntry: () => byId().get(leafId()),
 		getEntry: (id) => byId().get(id), getEntries: () => [...book.entries, ...book.own], getBranch: branchOf, getLabel: (id) => labels().get(id)?.label, getTree: treeOf,
 		buildContextEntries: () => __exports.buildContextEntries([...byId().values()], leafId(), byId()),
 		buildSessionProjection: () => __exports.buildSessionProjection([...byId().values()], leafId(), byId()),
-	});
+	};
+	let sessionManager = managerOf(book, readings);
+
 	// An entry after `parentId`, in the order of pi's fields. `after` can depend on its ID.
 	const entryIn = (taken, parentId, type, before, after) => {
 		let id;
@@ -293,8 +332,20 @@ const RUNTIME: str = r##"(function (send) {
 		const entry = entryIn(byId(), leafId(), type, before, after);
 		say("entry", entry);
 		book.own.push(entry);
-		index = null;
+		book.index = null;
+		return entry.id;
 	};
+	// A session that somebody fills before it begins (pi `SessionManager`).
+	const filling = module("SessionManager", {
+		...readings, appendMessage: (message) => write("message", {}, { message }), appendCustomEntry: (customType, data) => write("custom", { customType, data }),
+		appendCustomMessageEntry: (customType, content, display, details) => write("custom_message", { customType, content, display, details }),
+		appendSessionInfo: (name) => write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }), appendThinkingLevelChange: (thinkingLevel) => write("thinking_level_change", {}, { thinkingLevel }),
+		appendModelChange: (provider, modelId) => write("model_change", {}, { provider, modelId }),
+		appendLabelChange(targetId, label) {
+			if (!byId().has(targetId)) throw new Error(`Entry ${targetId} not found`);
+			return write("label", {}, { targetId, label });
+		},
+	});
 
 	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
 	let models = { text: "{}" };
@@ -529,7 +580,7 @@ const RUNTIME: str = r##"(function (send) {
 	// Only commands have these in pi, and an extension may look whether they're there.
 	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
-	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; }, isProjectTrusted: () => !!facts.trusted,
+	const contextOf = (path, over, signal, others = FOR_COMMANDS) => ofNow(module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; }, isProjectTrusted: () => !!facts.trusted,
 		get model() { return chosenModel(); }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
 		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
 		abort: stopRun,
@@ -548,7 +599,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (contextWindow <= 0) return undefined;
 			const tokens = __contextTokens([...byId().values()], leafId(), byId());
 			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
-		} });
+		} }));
 
 	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_before_settle", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
@@ -951,11 +1002,8 @@ const RUNTIME: str = r##"(function (send) {
 		appendEntry(customType, data) { ready(path); write("custom", { customType, data }); },
 		// What something outside the conversation used, such as an agent with a session of its own. `/session` counts it.
 		appendUsage({ kind, provider, model, usage, note }) { ready(path); write("usage", {}, { kind, provider, model, usage, ...(note ? { note } : {}) }); },
-		sendMessage({ customType, content, display, details }, options) {
-			ready(path);
-			if (options?.triggerTurn && options.deliverAs !== "nextTurn" && !active) { wants++; asked = true; }
-			deliver({ role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
-		},
+		sendMessage(message, options) { ready(path); sendNote(message, options); },
+
 		setLabel(targetId, label) {
 			ready(path);
 			if (!byId().has(targetId)) throw new Error(`Entry ${targetId} not found`);
@@ -999,24 +1047,7 @@ const RUNTIME: str = r##"(function (send) {
 				...(facts.commands ?? []).map(({ name, description, source, path, from }) => ({ name, description, source, sourceInfo: sourceOf(path, from) })),
 			];
 		},
-		sendUserMessage(content, options) {
-			if (running.size === 0 && !active && !settling) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
-			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
-			const text = parts.filter((part) => part.type === "text").map((part) => part.text).join("\n"), images = parts.filter((part) => part.type !== "text"), expand = !!options?.expandPromptTemplates, how = options?.deliverAs;
-			// As in pi it runs at once, whatever else goes on.
-			const own = [...running].at(-1);
-			if (expand && own && command_of(text).found) return void own.beside.push(perform(own, command_of(text)));
-			if (active) {
-				if (expand) throw new Error("Serum can't expand a prompt during a run yet");
-				return void queue(text, images, how);
-			}
-			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
-			if (asked && how !== "steer" && how !== "followUp") return complain(UNTIMED, "<runtime>", "send_user_message");
-			if (asked && !expand) return void later.push({ text, images, how });
-			asked = true;
-			wants++;
-			say("wanted", text, expand, images);
-		},
+		sendUserMessage: sendText,
 		registerFlag(name, options) {
 			alive(path, life);
 			const { type, description, default: usual } = options;
@@ -1215,7 +1246,7 @@ const RUNTIME: str = r##"(function (send) {
 			require, holder, exports, path, folder, { url: __node("url").pathToFileURL(path).href, filename: path, dirname: folder });
 		const factory = holder.exports?.default ?? holder.exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
-		await factory(api(path, found, heard, own, life));
+		await factory(ofNow(api(path, found, heard, own, life)));
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
 		for (const name of life.flags.keys()) for (const [other, { flags }] of lives) if (flags.has(name)) throw new Error(`Flag "--${name}" conflicts with ${other}`);
@@ -1304,6 +1335,28 @@ const RUNTIME: str = r##"(function (send) {
 	const tell = (event) => void each((...message) => { for (const { said } of calls.values()) return said.push(message); }, event.type, (ask) => ask(event));
 	// The same, and what goes wrong is always reported. Resolves when all have heard it.
 	const hear = (event) => each((_what, trouble) => report(trouble), event.type, (ask) => ask(event));
+	const sendNote = ({ customType, content, display, details }, options) => {
+		if (options?.triggerTurn && options.deliverAs !== "nextTurn" && !active) { wants++; asked = true; }
+		deliver({ role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
+	};
+	const sendText = (content, options) => {
+		if (running.size === 0 && !active && !settling) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
+		const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+		const text = parts.filter((part) => part.type === "text").map((part) => part.text).join("\n"), images = parts.filter((part) => part.type !== "text"), expand = !!options?.expandPromptTemplates, how = options?.deliverAs;
+		// As in pi it runs at once, whatever else goes on.
+		const own = [...running].at(-1);
+		if (expand && own && command_of(text).found) return void own.beside.push(perform(own, command_of(text)));
+		if (active) {
+			if (expand) throw new Error("Serum can't expand a prompt during a run yet");
+			return void queue(text, images, how);
+		}
+		// In pi the first message is already being answered now, and a second one needs to say when it is meant.
+		if (asked && how !== "steer" && how !== "followUp") return complain(UNTIMED, "<runtime>", "send_user_message");
+		if (asked && !expand) return void later.push({ text, images, how });
+		asked = true;
+		wants++;
+		say("wanted", text, expand, images);
+	};
 	// What waits for the model while a turn or a run ends: in the queues, and notes that go in without being asked for.
 	let waits = { queued: [], notes: [] };
 	const deliver = (message, options) => {
@@ -1786,15 +1839,54 @@ const RUNTIME: str = r##"(function (send) {
 		await perform(own, { name, args, found });
 		for (const one of own.beside) await one;
 		running.delete(own);
-		post("done", true);
+		own.post("done", true);
+	};
+	// Until everything that was asked for is done.
+	const settled = async () => { while (!isIdle() || shortenings.size + moves.size > 0) await new Promise((resolve) => sleepers.push(resolve)); };
+	// A command wants another session. Its call ends with that, and Serum makes the session. Then the command goes on in another
+	// call: here when nothing came of it, and as the guest of the new session otherwise.
+	let leaving;
+	const leave = (own, path, goes, options) => {
+		if (!running.has(own)) throw new Error("Serum can only change the session until the command is over");
+		if (leaving) throw new Error("Serum is changing the session already");
+		return new Promise((resolve, reject) => {
+			leaving = { own, path, options, resolve, reject };
+			own.post("done", { goes });
+		});
+	};
+	const stays = async (post, error) => {
+		const { own, resolve, reject } = leaving;
+		leaving = undefined;
+		own.post = post;
+		if (error) reject(new Error(error)); else resolve({ cancelled: true });
+	};
+	// The session is there: first the command fills it, and once extensions heard of it the command goes on.
+	const fills = async (post) => {
+		try { await leaving.options?.setup?.(filling); } catch (error) { leaving.error = error; }
+		post("done", null);
+	};
+	const arrived = async (post, problem) => {
+		const { own, path, options, resolve, reject, error = problem && new Error(problem) } = leaving;
+		leaving = undefined;
+		own.post = post;
+		if (error) return reject(error);
+		try {
+			await options?.withSession?.(Object.assign(commandContext(own, path), {
+				// pi waits for the answer, and until the message is in the session.
+				async sendMessage(message, how) {
+					sendNote(message, how);
+					if (isIdle()) { wants++; await new Promise((resolve) => sleepers.push(resolve)); }
+					await settled();
+				},
+				async sendUserMessage(content, how) { sendText(content, how); await settled(); },
+			}));
+			resolve({ cancelled: false });
+		} catch (error) { reject(error); }
 	};
 	// Runs a command in the call `own`.
-	const perform = async (own, { name, args, found }) => {
-		const { post } = own;
-		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle, hasPendingMessages: () => later.length + pending.length > 0, waitForIdle: async () => {
-			// pi also says that it's idle when a summary has only been asked for, but waits for it here.
-			while (!isIdle() || shortenings.size + moves.size > 0) await new Promise((resolve) => sleepers.push(resolve));
-		}, getSystemPromptOptions() {
+	const commandContext = (own, path) => Object.assign(contextOf(path, own.post.signal, undefined, {}), { isIdle, hasPendingMessages: () => later.length + pending.length > 0,
+		// pi also says that it's idle when a summary has only been asked for, but waits for it here.
+		waitForIdle: settled, getSystemPromptOptions() {
 			basis.isGiven = true;
 			if (basis.options) basis.options.model = modelNow(basis.options.model);
 			return basis.options;
@@ -1808,9 +1900,15 @@ const RUNTIME: str = r##"(function (send) {
 				wants++;
 				say("move", lastMove, String(id), { summarize, customInstructions, replaceInstructions, label });
 			});
-		} });
+		},
+		async newSession(options) { return leave(own, path, { command: "new_session", parentSession: options?.parentSession }, options); },
+		async switchSession(sessionPath, options) { return leave(own, path, { command: "switch_session", sessionPath: String(sessionPath) }, options); },
+		async fork(entryId, options) { return leave(own, path, { command: options?.position === "at" ? "clone" : "fork", entryId: String(entryId) }, options); },
+	});
+	const perform = async (own, { name, args, found }) => {
+		const ctx = commandContext(own, found.path);
 		try { await found.handler(args, ctx); }
-		catch (error) { report(failure(`command:${name}`, "command", error), post); }
+		catch (error) { report(failure(`command:${name}`, "command", error), own.post); }
 	};
 	// Serum has summed up the conversation for the one who asked with the number `id`, or `error` says why not.
 	const shortened = async (post, id, result, error) => {
@@ -1928,7 +2026,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, settle, findModels, keepFound, userBash, trusts })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, stays, fills, arrived, route, speak, make, relay, signIn, tokenOf, settle, findModels, keepFound, userBash, trusts })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1971,7 +2069,7 @@ const RUNTIME: str = r##"(function (send) {
 		at_once() { heard_at_once = true; },
 		settings(text) { settings = text; },
 		// The chat has other colors, so what was drawn has to be drawn again.
-		themes(now) { __tui.themes.dress(now); for (const row of rows.values()) row.isStale = true; },
+		themes(now) { __tui.themes.dress(now); for (const row of rows.values()) row.isStale = true; stage.dressed(); },
 		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
 		history(about, from, entries, leaf, taken) {
 			book.facts = about;
@@ -1980,7 +2078,18 @@ const RUNTIME: str = r##"(function (send) {
 			for (const { type, message } of entries) if (type === "message" && message?.role === "user") take(heard, words(message.content)) || take(pending, words(message.content));
 			book.leaf = leaf;
 			book.own = book.own.filter(({ id }) => !taken.includes(id));
-			index = null;
+			book.index = null;
+		},
+		// A command of this one goes on in another session. Nothing else of it does.
+		visit() {
+			age++;
+			book = emptyBook();
+			sessionManager = managerOf(book, readings);
+			active = asked = settling = false;
+			wants = rested = told = 0;
+			for (const list of [pending, heard, later]) list.length = 0;
+			shortenings.clear();
+			moves.clear();
 		},
 		// Which tools there are, and which are on. What an extension chose in the meantime isn't overwritten.
 		// `only` and `except` are the patterns for names that `--tools` and `--exclude-tools` leave. `restored` is there when
@@ -2050,6 +2159,8 @@ const RUNTIME: str = r##"(function (send) {
 		// Serum has done all that extensions wanted when it was `seen` of them. Answers how much that is now, and whether
 		// nothing goes on any more.
 		rest(seen) {
+			seen ??= told;
+			told = wants;
 			if (!active && wants === seen) {
 				// The prompt that it should have followed was never answered.
 				const next = later.shift();
@@ -2140,6 +2251,8 @@ const RUNTIME: str = r##"(function (send) {
 		models(text) { models = { text }; },
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) {
+			// No question has this number.
+			if (id === 0) { try { stage.hear(value); } catch (error) { complain(error); } return; }
 			const resolve = waiting.get(id);
 			if (value?.partial && resolve?.partial) return resolve.partial(value.partial);
 			waiting.delete(id);
@@ -2149,6 +2262,8 @@ const RUNTIME: str = r##"(function (send) {
 	globalThis.__recv = (text) => {
 		const [what, ...rest] = JSON.parse(text);
 		Object.hasOwn(direct, what) ? direct[what](...rest) : begin(what, ...rest);
+		// What a footer shows may be another now.
+		if (!["answer", "look_in", "collect", "draw"].includes(what)) stage.touch();
 	};
 })(__send);
 "##
