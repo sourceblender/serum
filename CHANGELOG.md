@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
+  chosen shortcut while it works.
+
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
