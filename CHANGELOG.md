@@ -173,6 +173,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
 - When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer follows Git branch changes while the chat is idle, including in linked worktrees and reftable repositories.
 - The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
   dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
   can still differ from Pi for some characters.
