@@ -1,0 +1,88 @@
+/// `!` and `!!` while an answer is being given (pi test/interactive-mode-status.test.ts "InteractiveMode pending user bash output").
+namespace serum
+
+fn drawn_rows(mut screen: ChatScreen) -> str {
+    let app = tui.TestApp.new<ChatEvent>(60, 40)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+test "chat beside: a command runs at once, below the answer and above what waits" {
+    let screen = answering_chat("!!seq 30")
+    screen.say_beside(false)
+    assert leaving_words(screen) == ["!!seq 30"].to_vec() && screen.prompt.is_empty() && screen.queue.is_empty()
+    assert screen.history.entries == ["!!seq 30"] && screen.transcript.rows.is_empty() && screen.transcript.runs_shell()
+    screen.transcript.shell_text(std.text.join(Vec.filled<str>(30, "x"), "\n"))
+    // What is queued meanwhile leaves it there.
+    screen.prompt.set_text("look")
+    screen.say_beside(false)
+    let text = drawn_rows(mut screen)
+    std.test.assert_msg(text.contains("$$ seq 30") && text.contains("Running… Ctrl+C to cancel") && text.contains("Steering: look"), text)
+    assert (text.find("Running…") ?? 99999) < (text.find("Steering:") ?? 0)
+    // One at a time. What is typed stays.
+    screen.prompt.set_text("!ls")
+    screen.say_beside(false)
+    assert screen.prompt.text() == "!ls" && screen.transcript.beside.len() == 1 && screen.notice == "A command is already running. Press Esc to cancel it first."
+    // With Alt+Enter it's a message, as in pi.
+    screen.say_beside(true)
+    assert leaving_words(screen) == ["!!seq 30", ">look", "+!ls"].to_vec()
+}
+
+test "chat beside: when the answer is done the command moves into the conversation, and goes on there" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    for ends_first in [true, false] {
+        let screen = answering_chat("!ls")
+        screen.say_beside(false)
+        screen.transcript.shell_text("one\n")
+        let result = std.json.Value.parse("{\"output\":\"one\\ntwo\",\"exitCode\":3}") catch { std.json.Bad { .. } => std.json.Value.Null }
+        if ends_first { screen.transcript.end_shell(result) }
+        // The reply that was coming goes above it.
+        screen.transcript.rows.push(.Note("the reply"))
+        show_chat(mut screen, TalkEvent.Settled { aborted: false }, 0, active)
+        assert screen.transcript.beside.is_empty() && screen.transcript.rows.len() == 2
+        if !ends_first {
+            assert screen.stop_beside() && leaving_words(screen) == ["!ls", "stop"].to_vec()
+            assert screen.transcript.runs_shell() && screen.refuses_shell()
+            screen.transcript.rows.push(.Note("more"))
+            screen.transcript.end_shell(result)
+        }
+        assert !screen.transcript.runs_shell() && !screen.stop_beside()
+        assert screen.transcript.rows[1] is .Shell(shell) && shell.output == "one\ntwo" && !shell.running
+    }
+    std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+}
+
+test "chat beside: the commands run one after the other, can be stopped, and what they came to is for that session" {
+    let said = std.sync.Channel.unbounded<TalkEvent>()
+    let sink = said.sink()
+    provide { std.sys.Host, std.tasks.PoolTasks, Show.Sent(sink), serum.extensions.Engine.None } {
+        let mail = std.sync.Shared.new_mutex<Vec<Typed>>([Typed { ticket: 0, how: .Shell { command: "echo hi; exit 3", hidden: true } }, Typed { ticket: 1, how: .Steer }, Typed { ticket: 0, how: .Shell { command: "echo ready; sleep 30", hidden: false } }])
+        defer std.sync.Shared.release_mutex(move mail)
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        defer std.sync.Channel.release(move prompts)
+        let gone = std.tasks.CancelSource.new()
+        defer gone.close()
+        let began = std.sys.Clock.now()
+        scope {
+            let token = gone.token()
+            let running = fork { run_beside(serum.extensions.no_extensions(), serum.tools.ShellOptions {}, "/", "here", prompts, mail, token, 1_000_000) }
+            let first = try prompts.recv()
+            assert first is .Ok(.Ran { session: "here", request, result }) && saved_text(result, "output").trim() == "hi" && saved_flag(request.value, "excludeFromContext")
+            assert (try said.recv()) is .Ok(.ShellText { text }) && text.trim() == "hi"
+            // A stop counts once the command runs.
+            while !((try said.recv()) is .Ok(.ShellText { text }) && text.trim() == "ready") {}
+            mail.with_mutex { letters => letters.push(Typed { ticket: 0, how: .StopShell }) }
+            let second = try prompts.recv()
+            assert second is .Ok(.Ran { result, .. }) && saved_flag(result, "cancelled")
+            gone.cancel()
+            running.join_ok()
+        }
+        assert std.sys.Clock.now() - began < 20_000_000_000
+        // The message is still there for the answer.
+        assert (mail.with_mutex { letters => letters.len() == 1 && letters[0].how is .Steer })
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move said)
+}

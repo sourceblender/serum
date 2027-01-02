@@ -33,6 +33,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
+- `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
@@ -49,6 +50,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 
 ## [0.2.0] - 2027-01-02
 

@@ -1,0 +1,94 @@
+/// serum — a command that the user runs with `!` while something else goes on (pi `modes/interactive/interactive-mode.ts`
+/// `handleBashCommand`, `flushPendingBashComponents`, and `core/agent-session.ts` "Bash Execution").
+namespace serum
+
+/// Takes the next command that was typed, out of what waits for the conversation.
+fn next_shell(mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> Option<(str, bool)> {
+    mail.with_mutex { letters =>
+        let .Some(at) = letters.find_index({ one => one.how is .Shell { .. } }) else { return .None }
+        let one = (try letters.remove(at)).ok()
+        if one is .Some(Typed { how: .Shell { command, hidden }, .. }) { Option.Some((command.clone(), hidden)) } else { Option<(str, bool)>.None }
+    }
+}
+
+/// Whether the user wants the command stopped. Asked once for each time.
+fn stops_shell(mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> bool {
+    mail.with_mutex { letters =>
+        let before = letters.len()
+        letters.retain { one => !(one.how is .StopShell) }
+        letters.len() < before
+    }
+}
+
+/// Runs what is typed with `!` beside an answer, one after the other, until the chat is `gone`. The conversation keeps what it
+/// came to when it has time.
+fn run_beside(extensions: serum.extensions.Extensions, shell: serum.tools.ShellOptions, folder: str, session: str, prompts: std.sync.Channel<ChatCommand>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, gone: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    while !gone.is_cancelled() {
+        // A stop that comes now is for a command that has ended.
+        let _ = stops_shell(mail)
+        let .Some((command, hidden)) = next_shell(mail) else {
+            let _ = try std.tasks.sleep(std.time.nanos(look_ns))
+            continue
+        }
+        let request = shell_request(command, hidden)
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let went = hear_command(request, extensions, shell, folder, run.token(), look_ns) {
+            if stops_shell(mail) || gone.is_cancelled() { run.cancel() }
+        }
+        if went is .Some(result) { let _ = prompts.try_send(ChatCommand.Ran { session: session.clone(), request, result }) }
+    }
+    // Nobody is left to see these.
+    while next_shell(mail).is_some() {}
+}
+
+/// Keeps a command that ran beside an answer, unless the chat went on in another session.
+fn Talk.keep_beside(mut t: Talk, session: str, request: RpcRequest, result: std.json.Value) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if t.record.session.id != session { return }
+    let alone = std.tasks.CancelSource.new()
+    defer alone.close()
+    let calm = Interrupt.for_token(alone.token())
+    t.keep_shell(request, result, mut calm)
+    let _ = calm.close() catch { std.sys.IoError { .. } => .Some(1u8) }
+}
+
+/// Whether a command of the user is still running.
+fn ChatTranscript.runs_shell(chat: ChatTranscript) -> bool {
+    if chat.beside.any({ shell => shell.running }) { return true }
+    chat.rows.get_view(chat.shell_row) is .Some(.Shell(shell)) && shell.running
+}
+
+/// The commands that the conversation doesn't have yet, for when the chat is drawn anew.
+fn ChatTranscript.kept_shells(chat: ChatTranscript) -> Vec<TranscriptShell> {
+    let all = chat.beside.clone()
+    if chat.rows.get_view(chat.shell_row) is .Some(.Shell(shell)) && shell.running { all.push(shell.clone()) }
+    all
+}
+
+/// What ran beside the answer goes into the conversation, now that the answer is done.
+fn ChatTranscript.settle_shells(mut chat: ChatTranscript) {
+    for shell in std.mem.take(mut chat.beside) {
+        chat.shell_row = chat.rows.len()
+        chat.rows.push(TranscriptRow.Shell(shell.clone()))
+    }
+}
+
+/// Starts the command beside the answer.
+fn ChatScreen.start_beside(mut screen: ChatScreen, command: str, hidden: bool) {
+    screen.queue.leaving.push(Typed { ticket: 0, how: .Shell { command: command.clone(), hidden } })
+    screen.transcript.beside.push(TranscriptShell { command: command.clone(), hidden })
+}
+
+/// One at a time, as in pi. What is typed stays.
+fn ChatScreen.refuses_shell(mut screen: ChatScreen) -> bool {
+    if !screen.transcript.runs_shell() { return false }
+    screen.say_of_queue("A command is already running. Press Esc to cancel it first.")
+    true
+}
+
+/// Stops the command that outlived its answer.
+fn ChatScreen.stop_beside(mut screen: ChatScreen) -> bool {
+    if !screen.editing || !screen.transcript.runs_shell() { return false }
+    screen.queue.leaving.push(Typed { ticket: 0, how: .StopShell })
+    true
+}
