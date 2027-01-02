@@ -353,7 +353,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T279 | todo | Thinking shows inline or as one hidden label, and single runs can be collapsed. | - | ca/assistant-message | - |
 | T280 | matched | User messages and assistant replies without tool calls carry OSC 133 zone markers for prompt jumping. | - | ca/assistant-message, ca/user-message, tui/tui-render, tui/tui-alt-screen | `transcript_prompts_tests.blood` mirrors Pi OSC 133 jumps. Internal row offsets mark visible user messages and replies without tool calls. |
 | T281 | todo | `outputPad` sets 0 or 1 column of horizontal padding on all transcript blocks. | - | ca/output-pad, ca/assistant-message, ca/settings-manager | default 1 |
-| T282 | todo | A reply cut off by the output limit shows a neutral truncation note. | - | ca/assistant-message | - |
+| T282 | matched | A reply cut off by the output limit shows a neutral truncation note. | - | ca/assistant-message | Pi and Serum show the same message after partial text in `parity/reconcile_terminal.py`. `reply_ending_tests.blood` covers thinking-only replies and unfinished tool calls. |
 | T283 | todo | Tool results are collapsed to a preview until expanded; tools without a renderer show arguments and text. | tui.md:180 | ca/tool-execution-component | Bash command and read, write, and edit paths appear on live and restored tool rows. Collapsing and other argument displays are pending. |
 | T284 | todo | Tool calls render while their arguments are still streaming. | tui.md:180 | ca/tool-execution-component, ca/code-highlighter | - |
 | T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | The output is live. The times are missing |
