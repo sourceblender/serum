@@ -118,7 +118,7 @@ export default async function () {
 		const stop = new AbortController(), aborted = net.connect({ port, host: "127.0.0.1", signal: stop.signal } as any);
 		stop.abort();
 		say("aborted", failed((await once(aborted, "error"))[0]));
-		const reset = net.connect(port, "127.0.0.1"); const [peer] = await once(server, "connection");
+		const reset = net.connect(port, "127.0.0.1"), [[peer]] = await Promise.all([once(server, "connection"), once(reset, "connect")]);
 		peer.resetAndDestroy();
 		say("reset", failed((await once(reset, "error"))[0]));
 		server.maxConnections = 1;
