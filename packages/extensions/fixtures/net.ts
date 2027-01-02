@@ -38,7 +38,8 @@ export default async function () {
 		say("text", text, socket.bytesRead, socket.bytesWritten, socket.destroyed, socket.readyState, socket.remoteAddress);
 		const closed = once(server, "close"); server.close();
 		await closed;
-		say("events", events, server.listening, server.address());
+		// Two ends of one line: who of them notices first is up to the system.
+		say("events", events.filter((one) => !/^(connection$|server)/.test(one)), events.filter((one) => /^(connection$|server)/.test(one)), server.listening, server.address());
 		server.close((error) => say("closed twice", failed(error)));
 		await new Promise((done) => setTimeout(done, 20));
 	}
