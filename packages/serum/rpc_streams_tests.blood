@@ -1,0 +1,57 @@
+/// What goes to which output in RPC mode: stdout is for the client's lines, and warnings go to stderr, once (pi
+/// `models-json-error-diagnostic.test.ts`, `rpc-replacement-diagnostics.test.ts`, `model-fallback-diagnostic.test.ts`).
+/// A client that stops reading needs a real pipe: `parity/reconcile_rest.py` has one in `c237_rpc_streams`.
+namespace serum
+
+const FAKE_MODEL: str = r#""fake":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"test","models":[{"id":"fake-model"}]}"#
+const FAKE_SETTINGS: str = r#""defaultProvider":"fake","defaultModel":"fake-model""#
+
+/// Both outputs of a run without a session of its own, in a home with these files in `.serum/agent`.
+fn rpc_outputs(models: str, settings: str, steps: Vec<(str, str)>) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-streams")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":{$models}}")?
+    std.sys.write_text(std.path.join(folder, "settings.json"), "{$settings}")?
+    let lines: Vec<str> = [
+        "{\"type\":\"session\",\"version\":3,\"id\":\"01987f2a-0000-7000-8000-000000000005\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":${json_string(home.path())}}",
+        r#"{"type":"message","id":"aaaaaaaa","parentId":null,"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"hello","timestamp":1}}"#,
+        r#"{"type":"message","id":"bbbbbbbb","parentId":"aaaaaaaa","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"api":"openai-completions","provider":"gone","model":"missing-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}"#,
+    ]
+    std.sys.write_text(std.path.join(home.path(), "old.jsonl"), "${std.text.join(lines, "\n")}\n")?
+    let asked = steps.map { step => (step.0.clone(), step.1.replace("HOME", home.path())) }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, RpcInput.Knowing(asked), std.sys.Signals.Test, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
+        assert run_rpc(TalkArgs { no_session: true, no_mcp: true })? == 0
+        let (out, err) = (std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+        for line in out.lines() { let _ = std.json.Value.parse(line)? }
+        (out, err)
+    }
+}
+
+test "RPC streams: a broken models.json is told once, beside the replies" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let spoilt = "$FAKE_MODEL,${FAKE_MODEL.replace("\"fake\"", "\"local\"").replace("\"fake-model\"", "\"b\",\"contextWindow\":\"32000\"")}"
+        let (out, err) = rpc_outputs(spoilt, FAKE_SETTINGS, [wants(1, "get_state", "")])?
+        assert out.contains(replied_to(1)) && !out.contains("models.json error")
+        std.test.assert_msg(times(err, "models.json error:") == 1 && times(err, "providers.local.models.0.contextWindow") == 1, err)
+    }
+}
+
+test "RPC streams: a warning that first comes up with a new session is told once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let changed = "{$FAKE_SETTINGS,\"enabledModels\":[\"fake/fake-model\",\"fake/missing-model\"]}"
+        let change = "{\"id\":2,\"type\":\"bash\",\"command\":${json_string("printf '%s' '$changed' > HOME/.serum/agent/settings.json")}}"
+        let (out, err) = rpc_outputs(FAKE_MODEL, "$FAKE_SETTINGS,\"enabledModels\":[\"fake/fake-model\"]", [wants(1, "new_session", ""), (replied_to(1), change), wants(3, "new_session", replied_to(2)), wants(4, "new_session", replied_to(3))])?
+        assert out.contains(replied_to(4)) && !out.contains("No models match")
+        std.test.assert_eq_str("told", err.trim(), "serum: No models match pattern \"fake/missing-model\"")
+    }
+}
+
+test "RPC streams: a session whose model is gone goes on with another one, and that is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (out, err) = rpc_outputs(FAKE_MODEL, FAKE_SETTINGS, [wants(1, "switch_session", "", ",\"sessionPath\":\"HOME/old.jsonl\""), wants(2, "get_state", replied_to(1))])?
+        assert out.contains("\"id\":\"fake-model\"") && !out.contains("Could not restore")
+        std.test.assert_eq_str("told", err.trim(), "serum: Could not restore model gone/missing-model. Using fake/fake-model.")
+    }
+}
