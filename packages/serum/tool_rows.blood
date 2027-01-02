@@ -1,0 +1,353 @@
+/// How the calls of built-in tools look, and what came of them (pi `core/tools/renderers`, `core/tools/render-utils.ts` and
+/// `components/tool-execution.ts`). Adapted from pi-blood's `tool_row.blood` at `29ad5c4`.
+namespace serum
+
+/// How many lines of a result are there until the user asks for all.
+const RESULT_PREVIEW: u64 = 10
+const SHELL_RESULT_PREVIEW: u64 = 5
+const GREP_PREVIEW: u64 = 15
+const LISTING_PREVIEW: u64 = 20
+/// How much of the arguments of a tool without a look of its own.
+const ARGUMENTS_PREVIEW: u64 = 100
+/// While a file is still coming in, no more lines than this get colors.
+const COLORED_WHILE_COMING: u64 = 50
+
+/// What a row is drawn with.
+struct ToolLook {
+    theme: serum.themes.Theme,
+    markdown: serum.markdown.Look = serum.markdown.Look {},
+    hyperlinks: bool = false,
+    /// For the text, without what stands beside it.
+    width: u64 = 80,
+    expanded: bool = false,
+    /// The key that shows all of it.
+    expand_key: str = "Ctrl+O",
+    place: serum.tools.Place = serum.tools.Place { cwd: "", home: "" },
+}
+
+/// What an edit would change, or why it can't be made. Known before the edit is.
+pub struct EditPreview {
+    pub diff: str = "",
+    pub error: str = "",
+}
+
+fn ToolLook.fg(look: ToolLook, token: serum.themes.Token, text: str) -> str {
+    let style = ink(look.theme, token)
+    "${style.open}$text${style.close}"
+}
+
+fn ToolLook.title(look: ToolLook, text: str) -> str { look.fg(.ToolTitle, "\x1b[1m$text\x1b[22m") }
+
+fn ToolLook.wrong(look: ToolLook) -> str { look.fg(.Error, "[invalid arg]") }
+
+fn ToolLook.more(look: ToolLook, count: str) -> str {
+    look.fg(.Muted, "... ($count, ${look.expand_key} to expand)")
+}
+
+/// Text from a tool or a model, without codes for the terminal.
+fn bare_text(text: str) -> str {
+    let out: Vec<str> = []
+    for line in serum.markdown.without_codes(text).replace("\r", "").split("\n") {
+        out.push(terminal.sanitize_visible(line.replace("\t", "   ")))
+    }
+    std.text.join(out, "\n")
+}
+
+/// `4.2s` below a minute, then `1m 30s` and `2h 3m 4s`.
+fn long_duration(ms: u64) -> str {
+    if ms < 60_000 {
+        let tenths = (ms + 50) / 100
+        return "${tenths / 10}.${tenths % 10}s"
+    }
+    let seconds = ms / 1000
+    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
+    "${seconds / 3600}h ${seconds % 3600 / 60}m ${seconds % 60}s"
+}
+
+/// An argument that is there. Strict schemas make models say `null` for what they leave out.
+fn given_argument(args: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Some(value) = saved_field(args, key) else { return .None }
+    if value is .Null { .None } else { .Some(value) }
+}
+
+/// The text of an argument: empty without one, and none when it's something else.
+fn worded(args: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = given_argument(args, key) else { return .Some("") }
+    if value.as_str() is .Some(text) { .Some(text.clone()) } else { .None }
+}
+
+fn written_path(args: std.json.Value) -> Option<str> {
+    if given_argument(args, "file_path").is_some() { worded(args, "file_path") } else { worded(args, "path") }
+}
+
+fn argument_number(value: std.json.Value) -> Option<i64> {
+    if value.as_i64() is .Some(number) { return .Some(number) }
+    let .Some(text) = value.as_str() else { return .None }
+    let number: Option<i64> = try std.num.parse_i64(text.trim())
+    number
+}
+
+/// `:25-37` for the lines that a call of `read` asks for. Empty when it asks for all, or for lines that make no sense.
+fn line_range(args: std.json.Value) -> str {
+    let (offset, limit) = (given_argument(args, "offset"), given_argument(args, "limit"))
+    if offset.is_none() && limit.is_none() { return "" }
+    let start: i64 = 1
+    if offset is .Some(asked) {
+        let .Some(number) = argument_number(asked) else { return "" }
+        start = number
+    }
+    let .Some(most) = limit else { return ":$start" }
+    let .Some(count) = argument_number(most) else { return "" }
+    let end = start + count - 1
+    if end == 0 { ":$start" } else { ":$start-$end" }
+}
+
+fn short_path(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+/// A path as it was written, in color and with a link to the file.
+fn ToolLook.path(look: ToolLook, path: Option<str>, otherwise: str = "") -> str {
+    let .Some(written) = path else { return look.wrong() }
+    let shown = if written.is_empty() { otherwise.clone() } else { written.clone() }
+    if shown.is_empty() { return look.fg(.ToolOutput, "...") }
+    let text = look.fg(.Accent, bare_text(short_path(shown, look.place.home)))
+    if !look.hyperlinks { return text }
+    let whole = serum.tools.resolve_path(shown, look.place) catch { serum.agent.ToolError { .. } => return text }
+    "\x1b]8;;${serum.tools.file_url(whole)}\x1b\\$text\x1b]8;;\x1b\\"
+}
+
+/// Skills and files with instructions, which the user knows, are one line until all is asked for: what it is, and its name.
+fn ToolLook.known_file(look: ToolLook, args: std.json.Value) -> Option<(str, str)> {
+    let path = written_path(args) ?? ""
+    if path.is_empty() { return .None }
+    let whole = serum.tools.resolve_path(path, look.place) catch { serum.agent.ToolError { .. } => return .None }
+    let parts = whole.split("/")
+    let name = parts[parts.len() - 1]
+    if name == "SKILL.md" { return .Some(("skill", if parts.len() > 2 { parts[parts.len() - 2].clone() } else { name.clone() })) }
+    let known: Vec<str> = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]
+    if !known.contains(name) { return .None }
+    let folder = "${look.place.cwd}/"
+    .Some(("resource", if whole.starts_with(folder) { whole[folder.len()..].clone() } else { whole }))
+}
+
+fn ToolLook.code(look: ToolLook, code: str, language: str) -> Vec<str> { serum.markdown.code_lines(look.markdown, code, language) }
+
+fn without_blank_end(move lines: Vec<str>) -> Vec<str> {
+    while lines.len() > 0 && lines[lines.len() - 1].is_empty() { let _ = lines.pop() ?? break }
+    lines
+}
+
+/// A file that is being written. `coming` while its end isn't there yet.
+fn ToolLook.written_file(look: ToolLook, args: std.json.Value, coming: bool) -> str {
+    let .Some(content) = worded(args, "content") else { return "\n\n${look.fg(.Error, "[invalid content arg - expected string]")}" }
+    if content.is_empty() { return "" }
+    let lines = without_blank_end(bare_text(content).split("\n"))
+    let shown = if look.expanded { lines.len() } else { std.num.min<u64>(RESULT_PREVIEW, lines.len()) }
+    let colored = if coming { std.num.min<u64>(shown, COLORED_WHILE_COMING) } else { shown }
+    let out: Vec<str> = []
+    if serum.highlight.language_of(written_path(args) ?? "") is .Some(language) {
+        out = look.code(std.text.join(lines.slice(0, colored), "\n"), language)
+    }
+    for at in out.len()..shown { out.push(look.fg(.ToolOutput, lines[at])) }
+    if shown < lines.len() { out.push(look.more("${lines.len() - shown} more lines, ${lines.len()} total")) }
+    "\n\n${std.text.join(out, "\n")}"
+}
+
+/// The call: its name, and what it's about.
+fn ToolLook.call(look: ToolLook, tool: TranscriptTool) -> str {
+    let args = tool.args
+    match tool.name {
+        "bash" | "powershell" => {
+            let prompt = if tool.name == "bash" { "$$" } else { "PS>" }
+            let command = match worded(args, "command") {
+                .None => look.wrong(),
+                .Some(text) if text.is_empty() => look.fg(.ToolOutput, "..."),
+                .Some(text) => bare_text(text),
+            }
+            let limit = if given_argument(args, "timeout") is .Some(time) && time.as_i64() != .Some(0) { look.fg(.Muted, " (timeout ${bare_text(time.encode())}s)") } else { "" }
+            "${look.title("$prompt $command")}$limit"
+        },
+        "read" => {
+            let lines = line_range(args)
+            let range = if lines.is_empty() { "" } else { look.fg(.Warning, lines) }
+            if !look.expanded && look.known_file(args) is .Some((kind, name)) {
+                let hint = look.fg(.Dim, " (${look.expand_key} to expand)")
+                if kind == "skill" { return "${look.fg(.CustomMessageLabel, "\x1b[1m[skill]\x1b[22m ")}${look.fg(.CustomMessageText, bare_text(name))}$range$hint" }
+                return "${look.title("read $kind")} ${look.fg(.Accent, bare_text(name))}$range$hint"
+            }
+            "${look.title("read")} ${look.path(written_path(args))}$range"
+        },
+        "edit" => "${look.title("edit")} ${look.path(written_path(args))}",
+        "write" => "${look.title("write")} ${look.path(written_path(args))}${look.written_file(args, tool.coming)}",
+        "ls" => "${look.title("ls")} ${look.path(worded(args, "path"), ".")}${look.limit(args, " (limit ", ")")}",
+        "grep" | "find" => {
+            let pattern = match worded(args, "pattern") {
+                .None => look.wrong(),
+                .Some(text) => look.fg(.Accent, if tool.name == "grep" { "/${bare_text(text)}/" } else { bare_text(text) }),
+            }
+            let folder = match worded(args, "path") {
+                .None => look.wrong(),
+                .Some(path) => bare_text(short_path(if path.is_empty() { "." } else { path }, look.place.home)),
+            }
+            let start = "${look.title(tool.name)} $pattern${look.fg(.ToolOutput, " in $folder")}"
+            if tool.name == "find" { return "$start${look.limit(args, " (limit ", ")")}" }
+            let glob = worded(args, "glob") ?? ""
+            "$start${if glob.is_empty() { "" } else { look.fg(.ToolOutput, " (${bare_text(glob)})") }}${look.limit(args, " limit ", "")}"
+        },
+        _ => look.any_call(tool.name, args),
+    }
+}
+
+fn ToolLook.limit(look: ToolLook, args: std.json.Value, before: str, after: str) -> str {
+    let .Some(most) = given_argument(args, "limit") else { return "" }
+    look.fg(.ToolOutput, "$before${bare_text(most.encode())}$after")
+}
+
+/// A tool that has no look of its own, with its arguments. All of them stand below it, each on its line.
+fn ToolLook.any_call(look: ToolLook, name: str, args: std.json.Value) -> str {
+    let header = look.title(bare_text(name))
+    let named: Vec<(str, std.json.Value)> = []
+    match args {
+        .Object { keys, .. } => for at in 0..keys.len() { if saved_field(args, keys[at]) is .Some(value) { named.push((keys[at].clone(), value)) } },
+        .Null => (),
+        _ => named.push(("args", args.clone())),
+    }
+    if named.is_empty() { return header }
+    if look.expanded {
+        let out: Vec<str> = []
+        for (key, value) in named {
+            let text = if value.as_str() is .Some(written) { written.clone() } else { std.json.format_pretty(value.encode()) catch { std.json.Bad { .. } => value.encode() } }
+            out.push("  ${bare_text(key)}: ${bare_text(text).replace("\n", "\n    ")}")
+        }
+        return "$header\n${look.fg(.Muted, std.text.join(out, "\n"))}"
+    }
+    let pairs = bare_text(std.text.join(named.map { one => "${one.0}=${one.1.encode()}" }, " "))
+    let kept = serum.tools.truncate_line(pairs, ARGUMENTS_PREVIEW)
+    "$header ${look.fg(.Muted, if kept.text == pairs { pairs } else { "${serum.tools.head_of(pairs, ARGUMENTS_PREVIEW - 3)}..." })}"
+}
+
+/// The first `most` lines, or all of them.
+fn ToolLook.beginning(look: ToolLook, text: str, most: u64) -> str {
+    let lines = text.split("\n")
+    let shown = if look.expanded { lines.len() } else { std.num.min<u64>(most, lines.len()) }
+    let out = look.fg(.ToolOutput, std.text.join(lines.slice(0, shown), "\n"))
+    if shown < lines.len() { out.push("\n${look.more("${lines.len() - shown} more lines")}") }
+    out
+}
+
+fn byte_limit(cut: std.json.Value) -> str { serum.tools.format_size(detail_count(cut, "maxBytes", serum.tools.DEFAULT_MAX_BYTES)) }
+
+fn detail_count(value: std.json.Value, key: str, otherwise: u64 = 0) -> u64 {
+    if saved_field(value, key) is .Some(number) { number.as_u64() ?? otherwise } else { otherwise }
+}
+
+/// What came of the call, each line no wider than there's room. `output` is the text of the result, and `elapsed` how long
+/// it has been running.
+fn ToolLook.result(look: ToolLook, tool: TranscriptTool, output: str, elapsed: Option<u64>) -> Vec<str> {
+    let details = if tool.result is .Some(result) { result.details.clone() } else { std.json.Value.Null }
+    let text = bare_text(output)
+    let out = match tool.name {
+        "bash" | "powershell" => return look.shell_result(tool, text, details, elapsed),
+        "read" => look.read_result(tool, text, details),
+        "edit" => look.edit_result(tool, text, details),
+        "write" => if tool.is_error && !text.is_empty() { look.fg(.Error, text) } else { "" },
+        "grep" | "find" | "ls" => look.listing(tool.name, text.trim(), details),
+        _ => if text.is_empty() { "" } else { look.beginning(text, RESULT_PREVIEW) },
+    }
+    if out.is_empty() { [] } else { serum.markdown.wrap_text(out, look.width) }
+}
+
+fn ToolLook.listing(look: ToolLook, name: str, text: str, details: std.json.Value) -> str {
+    let out = if text.is_empty() { "" } else { look.beginning(text, if name == "grep" { GREP_PREVIEW } else { LISTING_PREVIEW }) }
+    let notes: Vec<str> = []
+    for (key, what) in [("matchLimitReached", "matches"), ("resultLimitReached", "results"), ("entryLimitReached", "entries")] {
+        if detail_count(details, key) > 0 { notes.push("${detail_count(details, key)} $what limit") }
+    }
+    let cut = saved_field(details, "truncation") ?? std.json.Value.Null
+    if saved_flag(cut, "truncated") { notes.push("${byte_limit(cut)} limit") }
+    if saved_flag(details, "linesTruncated") { notes.push("some lines truncated") }
+    if notes.len() > 0 { out.push("\n${look.fg(.Warning, "[Truncated: ${std.text.join(notes, ", ")}]")}") }
+    out
+}
+
+fn ToolLook.read_result(look: ToolLook, tool: TranscriptTool, text: str, details: std.json.Value) -> str {
+    let blind = saved_text(details, "imageUnsupportedByModel")
+    let unseen = if blind.is_empty() { "" } else { look.fg(.Warning, "[${bare_text(blind)} does not support images; it saw a placeholder instead]") }
+    if !look.expanded && !tool.is_error { return unseen }
+    // An error says the same in every language.
+    let language = if tool.is_error { Option<str>.None } else { serum.highlight.language_of(written_path(tool.args) ?? "") }
+    let lines = without_blank_end(text.split("\n"))
+    let out = if language is .Some(known) && lines.len() > 0 { std.text.join(look.code(std.text.join(lines, "\n"), known), "\n") }
+        else { look.beginning(std.text.join(lines, "\n"), RESULT_PREVIEW) }
+    let cut = saved_field(details, "truncation") ?? std.json.Value.Null
+    if saved_flag(cut, "truncated") {
+        let shown = detail_count(cut, "outputLines")
+        let note = if saved_flag(cut, "firstLineExceedsLimit") { "First line exceeds ${byte_limit(cut)} limit" }
+            else if saved_text(cut, "truncatedBy") == "lines" { "Truncated: showing $shown of ${detail_count(cut, "totalLines")} lines (${detail_count(cut, "maxLines", serum.tools.DEFAULT_MAX_LINES)} line limit)" }
+            else { "Truncated: $shown lines shown (${byte_limit(cut)} limit)" }
+        out.push("\n${look.fg(.Warning, "[$note]")}")
+    }
+    if !unseen.is_empty() { out.push("\n$unseen") }
+    out
+}
+
+/// The end of what a command said tells how it went, so that's what stays.
+fn ToolLook.shell_result(look: ToolLook, tool: TranscriptTool, text: str, details: std.json.Value, elapsed: Option<u64>) -> Vec<str> {
+    let (path, why) = (saved_text(details, "fullOutputPath"), saved_text(details, "fullOutputError"))
+    let cut = saved_field(details, "truncation") ?? std.json.Value.Null
+    let is_cut = saved_flag(cut, "truncated")
+    let output = text.trim().clone()
+    // The note for the model says the same as the one below.
+    let marker = if path.is_empty() { why.clone() } else { path.clone() }
+    if !tool.running && is_cut && !marker.is_empty() && output.ends_with("]") {
+        let parts = output.split("\n\n[")
+        if parts.len() > 1 && parts[parts.len() - 1].contains(bare_text(marker)) {
+            output = std.text.join(parts.slice(0, parts.len() - 1), "\n\n[").trim_end().clone()
+        }
+    }
+    let out: Vec<str> = []
+    if !output.is_empty() {
+        let all = serum.markdown.wrap_text(look.fg(.ToolOutput, output), look.width)
+        let from = if look.expanded || all.len() <= SHELL_RESULT_PREVIEW { 0u64 } else { all.len() - SHELL_RESULT_PREVIEW }
+        if from > 0 { out.push(look.more("$from earlier lines")) }
+        for line in all.slice(from, all.len()) { out.push(line.clone()) }
+    }
+    let notes: Vec<str> = []
+    if !path.is_empty() { notes.push("Full output: $path") } else if !why.is_empty() { notes.push("Could not save the full output: $why") }
+    if is_cut {
+        let shown = detail_count(cut, "outputLines")
+        notes.push(if saved_text(cut, "truncatedBy") == "lines" { "Truncated: showing $shown of ${detail_count(cut, "totalLines")} lines" } else { "Truncated: $shown lines shown (${byte_limit(cut)} limit)" })
+    }
+    if notes.len() > 0 {
+        if out.len() > 0 { out.push("") }
+        for line in serum.markdown.wrap_text(look.fg(.Warning, "[${bare_text(std.text.join(notes, ". "))}]"), look.width) { out.push(line.clone()) }
+    }
+    let time = if tool.running { elapsed } else if tool.duration_ms.is_some() { tool.duration_ms } else { elapsed }
+    if time is .Some(ms) {
+        if out.len() > 0 { out.push("") }
+        out.push(look.fg(.Muted, "${if tool.running { "Elapsed" } else { "Took" }} ${long_duration(ms)}"))
+    }
+    out
+}
+
+/// What the edit changed, or would change.
+fn ToolLook.edit_result(look: ToolLook, tool: TranscriptTool, text: str, details: std.json.Value) -> str {
+    let preview = tool.preview ?? EditPreview {}
+    if !tool.running && !tool.is_error {
+        let made = saved_text(details, "diff")
+        return if !made.is_empty() { look.diff(made) } else if preview.diff.is_empty() { "" } else { look.diff(preview.diff) }
+    }
+    let shown: Vec<str> = []
+    if !preview.error.is_empty() { shown.push(look.fg(.Error, bare_text(preview.error))) } else if !preview.diff.is_empty() { shown.push(look.diff(preview.diff)) }
+    if tool.is_error && !text.is_empty() && text != bare_text(preview.error) { shown.push(look.fg(.Error, text)) }
+    std.text.join(shown, "\n\n")
+}
+
+/// The color behind a tool says how it went. An edit that can be made has that of one that was.
+fn tool_background(tool: TranscriptTool) -> serum.themes.Token {
+    if tool.name == "edit" && tool.preview is .Some(preview) && !tool.is_error { return if preview.error.is_empty() { .ToolSuccessBg } else { .ToolErrorBg } }
+    if tool.running { .ToolPendingBg } else if tool.is_error { .ToolErrorBg } else { .ToolSuccessBg }
+}
