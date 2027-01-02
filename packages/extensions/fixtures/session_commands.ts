@@ -19,15 +19,16 @@ const tried = async (name: string, work: () => any) => {
 };
 
 export default function (pi: any) {
-	let refuses = false, grows = false, asks = false, free: any;
+	let refuses = false, grows = false, asks = "", free: any;
 	for (const name of ["session_start", "session_shutdown", "session_before_switch", "session_before_fork", "agent_start", "agent_settled"])
 		pi.on(name, (event: any, ctx: any) => {
 			const files = [event.previousSessionFile, event.targetSessionFile].filter(Boolean).map(short);
 			say(where(ctx), name, ...[event.reason, event.position, ...files].filter(Boolean));
 			if (asks && name === "agent_settled") {
-				asks = false;
-				pi.sendUserMessage("/go with", { expandPromptTemplates: true });
-				pi.sendMessage({ customType: "c", content: "late", display: true }, { triggerTurn: true });
+				const way = asks;
+				asks = "";
+				pi.sendUserMessage(`/go ${way}`, { expandPromptTemplates: true });
+				if (way === "with") pi.sendMessage({ customType: "c", content: "late", display: true }, { triggerTurn: true });
 			}
 			if (grows && name === "session_shutdown") pi.appendEntry("grown", {});
 			if (refuses && name.startsWith("session_before")) return { cancel: true };
@@ -40,6 +41,10 @@ export default function (pi: any) {
 
 	const ways: Record<string, (ctx: any) => any> = {
 		new: (ctx) => ctx.newSession(),
+		again: async (ctx) => {
+			await ctx.reload();
+			say("still here");
+		},
 		with: (ctx) =>
 			ctx.newSession({
 				withSession: async (next: any) => {
@@ -112,7 +117,8 @@ export default function (pi: any) {
 		"said-before": (ctx) => { pi.sendUserMessage("late"); return ctx.newSession({ withSession: async (next: any) => say("with", entries(next)) }); },
 		expands: (ctx) => { pi.sendUserMessage("/go with", { expandPromptTemplates: true }); },
 		"expands-two": (ctx) => { pi.sendUserMessage("/go with", { expandPromptTemplates: true }); pi.sendUserMessage("late"); },
-		settled: () => { asks = true; },
+		settled: () => { asks = "with"; },
+		"settled-again": () => { asks = "again"; },
 		beaten: (ctx) => {
 			pi.appendEntry("k", { text: "waits" });
 			return new Promise((go) => { free = go; }).then(() => ctx.newSession());
