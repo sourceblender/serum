@@ -141,6 +141,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
   extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
