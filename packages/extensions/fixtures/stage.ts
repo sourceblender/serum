@@ -44,6 +44,7 @@ export default function (pi: any) {
 		});
 		says("stopped");
 	});
+	pi.registerShortcut("f8", { handler: (ctx: any) => ctx.ui.notify("shortcut") });
 	// A prompt of its own: "!" makes it loud, and everything else is pi's.
 	command("own_prompt", async (_: string, ctx: any) => {
 		class Loud extends CustomEditor {

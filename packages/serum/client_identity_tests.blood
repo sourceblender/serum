@@ -1,0 +1,59 @@
+/// What providers learn of Serum from a request. `pi_client_identity.jsonl` has what pi 1.12.0 sent with each `models.json`,
+/// with `AGENT` for its user agent and `SESSION` for the conversation's ID.
+namespace serum
+
+const IDENTITY_HEADERS: Vec<str> = [
+    "http-referer", "user-agent", "x-billing-invoke-origin", "x-opencode-client", "x-opencode-session", "x-openrouter-categories", "x-openrouter-title",
+]
+
+/// Those headers of the first request with the `models.json` of `row`.
+fn identity_sent(row: std.json.Value) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-who")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":${field_value(row, "models").encode()}}")?
+    // The answer has the wrong shape for most of them, and only the request counts.
+    std.sys.write_text(std.path.join(folder, "settings.json"), r#"{"retry":{"enabled":false}}"#)?
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()),
+        serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}),
+    } {
+        let _ = run(RunOptions { prompt: "hi", mode: "text", no_mcp: true, overrides: LiteLLMConfig { model: saved_text(row, "model") }, session: SessionAsk { unsaved: true } })?
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    if sent.is_empty() { return "nothing" }
+    let out: Vec<str> = []
+    let us = serum.ai.client_name(VERSION)
+    for (name, value) in sent[0].headers {
+        let lower = std.text.lower(name)
+        if !IDENTITY_HEADERS.contains(lower) { continue }
+        let is_id = lower == "x-opencode-session" && value.len() == 36
+        out.push("$lower=${if is_id { "SESSION" } else if value == us { "AGENT" } else { value.clone() }}")
+    }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "identity: providers learn of serum what they learn of pi, and what the user configured goes first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let rows = std.sys.Fs.read_text("packages/serum/test_data/pi_client_identity.jsonl")?.lines()
+        assert rows.len() == 72
+        let wrong: Vec<str> = []
+        for line in rows {
+            let row = json(line)
+            let want = saved_text(row, "want").replace("https://pi.dev", "https://sourceblender.github.io/serum/").replace("-title=pi", "-title=serum").replace("-origin=Pi", "-origin=Serum").replace("-client=pi", "-client=serum")
+            // Here an empty header is left out, and pi sends it without a value.
+            if ["openrouter empty headers openai-responses", "openrouter empty headers anthropic-messages"].to_vec().contains(saved_text(row, "name")) { want = "" }
+            let got = identity_sent(row)?
+            if got != want { wrong.push("${saved_text(row, "name")}\n  $got\n  $want") }
+        }
+        std.test.assert_eq_str("as pi", std.text.join(wrong, "\n"), "")
+    }
+}
+
+test "identity: the user agent has the version and the system" {
+    assert["serum/1.2.3 (darwin)", "serum/1.2.3 (linux)"].to_vec().contains(serum.ai.client_name("1.2.3"))
+}

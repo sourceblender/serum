@@ -95,7 +95,13 @@ Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Comma
 wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
+editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
+makes that `"fork"` or `"none"`.
+
+Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
+`$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
+shell's `fg` brings it back. Native Windows can't do that.
 
 | Key | What it does |
 |---|---|
@@ -269,6 +275,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
+| `markdown.mermaid` | when Mermaid code blocks are drawn as diagrams: `"streaming"` from their first lines on, `"final"` once the reply is complete, `"off"` never. `/settings` has it as "Mermaid diagrams" | `"streaming"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
@@ -819,6 +826,9 @@ the session keep what was really said. `about` says whose text it is (`messageTy
 
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
+`pi.registerShortcut("ctrl+shift+u", { description: "Undo it all", handler: async (ctx) => … })` gives it a key in the chat. the keys
+for stopping, sending, models and the like stay serum's: such a shortcut is skipped, and serum says so at the start. for any other key
+the extension goes first. what you changed in `keybindings.json` counts here too.
 `ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
 `{ consume: true }` keeps it, and `{ data: "x" }` changes it.
 
@@ -976,6 +986,11 @@ if the server doesn't take it, `serum auth login litellm` saves another one.
 in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
 it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
 project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
+
+`serum -p /mcp` prints the same list, and `serum -p "/mcp reconnect tickets"` or `"/mcp logout tickets"` does that. signing in
+from a script's side is `serum mcp login tickets`. over RPC, send `/mcp`, `/mcp login` and the others as a `prompt`. the
+answer comes as a `notify`. a sign-in also sends an `input`: answer it with the address the browser ended up at, or
+just let the browser finish.
 
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold

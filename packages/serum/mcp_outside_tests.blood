@@ -1,0 +1,215 @@
+/// `/mcp` over RPC and with `-p`. What the client hears is what pi 1.12.0 said, in Serum's words where the chat has its own.
+namespace serum
+
+/// A client that sends each of `lines` once the one before is over, and answers what it is asked with `reply`. HOME and STATE
+/// in there stand for what the sign-in asked for. Without lines left it goes, and with `reply` "GONE" in the middle of a question.
+layer RpcInput.Member(lines: Vec<str>, reply: str): RpcInput needs { std.sys.Stdio.CaptureControl, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let sent: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let answered: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let page: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn open_page(url: str) { page.with { mut kept => kept = url.clone() } }
+
+    fn sign_in(target: SignIn, stop: std.tasks.CancelToken, errands: std.sync.Channel<serum.mcp.Errand>, typed: std.sync.Channel<str>) -> Outcome {
+        provide { serum.mcp.Person.Elsewhere(errands, typed) } { run_sign_in(target, ACCOUNT_SECONDS, stop) }
+    }
+
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let (asked, over): (Vec<str>, u64) = ([], 0)
+        for line in std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).lines() {
+            let row = json(line)
+            if ["select", "input"].to_vec().contains(saved_text(row, "method")) { asked.push(saved_text(row, "id")) }
+            if saved_text(row, "type") == "response" { over += 1 }
+        }
+        let (at, known) = (sent.with { mut n => n }, answered.with { mut n => n })
+        if known < asked.len() {
+            if reply == "GONE" { return 0 }
+            answered.with { mut n => n += 1 }
+            let query = if (try std.url.parse(page.with { mut kept => kept.clone() })) is .Ok(parsed) { parsed.query ?? "" } else { "" }
+            let text = reply.replace("HOME", std.url.query_param(query, "redirect_uri") ?? "").replace("STATE", std.url.query_param(query, "state") ?? "")
+            let line = "{\"type\":\"extension_ui_response\",\"id\":\"${asked[known]}\",$text}\n"
+            bytes.push_str(line)
+            return line.len()
+        }
+        if over < at {
+            std.sys.Clock.sleep(std.time.millis(3))
+            fail std.sys.IoError { kind: .TimedOut, path: "stdin" }
+        }
+        if at == lines.len() { return 0 }
+        sent.with { mut n => n += 1 }
+        bytes.push_str("${lines[at]}\n")
+        lines[at].len() + 1
+    }
+}
+
+/// What a client hears when it says each of `commands` with these servers in `mcp.json`, and LOG for a file there.
+fn mcp_rpc(entries: str, commands: Vec<str>, reply: str = "\"cancelled\":true", args: TalkArgs = TalkArgs { no_session: true }) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-mcp-rpc")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{${entries.replace("LOG", std.path.join(home.path(), "log"))}}}")?
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let lines = commands.map { one => if one.starts_with("{") { one.clone() } else { "{\"type\":\"prompt\",\"message\":${json_string(one)}}" } }
+    let shown = provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.signer.Signer.None,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.ForMembers, serum.mcp.Desk.Simple, Config.Fixed(small_config()), RpcInput.Member(lines, reply),
+    } {
+        let _ = run_rpc(args)?
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+    }
+    let heard: Vec<str> = []
+    for line in shown.lines() {
+        let row = json(line)
+        let method = saved_text(row, "method")
+        if method == "notify" { heard.push("${saved_text(row, "notifyType")}: ${saved_text(row, "message").replace(home.path(), "~")}") }
+        else if method == "select" { heard.push("select ${saved_text(row, "title")} ${field_value(row, "options").encode()}") }
+        else if method == "input" { heard.push("input ${saved_text(row, "title")} ${saved_text(row, "placeholder")}") }
+        else if saved_text(row, "type") == "response" {
+            let data = field_value(row, "data")
+            heard.push(if saved_text(row, "command") == "get_commands" { field_value(data, "commands").encode() } else { "${saved_text(data, "disposition")}${saved_text(row, "error")}" })
+        }
+    }
+    std.text.join(heard, "\n")
+}
+
+/// The address of a sign-in is another one each time.
+fn without_address(heard: str) -> str {
+    std.text.join(heard.lines().map { line => if line.starts_with("https://") { "ADDRESS" } else { line.clone() } }, "\n")
+}
+
+test "RPC: /mcp is listed, and says how the servers are doing and what came of a command" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let entries = "\"ready\":${docs_entry("LOG")},\"broken\":{\"command\":\"/nowhere/server\"},$MEMBERS"
+        std.test.assert_eq_str("all", mcp_rpc(entries, [r#"{"type":"get_commands"}"#, "/mcp", "/mcp reconnect ready", "/mcp reconnect", "/mcp logout", "/mcp login nope", "/mcp nope"])?, std.text.join([
+            r#"[{"name":"mcp","description":"Show MCP servers, sign in to them, sign out or reconnect","source":"extension","sourceInfo":{"path":"builtin:mcp","source":"builtin","scope":"temporary","origin":"top-level"}}]"#,
+            "info: MCP servers\n  members: needs sign-in · deferred · global\n    run /mcp login members\n  broken: failed · codemode · global\n    could not start /nowhere/server: No such file or directory\n  ready: connected · 4 tools · direct · global", "handled",
+            "info: Reconnected to MCP server \"ready\" (connected · 4 tools).", "handled",
+            "error: MCP server \"broken\" failed to connect: could not start /nowhere/server: No such file or directory", "handled",
+            "info: No stored credentials for MCP server \"members\".", "handled",
+            "error: No MCP server named \"nope\".", "handled",
+            "warning: $MCP_USAGE", "handled",
+        ], "\n"))
+        std.test.assert_eq_str("none", mcp_rpc("", ["/mcp", "/mcp login"])?, "info: No MCP servers configured. Add them to ~/.serum/agent/mcp.json or .serum/mcp.json.\nhandled\ninfo: No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.\nhandled")
+    }
+}
+
+test "RPC: the client chooses the server, or not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let two = "\"one\":${docs_entry("LOG")},\"two\":${docs_entry("LOG")}"
+        let asked = "select MCP server [\"one\",\"two\"]"
+        std.test.assert_eq_str("chosen", mcp_rpc(two, ["/mcp reconnect"], r#""value":"two""#)?, "$asked\ninfo: Reconnected to MCP server \"two\" (connected · 4 tools).\nhandled")
+        // Nobody has to be told that they chose nothing, and the next question is a new one.
+        std.test.assert_eq_str("given up", mcp_rpc(two, ["/mcp reconnect", "/mcp reconnect"])?, "$asked\nhandled\n$asked\nhandled")
+        // A client that goes instead of answering holds up nothing.
+        assert mcp_rpc(two, ["/mcp reconnect"], "GONE")?.starts_with(asked)
+    }
+}
+
+test "RPC: the client signs in to a server, and out again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let begins = "info: Sign in to MCP server \"members\" in your browser:\nADDRESS\ninput Waiting for sign-in to \"members\". If the browser cannot reach this machine, paste the URL it was redirected to. http://127.0.0.1:.../callback?code=..."
+        let list = "info: MCP servers\n  members:"
+        std.test.assert_eq_str("in and out", without_address(mcp_rpc(MEMBERS, ["/mcp login", "/mcp", "/mcp logout", "/mcp"], r#""value":"HOME?code=x&state=STATE""#)?), std.text.join([
+            begins.clone(), "info: Signed in to MCP server \"members\" (1 tool).", "handled", "$list connected · 1 tool · deferred · global", "handled",
+            "info: Signed out of MCP server \"members\".", "handled", "$list needs sign-in · deferred · global\n    run /mcp login members", "handled",
+        ], "\n"))
+        for (name, reply, wanted) in [
+            ("given up", "\"cancelled\":true", "info: $LOGIN_STOPPED"), ("nothing", "\"value\":\" \"", "info: $LOGIN_STOPPED"),
+            ("nonsense", "\"value\":\"nonsense\"", "error: Sign-in to MCP server \"members\" failed: that isn't the whole address the browser was sent to"),
+        ] {
+            std.test.assert_eq_str(name, without_address(mcp_rpc(MEMBERS, ["/mcp login members"], reply)?), "$begins\n$wanted\nhandled")
+        }
+        assert without_address(mcp_rpc(MEMBERS, ["/mcp login members"], "GONE")?).starts_with(begins)
+    }
+}
+
+test "RPC: /mcp is a prompt like any other with MCP off, and an extension's own goes before it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let commands: Vec<str> = [r#"{"type":"get_commands"}"#, "/mcp"]
+        std.test.assert_eq_str("off", mcp_rpc(MEMBERS, commands, "", TalkArgs { no_session: true, no_mcp: true })?, "[]\nstarted")
+        let own = TalkArgs { no_session: true, extension: ["packages/extensions/fixtures/own_mcp.ts"] }
+        let heard = mcp_rpc(MEMBERS, commands, "", own)?
+        assert heard.contains("\"description\":\"mine\"") && !heard.contains("builtin:mcp")
+        assert heard.contains("info: my servers\nhandled")
+    }
+}
+
+test "RPC: an answer is taken once, and nobody else gets one that came too late" {
+    let reply: fn(str) -> std.json.Value = { id => json("{\"type\":\"extension_ui_response\",\"id\":\"$id\",\"value\":\"http://127.0.0.1/callback?code=secret\"}") }
+    let desk = RpcDesk { asking: ["a", "b", "c"] }
+    assert !desk.take_reply(reply("someone else's")) && desk.reply_to("a").is_none()
+    assert desk.take_reply(reply("a"))
+    std.test.assert_eq_str("taken", if desk.reply_to("a") is .Some(.Line(text)) { text.clone() } else { "" }, "http://127.0.0.1/callback?code=secret")
+    assert desk.replies.is_empty() && desk.reply_to("a").is_none()
+    // The browser was quicker, and the client answers after all.
+    desk.forget("b")
+    assert desk.take_reply(reply("b")) && desk.replies.is_empty() && desk.forgotten.is_empty()
+    // It was quicker than who waits no more.
+    assert desk.take_reply(reply("c"))
+    desk.forget("c")
+    assert desk.replies.is_empty() && desk.forgotten.is_empty() && desk.asking.is_empty()
+    assert !desk.take_reply(reply("a"))
+    // Giving up goes before what else it says, as in pi.
+    desk.asking.push("d")
+    assert desk.take_reply(json(r#"{"id":"d","cancelled":true,"value":"yes"}"#)) && desk.reply_to("d") is .Some(.Cancelled)
+}
+
+/// What `serum -p` prints for `prompts`, and beside that.
+fn mcp_printed(prompts: Vec<str>, entries: str, mode: str = "text") -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let r = with_servers({ log => entries.replace("LOG", log) }, [canned_text_turn()], RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), ..RunOptions {} }, "", "", mode)?
+    "${r.code} ${r.sent.len()}|${r.out}|${r.err}"
+}
+
+test "-p: /mcp prints how the servers are doing, and does what needs nobody" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let ready = "\"ready\":${docs_entry("LOG")}"
+        let status = "MCP servers\n  ready: connected · 4 tools · direct · global\n"
+        std.test.assert_eq_str("status", mcp_printed(["/mcp"], ready)?, "0 0|$status|")
+        std.test.assert_eq_str("again", mcp_printed(["/mcp reconnect"], ready)?, "0 0|Reconnected to MCP server \"ready\" (connected · 4 tools).\n|")
+        std.test.assert_eq_str("unknown", mcp_printed(["/mcp login nope"], ready)?, "1 0||serum: No MCP server named \"nope\".\n")
+        // Nobody is there to choose.
+        std.test.assert_eq_str("which", mcp_printed(["/mcp reconnect"], "$ready,\"other\":${docs_entry("LOG")}")?, "1 0||serum: Say which MCP server: /mcp reconnect <name>\n")
+        // The other prompts are for the model.
+        let both = mcp_printed(["go", "/mcp"], ready)?
+        assert both.starts_with("0 1|") && both.contains(status)
+        // What a program reads stays the same.
+        let lines = mcp_printed(["/mcp"], ready, "json")?
+        assert lines.starts_with("0 0|{\"type\":\"session\"") && lines.ends_with("|$status")
+    }
+}
+
+test "-p: /mcp needs no model, and anything else says that there is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let none = mcp_bare(["hi"])?
+        std.test.assert_msg(none.starts_with("2 ||") && none.contains("is not set"), none)
+        let status = none.replace("2 ||", "0 |No MCP servers configured. Add them to ~/.serum/agent/mcp.json or .serum/mcp.json.\n|")
+        std.test.assert_eq_str("status", mcp_bare(["/mcp"])?, status)
+        std.test.assert_eq_str("both", mcp_bare(["/mcp", "hi"])?, none)
+        // It's a prompt then.
+        std.test.assert_eq_str("off", mcp_bare(["/mcp"], RunOptions { no_mcp: true })?, none)
+        // What the conversation ended with is nothing new.
+        let old = mcp_bare(["/mcp"], RunOptions { session: SessionAsk { open: .Some("~/old.jsonl") } })?
+        std.test.assert_msg(old.starts_with("0 |No MCP servers configured.") && !old.contains("an old reply"), old)
+    }
+}
+
+/// The same in a home where there is no model.
+fn mcp_bare(prompts: Vec<str>, options: RunOptions = RunOptions { session: SessionAsk { unsaved: true } }) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-bare")?
+    defer { let _ = try home.close() }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    std.sys.write_text(std.path.join(home.path(), "old.jsonl"), std.text.join([
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s-1\",\"timestamp\":\"2027-01-01T00:00:00.000Z\",\"cwd\":${json_string(home.path())}}",
+        r#"{"type":"message","id":"a","parentId":null,"timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"user","content":"hi","timestamp":1}}"#,
+        r#"{"type":"message","id":"b","parentId":"a","timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"an old reply"}],"api":"openai-completions","provider":"litellm","model":"m","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}"#,
+        "",
+    ], "\n"))?
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}),
+    } {
+        let code = run(RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), mode: "text", ..options.clone() })?
+        "$code |${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}|${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}".replace(home.path(), "~")
+    }
+}

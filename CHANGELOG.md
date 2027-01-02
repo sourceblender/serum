@@ -12,6 +12,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
+  progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
+- After `/resume`, the chat says "Resumed session".
+- Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
+  get Serum's name as well. Headers in `models.json` go first.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
   session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
 - When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
@@ -31,10 +36,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
   a tool's call and result, for tools of others as well (`registerToolRenderer`).
 - Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
+- Extensions can have keys of their own in the chat (`registerShortcut`), and what they show goes by your `keybindings.json`.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- Mermaid code blocks are drawn as diagrams in the chat, also while the reply comes in. `markdown.mermaid` in `settings.json` or
+  "Mermaid diagrams" in `/settings` turns that off, or has it wait for the whole reply.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.
@@ -49,7 +57,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `/mcp reconnect` do that without the menu.
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
-- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- `/mcp` and `/mcp login`, `/mcp logout` and `/mcp reconnect` work over RPC too, where the client gets the address to sign in
+  at. `serum -p /mcp` prints how your servers are doing, and logs out and reconnects.
 - Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - `/reload` reads settings, keys, extensions, skills, prompts, themes and context files again without leaving the
   conversation. Extensions have it as `ctx.reload()`.
@@ -67,6 +76,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Clearing the active model’s override restores the default immediately.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Save the active theme in `<agent-dir>/themes/<name>.json` to see new colors in the chat. If a save is incomplete,
+  the last working colors stay in place.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
@@ -163,6 +174,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Stopping Serum also works while it reads something that never answers, such as a pipe nobody writes to.
 - A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
@@ -173,8 +185,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Such a reply could end as "Its result doesn't fit".
 - When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
 - In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
+- While a long reply comes in, only the part of it that changed is drawn again.
 - When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer follows Git branch changes while the chat is idle, including in linked worktrees and reftable repositories.
 - The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
   dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
   can still differ from Pi for some characters.

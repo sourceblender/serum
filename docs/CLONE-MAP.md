@@ -543,6 +543,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - OpenCode Go gets its thinking back as `reasoning_content` even when it came as `reasoning`, as in pi.
   - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
     Blood's `tls` package only speaks 1.3.
+- 2027-01-01 · `serum.ai` (`packages/ai/identity.blood`): **who asks** (pi `utils/identity.ts`). Our own code. Every request to a
+  provider says `serum/0.1.0 (darwin)`, and OpenRouter, NVIDIA and OpenCode also learn that it's Serum, each by the headers
+  it has for that. With 72 different `models.json` files the same headers go to the same providers as from pi 1.12.0, and what the
+  user configured goes first. Notes:
+  - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
+  - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
+    here, as they did before.
+  - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
+    points at `opencode.ai`. Both are as in pi now.
+  - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
+  - `before_provider_headers` shows these headers to extensions, and pi adds them later. What a handler sets or removes counts
+    in both.
 - 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
   chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
   as big as its window was asked for more than fits.
@@ -925,8 +937,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - After leaving a conversation and coming back, the first prompt also waits for a server whose tools `tool_search` had
     found there. pi's documentation says they stay. In pi 1.12.0 they were gone in each of five tries with `-c -p`,
     because the prompt is sent before the server is back.
-  Not here yet: `--mode rpc`, following changed tools, `/mcp`, signing in, and the servers of a
-  project.
+  `--mode rpc`, changed tools, `/mcp`, signing in and a project's servers came later, each with its own entry.
 - 2027-01-01 — **extensions switch tools** (`packages/serum/tool_switch.blood`; pi `_applyToolLoadout`,
   `_restoreToolsFromTranscript`, `_recordThinkingLevel` and `_installAgentNextTurnRefresh` in `core/agent-session.ts`):
   `pi.getActiveTools`, `getAllTools` and `setActiveTools`. The next request has the chosen tools and a system prompt that
@@ -1019,7 +1030,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
-  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
+  `/login llama.cpp` and `/llama` came on 2027-01-02, and classifying on 2027-01-01, see below.
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -1038,7 +1049,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   it is clear; otherwise the chat asks. Different on purpose:
   - `/mcp logout` connects again at once, so the server is seen to need a sign-in. Pi only leaves the connection.
   - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
-  Not here yet: `/mcp` over RPC.
+- 2027-01-01 · `packages/serum/mcp_outside.blood`: **`/mcp` over RPC and with `-p`**, from the command in pi's
+  `extensions/mcp/index.ts`. 22 lines over RPC, sign-ins included, were sent to pi 1.12.0 and to Serum: the same kinds of replies in
+  the same order, apart from the words that the chat has as well. Different on purpose:
+  - `serum -p /mcp` prints what came of it, and ends with 1 when that is an error. Pi's `docs/mcp.md` says that it prints the
+    status, but pi 1.12.0 prints nothing and ends with 0. With `--mode json` it goes to stderr, so stdout only has events.
+  - `serum -p "/mcp login x"` says which command signs in without a chat. Pi says nothing.
+  - The servers that are still starting are waited for, so the status is never "connecting".
+  Not here yet: pi tells an RPC client once, after the start, which servers need attention.
 - 2027-01-01 · `packages/serum/mcp_menu.blood`, `Fleet.put` in `packages/mcp/fleet.blood`: **the menu of `/mcp`**, from
   `manage` in pi's `extensions/mcp/index.ts` and `updateMcpServerConfig` in its `config.ts`. It turns servers on and off, also
   for one trusted project, and changes how their tools are offered. `test_data/pi_server_changes.jsonl` has 188 files that
@@ -1416,7 +1434,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   gave the same two lines as the footer of real pi 1.12.0, and 40 the same `/session` (`test_data/pi_footer.jsonl` and
   `pi_session_info.jsonl` have some of them).
   - Different: a window of fewer than 12 rows has no footer. pi always shows it.
-  - Different: the branch is read again after each message and command, and not while nothing goes on. pi watches the files.
+  - 2027-01-01 · T304. Serum follows HEAD at half-second intervals in a background task, adapted from
+    pi-blood `footer.blood`. It checks both the shared and worktree-local reftable lists. In a linked
+    reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
+    after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
   - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
     only Radius has in pi, and `xp` for experimental features.
@@ -1441,7 +1462,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
   - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
     They're there when it's done. pi has them at once.
-  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
+  - Not there yet: `clientRegistration: "cimd"`.
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
@@ -1490,6 +1511,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
   - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
+  `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
+  `65caf26a5a`. Two extensions with ten shortcuts ran in the terminal of pi 1.12.0 and of Serum, with a `keybindings.json` that moves two
+  actions. The warnings are word for word the same, without pi's heading and paths above each. So is what every key does to a draft,
+  from an extension's own prompt too, and a shortcut that is registered later waits for the next start or `/reload` in both.
+  - Different: pi takes a shortcut on Ctrl+Shift+D and never calls it, because its debug log is on that key. Serum says that the
+    key is taken.
+  - Different: pi ends when a handler throws before its first `await`. Serum shows the error, as both do for one that throws later.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -1771,8 +1800,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
   The other languages are checked with highlight.js's own samples, 188 of them.
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
-  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
-    diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
+  - Not there yet: all that extensions can change (T278).
 - 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
   `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
   - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
@@ -1861,10 +1889,29 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
   tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
-  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
-    each time, where pi draws only its changed blocks.
-  - Not there yet: changes to a theme file without `/reload`, themes of packages and of the `themes` setting,
-    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+  - What was drawn stays until its text, the width or the theme changes.
+  - 2027-01-01 · T171. The active user theme reloads after a save. Serum checks its file stamp every 250 ms
+    in a background task, adapted from pi-blood `Ui.theme_edited`. Pi watches the directory and waits 100 ms.
+    Themes outside the user theme directory still need `/reload`.
+  - Not there yet: themes of packages and of the `themes` setting, and theme colors for
+    the editor, the footer, the scrollbar and search.
+- 2027-01-01 · `packages/mermaid`, and `packages/markdown/code_blocks.blood`: **Mermaid diagrams** (C380, T273), from pi's
+  `packages/coding-agent/src/modes/interactive/components/mermaid.ts`, `settings-manager.ts` and `settings-selector.ts` at
+  `65caf26a5a`, and the package that pi draws with, `lovely-mermaid` 0.3.3. Adapted from the `mermaid*.blood` files of
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`, and corrected with lovely-mermaid's source where the two differed.
+  Blood's own `mermaid` package makes SVG only. `test_data/` has 366 sources with what lovely-mermaid draws and 323 messages with
+  what pi's Markdown shows; `scripts/drawings.mjs` makes them. All come out the same. Compared locally as well: 22,304 random
+  and damaged diagrams and 6,531 messages, all the same.
+  - Different: columns are counted as everywhere in Serum and in pi-tui. lovely-mermaid has its own table, which disagrees
+    for 1,088 characters on their own, such as the vowel signs of Indic scripts, Yijing signs and lone flag letters. Its boxes
+    are crooked there, and Serum's are straight. The files above have none of these.
+  - Different: "Mermaid diagrams" comes after "Notices" in `/settings`, which has fewer rows than pi's, in another order.
+  - Not there yet: pi draws diagrams in summaries of the conversation too. Serum's chat doesn't show summaries (T292).
+- 2027-01-01 · `packages/markdown/draw.blood`, `packages/serum/chat_rows.blood`: **Only changed blocks are drawn again** (T277),
+  from `packages/tui/src/components/markdown.ts` at `65caf26a5a`. While a reply comes in, its blocks before the first change
+  stay as they were drawn.
+  - Different: pi finds a drawn block by its text wherever it stands. Serum reuses the blocks from the first one up to the
+    first change, which is the same while a text grows. The text is still split into blocks anew each time.
 - 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
   `components/settings-selector.ts` at `65caf26a5a`.
   - Different: `/settings` covers the chat in Serum, so the menu shows a few sample lines in the theme under the cursor.
@@ -2061,3 +2108,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `getConfiguredSelfUpdateArgv` and `runConfiguredSelfUpdate` at `65caf26a5a`.
   - Different: the variable is `SERUM_SELF_UPDATE_COMMAND`. A command meant for pi would install pi.
   - Different: the chat tells of a new version only when Serum can be updated, by the installer or such a command.
+- 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
+  `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
+  - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.
+  - Different: the pages stand where Serum asks its other questions, and the keys at their end are the ones in `keybindings.json`.
+  - Different: a saved `!command` for the key isn't run. Serum says so, and a `$NAME` works.
+  - Different: a saved server without a key doesn't get `LLAMA_API_KEY`, unless that is for the same server.
+  - Different: an address of Hugging Face that leads to another site isn't followed, so the token stays there.
+- 2027-01-02 · **Leaving the terminal for a while.** Ctrl+G, Ctrl+Z, double Escape and a terminal that is gone, from pi's
+  `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
+  [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
+  `parity/reconcile_step_out.py` does the same in both.
+  - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
+    twice still do.
+  - The temporary folder is called `serum-editor-…`.
+- 2027-01-02 · Small behaviors next to pi 1.12.0, in `parity/reconcile_rest.py`.
+  - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
+    `Operation aborted`, though the file has the text.
+  - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
