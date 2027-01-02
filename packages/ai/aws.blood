@@ -104,6 +104,8 @@ const AWS_VARIABLES: Vec<str> = [
 /// What the environment says about Amazon.
 pub struct AwsSettings {
     values: std.Map<str, str> = std.Map.new(),
+    /// The profile was chosen for Serum itself. It goes before keys in the environment, which may be there for something else.
+    profile_first: bool = false,
 }
 
 pub fn aws_settings() -> AwsSettings needs { std.sys.Env } {
@@ -114,6 +116,16 @@ pub fn aws_settings() -> AwsSettings needs { std.sys.Env } {
         }
     }
     AwsSettings { values }
+}
+
+/// The same, with the profile before any keys.
+pub fn AwsSettings.by_profile(settings: AwsSettings) -> AwsSettings {
+    AwsSettings { profile_first: true, ..settings.clone() }
+}
+
+/// Whether both lead to the same keys.
+fn AwsSettings.same(settings: AwsSettings, other: AwsSettings) -> bool {
+    settings.profile_first == other.profile_first && !AWS_VARIABLES.any({ name => settings.get(name) != other.get(name) })
 }
 
 pub fn AwsSettings.get(settings: AwsSettings, name: str) -> str {
@@ -451,10 +463,10 @@ fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, NoKeys> needs 
         // For a proxy that signs in by itself.
         return Result.Ok(AwsKeys { id: "dummy-access-key", secret: "dummy-secret-key" })
     }
-    if settings.own_keys() is .Some(own) {
+    let asked = settings.get("AWS_PROFILE")
+    if settings.own_keys() is .Some(own) && (!settings.profile_first || asked.is_empty()) {
         return Result.Ok(own)
     }
-    let asked = settings.get("AWS_PROFILE")
     let found = profile_keys(settings, if asked.is_empty() { "default" } else { asked.clone() }, [], "", now_s)
     if found is .Ok(_) | .Err(NoKeys { is_final: true, .. }) {
         return found
@@ -470,31 +482,39 @@ fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, NoKeys> needs 
     found
 }
 
+/// The keys of the last request, and the settings they came from.
+struct KeptKeys {
+    keys: AwsKeys = AwsKeys {},
+    of: AwsSettings = AwsSettings {},
+}
+
 /// Signs each request that goes to Amazon, and sends it on. Keys that end serve until shortly before, and are
 /// never written down. `settings` are read once: a request can be on another thread, where the environment
-/// can't be read.
+/// can't be read. A request can have its own.
 pub layer Wire.Signed(settings: AwsSettings): Wire needs { Wire, Fetch, crypto.Crypto, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let kept: std.sync.Shared<std.sync.Mutex<AwsKeys>> = std.sync.Shared.new_mutex(AwsKeys {})
+    let kept: std.sync.Shared<std.sync.Mutex<KeptKeys>> = std.sync.Shared.new_mutex(KeptKeys {})
 
     fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
         let .Some(asked) = request.aws_region.clone() else { return Wire.send(request, stop, on_head, on_event) }
         let now_s = (std.time.wall_ns() / 1_000_000_000).to_u64()
-        let keys = kept.with_mutex { one => one.clone() }
-        if (keys.ends_at ?? 0) <= now_s + TOKEN_MARGIN_S {
-            keys = match aws_keys(settings, now_s) {
+        let here = request.aws ?? settings
+        let last = kept.with_mutex { one => one.clone() }
+        let keys = last.keys
+        if !last.of.same(here) || (keys.ends_at ?? 0) <= now_s + TOKEN_MARGIN_S {
+            keys = match aws_keys(here, now_s) {
                 .Ok(found) => found.clone(),
                 .Err(none) => return WireOutcome { failure: Option.Some(none.why.clone()) },
             }
-            kept.with_mutex { one => one = keys.clone() }
+            kept.with_mutex { one => one = KeptKeys { keys: keys.clone(), of: here.clone() } }
         }
-        let area = if asked.is_empty() { settings.area() } else { asked }
+        let area = if asked.is_empty() { here.area() } else { asked }
         let headers = aws_signed(keys, if area.is_empty() { "us-east-1" } else { area }, "bedrock", now_s, request.url, request.headers, request.body) catch {
             why => return WireOutcome { failure: Option.Some("$NOT_SIGNED ($why)") },
         }
         let outcome = Wire.send(WireRequest { headers, ..request.clone() }, stop, on_head, on_event)
         if outcome.status == 403 {
             // Taken back early, perhaps. The next request looks again.
-            kept.with_mutex { one => one = AwsKeys {} }
+            kept.with_mutex { one => one = KeptKeys {} }
         }
         outcome
     }

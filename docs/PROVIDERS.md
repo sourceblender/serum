@@ -95,7 +95,7 @@ again and it's run again.
   LiteLLM's key yet.
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
-- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and only the
+- saving doesn't try the key out. Vertex AI and llama.cpp can't be saved yet, and only the
   accounts of OpenRouter and OpenAI can be signed in to.
 
 is a provider ready, and what is its key?
@@ -164,7 +164,10 @@ Claude Code. we'd rather go as ourselves.
 
 ### Amazon Bedrock
 
-a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is enough. without one serum signs in the way Amazon's own
+`serum auth login amazon-bedrock`, or `/login` in the chat, offers three ways: a Bedrock API key (a bearer token), an AWS
+profile, or the AWS login you already have. a profile that you save there goes before any AWS keys in the environment.
+
+without that, a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is enough. without one serum signs in the way Amazon's own
 tools do, and takes the first of these that's there:
 
 1. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` if you have one.

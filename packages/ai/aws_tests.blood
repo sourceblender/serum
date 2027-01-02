@@ -162,8 +162,8 @@ test "aws: the same settings ask for the same things and give the same keys" {
 
 const BEDROCK_HI: str = "event: messageStart\ndata: {\"role\":\"assistant\"}\n\nevent: contentBlockDelta\ndata: {\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}\n\nevent: messageStop\ndata: {\"stopReason\":\"end_turn\"}\n\n"
 
-/// The last reply to `prompts` prompts, sent `wait_s` apart.
-fn asked_bedrock(settings: AwsSettings, prompts: u64, wait_s: u64) -> AssistantMessage needs { Wire, crypto.Crypto, Fetch, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Clock.TestControl, std.tasks.Tasks } {
+/// The last reply to `prompts` prompts, sent `wait_s` apart. Some can have settings of their `own`.
+fn asked_bedrock(settings: AwsSettings, prompts: u64, wait_s: u64, own: Vec<Option<AwsSettings>> = []) -> AssistantMessage needs { Wire, crypto.Crypto, Fetch, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Clock.TestControl, std.tasks.Tasks } {
     let run = std.tasks.CancelSource.new()
     defer run.close()
     let last = AssistantMessage {}
@@ -175,7 +175,7 @@ fn asked_bedrock(settings: AwsSettings, prompts: u64, wait_s: u64) -> AssistantM
             }
             let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
             let sink = channel.sink()
-            last = stream_reply(model, user_context("hi"), RequestOptions { api_key: AWS_LOGIN, signal: .Some(run.token()) }, sink)
+            last = stream_reply(model, user_context("hi"), RequestOptions { api_key: AWS_LOGIN, aws: if i < own.len() { own[i].clone() } else { .None }, signal: .Some(run.token()) }, sink)
             std.sync.Sink.release(move sink)
             std.sync.Channel.release(move channel)
         }
@@ -184,7 +184,7 @@ fn asked_bedrock(settings: AwsSettings, prompts: u64, wait_s: u64) -> AssistantM
 }
 
 /// Prompts sent one after another, `wait_s` apart, with what the variables lead to.
-fn with_aws(variables: Vec<(str, str)>, answers: Vec<Fetched>, prompts: u64, wait_s: u64, status: u16) -> LoginRun needs { std.test.Asserts, std.tasks.Tasks } {
+fn with_aws(variables: Vec<(str, str)>, answers: Vec<Fetched>, prompts: u64, wait_s: u64, status: u16, own: Vec<Option<AwsSettings>> = []) -> LoginRun needs { std.test.Asserts, std.tasks.Tasks } {
     let settings = AwsSettings {}
     for (name, value) in variables {
         settings.values.insert(name.clone(), value.clone())
@@ -194,7 +194,7 @@ fn with_aws(variables: Vec<(str, str)>, answers: Vec<Fetched>, prompts: u64, wai
     let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
     let last = provide { std.sys.MemFs, std.sys.Process.Test, crypto.Unaudited, std.sys.Clock.Test, Wire.Canned(script.share()), Fetch.Canned(answers.clone(), asked.share()) } {
         std.sys.Clock.Test.advance(std.time.seconds(1_798_758_000))
-        asked_bedrock(settings, prompts, wait_s)
+        asked_bedrock(settings, prompts, wait_s, own)
     }
     assert script.with_mutex { state => state.unstoppable } == 0
     let run = LoginRun { message: last, sent: script.with_mutex { state => state.requests.clone() }, asked: asked.with_mutex { seen => seen.clone() } }
@@ -231,6 +231,17 @@ test "aws: keys serve until five minutes before they run out, or until Amazon re
         assert taken_back.asked.len() == 2 && signed_by(taken_back, 1) == "two"
         // Any other trouble isn't about the keys.
         assert with_aws(from, answers, 2, 1, 429).asked.len() == 1
+    }
+}
+
+test "aws: a request with settings of its own is signed with those, and no other is" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let mine = AwsSettings {}
+        for (name, value) in [("AWS_ACCESS_KEY_ID", "mine"), ("AWS_SECRET_ACCESS_KEY", "s")] { mine.values.insert(name.clone(), value.clone()) }
+        let run = with_aws([("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/keys")], [container_said("one"), container_said("two")], 3, 1, 200, [.None, .Some(mine.clone()), .None])
+        assert signed_by(run, 0) == "one" && signed_by(run, 1) == "mine" && signed_by(run, 2) == "two"
+        // With the profile first it can lead to other keys.
+        assert mine.same(mine) && mine.by_profile().same(mine.by_profile()) && !mine.same(mine.by_profile())
     }
 }
 

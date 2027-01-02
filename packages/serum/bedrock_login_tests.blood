@@ -1,0 +1,119 @@
+/// Tests for signing in to Amazon Bedrock with something saved (pi `ai/test/bedrock-auth.test.ts`).
+namespace serum
+
+const HOME_AWS: str = """
+[default]
+aws_access_key_id = usual
+aws_secret_access_key = s
+
+[work]
+aws_access_key_id = works
+aws_secret_access_key = s
+region = eu-west-1
+"""
+
+/// Where the prompt goes and who signs for it, on a machine with `variables` and keys for two profiles in `~/.aws`, after
+/// someone answers `serum auth login amazon-bedrock` with `lines`. Without any, nothing is saved.
+fn signed_in(lines: Vec<str>, variables: Vec<(str, str)>, models: str = "") -> str needs { std.sys.Host, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let all = [("HOME", "/home/me")].to_vec()
+    all.append_cloned(variables)
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Fixed(std.sys.EnvMap.from(all)?) } {
+        std.sys.Fs.make_dir_all("/home/me/.aws")?
+        std.sys.write_text("/home/me/.aws/credentials", HOME_AWS)?
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        if !models.is_empty() { std.sys.write_text("/home/me/.serum/agent/models.json", models)? }
+        if !lines.is_empty() {
+            let said = auth_says(log_in("amazon-bedrock"), lines)?
+            if !said.starts_with("0 ") { return said }
+        }
+        let script = serum.ai.wire_script(canned_bedrock_turn())
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+        let shown = provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Signals.Test, crypto.Unaudited, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(any_list(), asked.share()), serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+            provide { serum.ai.Wire.Signed(serum.ai.aws_settings()) } {
+                let _ = run(RunOptions { prompt: "hi", provider: "amazon-bedrock", overrides: LiteLLMConfig { model: "b" }, session: SessionAsk { unsaved: true } }) catch { std.sys.IoError { .. } => 99u8 }
+            }
+            std.sys.Stdio.Capture.stderr_text() catch { std.Malformed { .. } => "?" }
+        }
+        let sent = script.with_mutex { state => state.requests.clone() }
+        std.sync.Shared.release_mutex(move script)
+        std.sync.Shared.release_mutex(move asked)
+        if sent.is_empty() { return shown.trim().clone() }
+        let who = ""
+        for (name, value) in sent[0].headers {
+            if name == "authorization" { who = value.split("/")[0].replace("AWS4-HMAC-SHA256 Credential=", "signed by ") }
+        }
+        "${sent[0].url.replace("https://bedrock-runtime.", "").split(".")[0]} ${if sent[0].api_key.is_empty() { who } else { "with ${sent[0].api_key}" }}"
+    }
+}
+
+test "bedrock login: a saved token, profile or existing login is what the next prompt uses" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let ambient = [("AWS_ACCESS_KEY_ID", "ambient"), ("AWS_SECRET_ACCESS_KEY", "s")].to_vec()
+        let west = [("AWS_REGION", "us-west-2")].to_vec()
+        let token = ["1\r", "tok\r"].to_vec()
+        let profile = ["2\r", "work\r"].to_vec()
+        let chain = ["3\r"].to_vec()
+        for (name, got, want) in [
+            ("nothing", signed_in([], [])?, "amazon-bedrock has no key"),
+            ("keys around", signed_in([], ambient)?, "us-east-1 signed by ambient"),
+            // A profile from the environment goes after keys in it, as with Amazon's own tools.
+            ("profile around", signed_in([], [("AWS_PROFILE", "work"), ("AWS_ACCESS_KEY_ID", "ambient"), ("AWS_SECRET_ACCESS_KEY", "s")])?, "eu-west-1 signed by ambient"),
+            ("profile", signed_in(profile, [])?, "eu-west-1 signed by works"),
+            ("profile before keys", signed_in(profile, ambient)?, "eu-west-1 signed by works"),
+            ("profile before profile", signed_in(profile, [("AWS_PROFILE", "default")])?, "eu-west-1 signed by works"),
+            ("profile elsewhere", signed_in(profile, west)?, "us-west-2 signed by works"),
+            ("no such profile", signed_in(["2\r", "gone\r"], [])?, "There is no AWS profile gone in ~/.aws."),
+            ("token", signed_in(token, ambient)?, "us-east-1 with tok"),
+            // Each region has an address of its own, and the token is for all of them.
+            ("token elsewhere", signed_in(token, west)?, "us-west-2 with tok"),
+            ("chain", signed_in(chain, ambient)?, "us-east-1 signed by ambient"),
+            // pi only looks at the environment here, and then has no key after all.
+            ("chain in files", signed_in(chain, [])?, "us-east-1 signed by usual"),
+            ("moved", signed_in(token, [], r#"{"providers":{"amazon-bedrock":{"baseUrl":"https://proxy.example.com"}}}"#)?, "https://proxy with tok"),
+        ].to_vec() {
+            if name == "nothing" { assert !got.contains("signed") && !got.contains("with") } else if name == "no such profile" { assert got.contains(want) } else { std.test.assert_eq_str(name, got, want) }
+        }
+    }
+}
+
+test "bedrock login: the command asks by number until it gets one of them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-bedrock")?
+        defer { let _ = try home.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let path = std.path.join(home.path(), ".serum/agent/auth.json")
+            let list = "Select Amazon Bedrock authentication method:|  1. Bearer token|  2. AWS profile|  3. Existing AWS credential chain|"
+            let origins = "\"origins\":[\"https://bedrock-runtime.us-east-1.amazonaws.com\"]"
+            for (lines, said, saved) in [
+                (["0\r", "4\r", "x\r", "\r", "2\r", " work \r"].to_vec(), "Select 1-3: 0|Enter a number from 1 to 3.|Select 1-3: 4|Enter a number from 1 to 3.|Select 1-3: x|Enter a number from 1 to 3.|Select 1-3: |Enter a number from 1 to 3.|Select 1-3: 2|Enter AWS profile name:  work |Saved AWS profile", "{\"type\":\"api_key\",\"env\":{\"AWS_PROFILE\":\"work\"},$origins}"),
+                (["1\r", "tok\r"].to_vec(), "Select 1-3: 1|Enter Amazon Bedrock bearer token: (received, not shown)|Saved API key", "{\"type\":\"api_key\",\"key\":\"tok\",$origins}"),
+                (["3\r"].to_vec(), "Select 1-3: 3|Saved AWS login", "{\"type\":\"api_key\",$origins}"),
+            ].to_vec() {
+                std.test.assert_eq_str(saved, auth_says(log_in("amazon-bedrock"), lines)?, "0 $list$said for Amazon Bedrock. Credentials saved to $path\n")
+                std.test.assert_eq_str(saved, std.sys.Fs.read_text(path)?.replace("\n", "").replace(" ", ""), "{\"amazon-bedrock\":$saved}")
+            }
+            let before = std.sys.Fs.read_text(path)?
+            std.test.assert_eq_str("stopped", auth_says(log_in("amazon-bedrock"), ["2\u{3}"])?, "1 ${list}Select 1-3: 2|Login cancelled.\n")
+            std.test.assert_eq_str("no name", auth_says(log_in("amazon-bedrock"), ["2\r", "\r"])?, "1 ${list}Select 1-3: 2|Enter AWS profile name: |Nothing was entered, so nothing was saved.\n")
+            std.test.assert_eq_str("nobody there", auth_says(log_in("amazon-bedrock"), [])?, "1 \"serum auth login\" requires an interactive terminal\n")
+            assert std.sys.Fs.read_text(path)? == before
+        }
+    }
+}
+
+test "bedrock login: the chat asks the same, and the list shows it as stored" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-bedrock-chat")?
+        defer { let _ = try home.close() }
+        let ways = "asks: Select Amazon Bedrock authentication method: Bearer token/AWS profile/Existing AWS credential chain"
+        let path = std.path.join(home.path(), ".serum/agent/auth.json")
+        std.test.assert_eq_str("stopped", std.text.join(login_talk(home.path(), [.LogIn("amazon-bedrock")], [.Some(.Cancelled)])?, "|"), "$LOGIN_STOPPED|$ways")
+        assert !std.sys.Fs.exists(path)?
+        std.test.assert_eq_str("profile", std.text.join(login_talk(home.path(), [.LogIn("amazon bedrock")], [.Some(.Chosen("AWS profile")), .Some(.Line("work"))])?, "|"), "$ways|asks: Enter AWS profile name:|Saved AWS profile for Amazon Bedrock. Credentials saved to ~/.serum/agent/auth.json")
+        assert std.sys.Fs.read_text(path)?.contains("\"AWS_PROFILE\"")
+        std.test.assert_eq_str("token", std.text.join(login_talk(home.path(), [.LogIn("amazon-bedrock")], [.Some(.Chosen("Bearer token")), .Some(.Line("tok"))])?, "|"), "$ways|* asks: Enter Amazon Bedrock bearer token:|Saved API key for Amazon Bedrock. Credentials saved to ~/.serum/agent/auth.json")
+        std.test.assert_eq_str("chain", std.text.join(login_talk(home.path(), [.LogIn("amazon-bedrock")], [.Some(.Chosen("Existing AWS credential chain"))])?, "|"), "$ways|Saved AWS login for Amazon Bedrock. Credentials saved to ~/.serum/agent/auth.json")
+        let listed = login_talk(home.path(), [.LogIn("")], [.Some(.Chosen(BY_KEY)), .Some(.Cancelled)])?
+        assert listed[2].contains("Amazon Bedrock ✓ stored")
+    }
+}

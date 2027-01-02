@@ -756,8 +756,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers.
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
-  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
-    `AWS_PROFILE`), a proxy for the sign-in, strict tools and `tool_choice`.
+  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine and a proxy for the sign-in.
+- 2027-01-01 · `amazon_questions` in `packages/serum/auth_login.blood`: **signing in to Bedrock with something saved**, from `login`
+  and `resolve` in pi's `providers/amazon-bedrock.ts`: a bearer token, an AWS profile, or whatever login there is. What is
+  saved goes along with each request (`WireRequest.aws`), and a saved profile goes before keys in the environment. In twelve
+  setups pi 1.12.0 with Amazon's own library signed with the same keys as Serum, but for the second of these.
+  Different on purpose:
+  - A saved profile's region counts. pi goes to `us-east-1` unless `AWS_PROFILE` is set too.
+  - Someone who picks the login there is can also have it in `~/.aws`. pi then says that there is no key.
+  - pi asks for Enter before it saves the last way. There's nothing to wait for.
+  - The saved token is good in every region. Our keys stay with the address they were saved for, and Bedrock has one for each region.
 - 2027-01-01 · `note_bedrock_failure` in `packages/ai/bedrock.blood`: **what Amazon said about a failure** is kept with the reply:
   the HTTP status, Amazon's code and its request ID, from pi's `appendBedrockFailureDiagnostic`. `test_data/pi_bedrock_failures.jsonl`
   has 29 answers that a server on this machine gave to pi 1.12.0 with Amazon's real library, and what pi kept of each. Pi's own
