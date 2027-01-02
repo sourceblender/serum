@@ -327,6 +327,8 @@ a terminal can also bring your session back after it restarts, if it gives serum
 with the flags you typed for tools, extensions, skills and instructions. leaving the chat takes the command back. programs that serum
 starts never see the token.
 
+most of these are in `/settings` too. what you change there counts as soon as you close it.
+
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
 

@@ -16,6 +16,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
+  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
+  second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
