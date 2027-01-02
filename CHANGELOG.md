@@ -16,11 +16,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
+  `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
 ### Fixed
 
+- `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
+  as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 
 ## [0.2.0] - 2027-01-02
