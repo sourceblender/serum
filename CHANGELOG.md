@@ -102,6 +102,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions have `node:https` and `node:tls`, as client and as server. They trust whom Node 24 trusts, and whom `NODE_EXTRA_CA_CERTS`
   names. `got` and `cheerio` work with it.
 - Extensions have `MessageChannel`, `BroadcastChannel`, `MessageEvent` and `navigator`, and `structuredClone` hands over what's in `transfer`.
+- Extensions can run WebAssembly. Packages that bring some work now, such as `undici`, and so does Pi's example `doom-overlay`.
 - In extensions, `localeCompare()` sorts as in Node and no longer by character codes, and dates are written `1/2/2027`, not `01/02/2027`.
 - In extensions, `os.cpus()` on Linux no longer counts one processor too many.
 - In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.

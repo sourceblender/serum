@@ -1596,7 +1596,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   each with a prompt, a tool call and all of its commands: 61 say the same, 7 the same in another order, and 3 differ because Serum has
   no `/llama`, doesn't know a provider's models without a key, and has a shorter system prompt.
   - `fs.watch` and `fs.watchFile` look at the files again and again, ten times a second for `watch`. Node is told by the system.
-  - Different: a package's native code (`.node`) is refused by name, and there's no WebAssembly.
+  - Different: a package's native code (`.node`) is refused by name.
   - Different: one of Serum's tools, or a model, that an extension asks for while it loads is refused with a reason. pi answers.
   - Different: whether a `.js` file is an older module is decided as in Node, by its code. jiti also goes by the words in its comments
     and strings, and then runs it as strict code.
@@ -1705,6 +1705,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `packages/extensions/node_more.blood` (`MessagePort`, `MessageChannel`, `BroadcastChannel`, `MessageEvent`, `navigator`) and
   the parts of **`node:worker_threads`** that need no thread, ours, after what Node 24 does (`fixtures/node_ports.txt`). Different:
   `Worker` isn't there, and a port can't be sent through a port.
+- 2027-01-02 · `packages/extensions/wasm.blood` and `vendor/quickjs/serum_wasm.c`, **`WebAssembly`** for extensions. wasm3 0.9.2 runs
+  it (`vendor/wasm3`, MIT); the objects that scripts see are ours, after the WebAssembly JavaScript Interface.
+  - `fixtures/node_wasm.txt` and `fixtures/node_wasm_shared.txt` are what Node 24 says, and Serum's is the same: numbers of every kind,
+    what traps and with which words, imports and why they don't fit, memories that grow in the middle of a call, shared tables and globals.
+  - Changed in wasm3, marked `(Serum)`: a loop looks now and then whether its script may still run, so one that never ends is stopped as
+    any other script is (`fixtures/wasm_endless.ts`), and two traps have words of their own.
+  - QuickJS got two additions: a buffer that can't be handed over (`JS_PinArrayBuffer`), and a `WeakRef` that keeps what somebody asked
+    for until the turn is over, as JavaScript wants it (`JS_ClearKeptObjects`, `fixtures/weak.ts`).
+  - Different: wasm3 interprets where V8 compiles, so long calculations take longer. There's no SIMD, no shared memory, no tags and
+    exceptions and no `promising`. What's wrong with a module's code is said in wasm3's words. Instances that share something have 1 GiB
+    of memory together, and two groups of them that share nothing yet can't be brought together by a third.
 - 2027-01-02 · `packages/extensions/node_more.blood` (`hooks`), **`AsyncLocalStorage`** and the rest of `node:async_hooks` for extensions.
   The code is ours, and QuickJS got one addition for it. A context now has one value, `async_context`, which goes along with promises:
   each reaction keeps the value from when it was made, and it's there again while the reaction runs (`promise_reaction_job`,

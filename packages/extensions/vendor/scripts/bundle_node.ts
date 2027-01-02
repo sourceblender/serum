@@ -28,6 +28,8 @@ try {
 	change("readable-stream/lib/stream.js", "return value instanceof Uint8Array", "return ArrayBuffer.isView(value)");
 	for (const file of ["readable", "writable"]) change(`readable-stream/lib/internal/streams/${file}.js`, "['string', 'Buffer', 'Uint8Array']", "['string', 'Buffer', 'TypedArray', 'DataView']");
 	change("node-inspect-extracted/dist/inspect.js", "getPromiseDetails:()=>[g,void 0]", 'getPromiseDetails:(one)=>{const[state,value]=require("serum:promise")(one);return[[g,void 0,h][state],value]}');
+	// Serum has nothing that's foreign to scripts. A frozen object without a prototype isn't either.
+	change("node-inspect-extracted/dist/inspect.js", 'isExternal:t=>"object"==typeof t&&h(t)&&null==g(t)', "isExternal:()=>!1");
 	change("@pkgjs/parseargs/index.js", "    if (token.kind === 'option') {\n      if (strict) {", `    if (token.kind === 'option') {
       const plain = token.name.slice(3);
       if (config.allowNegative && token.value === undefined && token.name.startsWith('no-') && !ObjectHasOwn(options, token.name) && optionsGetOwn(options, plain, 'type') === 'boolean') {

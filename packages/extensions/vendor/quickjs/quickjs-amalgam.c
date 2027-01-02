@@ -8803,6 +8803,8 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
                                     void *opaque, bool is_shared);
 JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
+JS_EXTERN void JS_PinArrayBuffer(JSContext *ctx, JSValueConst obj);
+JS_EXTERN void JS_ClearKeptObjects(JSRuntime *rt);
 JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
 JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
 // returns true or false if obj is an ArrayBuffer, -1 otherwise
@@ -9558,6 +9560,8 @@ typedef struct JSClass {
 
 struct JSRuntime {
     JSMallocFunctions mf;
+    JSValue *kept; /* (Serum) what a WeakRef showed in this turn lives until its end */
+    uint32_t kept_count, kept_size, kept_turn;
     JSMallocState malloc_state;
     JSArenaState arena_state;
     const char *rt_info;
@@ -10168,6 +10172,7 @@ typedef struct JSArrayBuffer {
     uint8_t detached;
     uint8_t immutable;
     uint8_t shared; /* if shared, the array buffer cannot be detached */
+    uint8_t pinned; /* (Serum) belongs to WebAssembly: scripts cannot detach it */
     uint8_t *data; /* NULL if detached */
     struct list_head array_list;
     void *opaque;
@@ -13556,6 +13561,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     bool leak = false;
     int i;
 
+    JS_ClearKeptObjects(rt);
     rt->in_free = true;
     JS_FreeValueRT(rt, rt->current_exception);
 
@@ -71724,6 +71730,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf->detached = false;
     abuf->immutable = false;
     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+    abuf->pinned = false;
     abuf->opaque = opaque;
     abuf->realloc_func = realloc_func;
     if (alloc_flag && buf)
@@ -71967,6 +71974,14 @@ static JSValue js_array_buffer_get_resizable(JSContext *ctx,
     return js_bool(array_buffer_is_resizable(abuf));
 }
 
+/* (Serum) The buffer is somebody else's memory, and only they may detach it. */
+void JS_PinArrayBuffer(JSContext *ctx, JSValueConst obj)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
+    if (abuf)
+        abuf->pinned = true;
+}
+
 void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
 {
     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
@@ -72114,6 +72129,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
     if (abuf->shared)
         return JS_ThrowTypeError(ctx, "cannot transfer a SharedArrayBuffer");
+    if (abuf->pinned)
+        return JS_ThrowTypeError(ctx, "ArrayBuffer is not detachable and could not be cloned.");
     // Spec (ArrayBufferCopyAndDetach): the newLength argument must be
     // coerced (its valueOf observed) before the buffer's detachability /
     // immutability is checked, so side effects of coercion are visible.
@@ -75594,6 +75611,7 @@ bool JS_IsSameValueZero(JSContext *ctx, JSValueConst op1, JSValueConst op2)
 typedef struct JSWeakRefData {
     JSValueConst target;
     JSValue obj;
+    uint32_t kept_in; /* (Serum) the turn that keeps the target alive */
 } JSWeakRefData;
 
 static JSWeakRefData js_weakref_sentinel;
@@ -75618,6 +75636,37 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
     *pwr = wr->next_weak_ref;
     js_free_rt(rt, wrd);
     js_free_rt(rt, wr);
+}
+
+/* (Serum) The specification's AddToKeptObjects and ClearKeptObjects: who made a WeakRef, or got its target from one, still has the
+   target for the rest of the turn. */
+static void js_weakref_keep(JSContext *ctx, JSWeakRefData *wrd)
+{
+    JSRuntime *rt = ctx->rt;
+    if (wrd->kept_in == rt->kept_turn + 1)
+        return;
+    if (rt->kept_count == rt->kept_size) {
+        uint32_t size = rt->kept_size ? rt->kept_size * 2 : 16;
+        JSValue *more = js_realloc_rt(rt, rt->kept, size * sizeof(*more));
+        if (!more)
+            return;
+        rt->kept = more;
+        rt->kept_size = size;
+    }
+    wrd->kept_in = rt->kept_turn + 1;
+    rt->kept[rt->kept_count++] = js_dup(wrd->target);
+}
+
+void JS_ClearKeptObjects(JSRuntime *rt)
+{
+    JSValue *kept = rt->kept;
+    uint32_t count = rt->kept_count;
+    rt->kept = NULL;
+    rt->kept_count = rt->kept_size = 0;
+    rt->kept_turn++;
+    while (count > 0)
+        JS_FreeValueRT(rt, kept[--count]);
+    js_free_rt(rt, kept);
 }
 
 static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
@@ -75650,6 +75699,8 @@ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
     insert_weakref_record(arg, wr);
 
     JS_SetOpaqueInternal(obj, wrd);
+    wrd->kept_in = 0;
+    js_weakref_keep(ctx, wrd);
     return obj;
 }
 
@@ -75660,6 +75711,7 @@ static JSValue js_weakref_deref(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_EXCEPTION;
     if (wrd == &js_weakref_sentinel)
         return JS_UNDEFINED;
+    js_weakref_keep(ctx, wrd);
     return js_dup(wrd->target);
 }
 

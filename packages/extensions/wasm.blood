@@ -1,0 +1,479 @@
+/// `WebAssembly` for extensions. wasm3 runs the code (vendor/quickjs/serum_wasm.c); what scripts see of it is made here, after
+/// the WebAssembly JavaScript Interface, with the words that V8 has for what goes wrong.
+const WASM: str = r##"(function (sys, Buffer) {
+	"use strict";
+	const call = (what, ...rest) => sys("wasm", what, ...rest);
+	const FUNCTIONS = 2 ** 24, PAGE = 65536;
+	const typeNames = new Map([[0x7f, "i32"], [0x7e, "i64"], [0x7d, "f32"], [0x7c, "f64"], [0x7b, "v128"], [0x70, "anyfunc"], [0x6f, "externref"]]);
+	const typeBytes = new Map([...typeNames].map(([byte, name]) => [name, byte]));
+	const kinds = ["function", "table", "memory", "global", "tag"];
+
+	const failure = (name) => {
+		const Made = { [name]: class extends Error {} }[name];
+		const made = new Proxy(Object.defineProperty(Made, "length", { value: 1, configurable: true }), { apply: (target, self, args) => new Made(...args) });
+		for (const [key, value] of [["constructor", made], ["name", name], ["message", ""]]) Object.defineProperty(Made.prototype, key, { value, writable: true, configurable: true });
+		return made;
+	};
+	const CompileError = failure("CompileError"), LinkError = failure("LinkError"), RuntimeError = failure("RuntimeError");
+
+	// --- Reading a module. Only what wasm3 found sound gets here.
+	const read = (bytes) => {
+		let at = 8;
+		const leb = () => { let value = 0, times = 1; for (;;) { const byte = bytes[at++]; value += (byte & 127) * times; if (byte < 128) return value; times *= 128; } };
+		const text = () => { const size = leb(); at += size; return Buffer.from(bytes.buffer, bytes.byteOffset + at - size, size).toString(); };
+		const list = (one) => Array.from({ length: leb() }, one);
+		const type = () => { const byte = bytes[at++]; if (byte === 0x63 || byte === 0x64) { const to = leb(); return byte === 0x63 && typeNames.get(to) || "ref"; } return typeNames.get(byte) ?? "ref"; };
+		const limits = () => { const flags = bytes[at++], min = leb(), max = flags & 1 ? leb() : undefined; return { min, max, isShared: (flags & 2) !== 0 }; };
+		const table = () => ({ type: type(), ...limits() });
+		const global = () => ({ type: type(), isMutable: bytes[at++] === 1 });
+		const out = { types: [], imports: [], functions: [], tables: [], memories: [], globals: [], tags: 0, exports: [], customs: [] };
+		const signature = () => {
+			const form = bytes[at++];
+			if (form === 0x4e) { list(signature); return; }
+			if (form === 0x50 || form === 0x4f) { list(leb); signature(); return; }
+			const params = list(type), results = list(type);
+			const all = [...params, ...results];
+			out.types.push({ params, results, key: `${params}>${results}`, isPlain: !all.some((one) => one === "i64" || one === "ref" || one === "anyfunc" || one === "externref") });
+		};
+		// What something starts with; only where it ends matters here.
+		const skip = () => {
+			for (;;) {
+				const code = bytes[at++];
+				if (code === 0x0b) return;
+				if (code === 0x43) at += 4;
+				else if (code === 0x44) at += 8;
+				else if (code === 0x23 || code === 0x41 || code === 0x42 || code === 0xd0 || code === 0xd2) leb();
+			}
+		};
+		const importing = [
+			() => { const type = out.types[leb()]; out.functions.push(type); return type; },
+			() => { const type = table(); out.tables.push(type); return type; },
+			() => { const type = limits(); out.memories.push(type); return type; },
+			() => { const type = global(); out.globals.push(type); return type; },
+			() => { at++; leb(); out.tags++; return {}; },
+		];
+		while (at < bytes.length) {
+			const id = bytes[at++], size = leb(), end = at + size;
+			if (id === 0) { const name = text(); out.customs.push({ name, from: at, to: end }); }
+			else if (id === 1) list(signature);
+			else if (id === 2) list(() => { const module = text(), name = text(), kind = bytes[at++]; out.imports.push({ module, name, kind, index: [out.functions, out.tables, out.memories, out.globals][kind]?.length ?? out.tags, type: importing[kind]() }); });
+			else if (id === 3) list(() => out.functions.push(out.types[leb()]));
+			else if (id === 4) list(() => { const isSet = bytes[at] === 0x40; if (isSet) at += 2; out.tables.push(table()); if (isSet) skip(); });
+			else if (id === 5) list(() => out.memories.push(limits()));
+			else if (id === 6) list(() => { out.globals.push(global()); skip(); });
+			else if (id === 7) list(() => { const name = text(); out.exports.push({ name, kind: bytes[at++], index: leb() }); });
+			at = end;
+		}
+		return out;
+	};
+
+	// --- Writing small ones, for what a script makes by itself: everything belongs to an instance.
+	const numberBytes = (value) => { const out = []; do { out.push(value % 128 + (value >= 128 ? 128 : 0)); value = Math.floor(value / 128); } while (value > 0); return out; };
+	const named = (name) => { const bytes = [...Buffer.from(name)]; return [...numberBytes(bytes.length), ...bytes]; };
+	const section = (id, ...items) => { const body = [...numberBytes(items.length), ...items.flat()]; return [id, ...numberBytes(body.length), ...body]; };
+	const write = (...sections) => Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, ...sections.flat()]);
+	const limitBytes = ({ min, max }) => max === undefined ? [0, ...numberBytes(min)] : [1, ...numberBytes(min), ...numberBytes(max)];
+	const zeros = { i32: [0x41, 0], i64: [0x42, 0], f32: [0x43, 0, 0, 0, 0], f64: [0x44, 0, 0, 0, 0, 0, 0, 0, 0], anyfunc: [0xd0, 0x70], externref: [0xd0, 0x6f] };
+
+	// --- What's thrown on the other side: a script's own error goes through as it is, one of wasm3 becomes V8's.
+	class Thrown { constructor(error) { this.error = error; } }
+	const traps = [["unreachable", "unreachable"], ["divide by zero", "divide by zero"], ["remainder by zero", "remainder by zero"], ["integer overflow", "divide result unrepresentable"], ["conversion to integer", "float unrepresentable in integer range"],
+		["out of bounds memory", "memory access out of bounds"], ["out of bounds table", "table index is out of bounds"], ["undefined element", "table index is out of bounds"], ["data segment", "data segment is out of bounds"], ["uninitialized element", "null function or function signature mismatch"], ["null function", "null function or function signature mismatch"], ["type mismatch", "null function or function signature mismatch"]];
+	const understood = (error, where = "") => {
+		if (error instanceof Thrown) return error.error;
+		if (!Array.isArray(error)) return error;
+		const [kind, words, more] = error;
+		if (kind === "compile") return new CompileError(`${where}${more ? `${words} (${more})` : words}`);
+		if (kind === "link") return new LinkError(`${where}${words}`);
+		if (words.includes("stack overflow")) return new RangeError("Maximum call stack size exceeded");
+		const known = traps.find(([part]) => words.includes(part));
+		return new RuntimeError(`${kind === "load" ? where : ""}${known ? known[1] : words.replace(/^\[trap\] /, "")}`);
+	};
+
+	// --- Stores. Those who share something are in one. What a script made by itself has one together.
+	const minus = {};
+	class Store {
+		handle = call("store");
+		instances = [];
+		functions = new Map();
+		things = [null];
+		numbers = new Map();
+		host = (instance, index, args) => {
+			try { return this.instances[instance].answer(index, args); } catch (error) { throw new Thrown(error); }
+		};
+		make(instance, bytes, links, where) {
+			const number = call("count", this.handle);
+			instance.store = this;
+			instance.number = number;
+			this.instances[number] = instance;
+			try { call("instance", this.handle, bytes, links, this.host); } catch (error) { throw understood(error, where); }
+		}
+		thing(value) {
+			if (value === null) return 0;
+			const key = Object.is(value, -0) ? minus : value; // a Map takes it for 0
+			let number = this.numbers.get(key);
+			if (number === undefined) { number = this.things.push(value) - 1; this.numbers.set(key, number); }
+			return number;
+		}
+		// A function of WebAssembly by its number, the same object every time.
+		function(number) {
+			if (number === 0) return null;
+			const instance = this.instances[Math.floor((number - 1) / FUNCTIONS)], index = (number - 1) % FUNCTIONS;
+			const original = instance.given[index];
+			if (original && functions.has(original)) return original;
+			let made = this.functions.get(number);
+			if (!made) this.functions.set(number, made = wrap(this, number, instance.module.functions[index], index));
+			return made;
+		}
+		// Its number here. One from another store gets somebody here who calls it.
+		numberOf(made) {
+			if (made === null) return 0;
+			const known = functions.get(made);
+			if (known.store === this) return known.number;
+			this.guests ??= new Map();
+			let number = this.guests.get(made);
+			if (number === undefined) {
+				const { params, results } = known.type, list = (types) => [...numberBytes(types.length), ...types.map((one) => typeBytes.get(one))];
+				const bytes = write(section(1, [0x60, ...list(params), ...list(results)]), section(2, [0, 0, 0, 0])), guest = new Inner(read(bytes), [made]);
+				this.make(guest, bytes, {}, "");
+				this.guests.set(made, number = guest.number * FUNCTIONS + 1);
+			}
+			return number;
+		}
+		into(type, value) {
+			if (type === "i64") {
+				if (typeof value === "bigint") return value;
+				if (value == null || typeof value === "number" || typeof value === "symbol") throw new TypeError(`Cannot convert ${String(value)} to a BigInt`);
+				return BigInt(value);
+			}
+			if (type === "externref") return this.thing(value);
+			if (type === "anyfunc") { if (value !== null && !functions.has(value)) throw new TypeError("type incompatibility when transforming from/to JS"); return this.numberOf(value); }
+			if (type === "ref" || type === "v128") throw new TypeError("type incompatibility when transforming from/to JS");
+			if (typeof value === "bigint") throw new TypeError("Cannot convert a BigInt value to a number");
+			if (typeof value === "symbol") throw new TypeError("Cannot convert a Symbol value to a number");
+			return Number(value);
+		}
+		outOf(type, value) { return type === "externref" ? this.things[value] : type === "anyfunc" ? this.function(value) : value; }
+	}
+	let commons;
+	const common = () => { let store = commons?.deref(); if (!store) commons = new WeakRef(store = new Store()); return store; };
+
+	const functions = new WeakMap(); // function => { store, number, type }
+	const wrap = (store, number, type, index) => {
+		const { params, results, isPlain } = type, { handle, host } = store;
+		const name = String(index);
+		const made = {
+			[name](...args) {
+				if (!isPlain) args = params.map((one, i) => store.into(one, args[i]));
+				let out;
+				try { out = call("call", handle, number, args, host); } catch (error) { throw understood(error); }
+				if (isPlain) return out;
+				return results.length === 1 ? store.outOf(results[0], out) : out?.map((one, i) => store.outOf(results[i], one));
+			},
+		}[name];
+		Object.defineProperty(made, "length", { value: params.length, configurable: true });
+		functions.set(made, { store, number, type });
+		return made;
+	};
+
+	// An instance as its store knows it. `given` has the functions it imported, by their index.
+	class Inner {
+		constructor(module, given) { this.module = module; this.given = given; }
+		objects = new Map(); // `kind index` => the object of a memory, a table or a global
+		answer(index, args) {
+			const { params, results, isPlain } = this.module.functions[index], { store } = this, made = this.given[index];
+			if (!isPlain) args = args.map((one, i) => store.outOf(params[i], one));
+			let out = Reflect.apply(made, undefined, args);
+			if (results.length === 0) return;
+			if (results.length === 1) return isPlain ? out : store.into(results[0], out);
+			if (out == null || typeof out[Symbol.iterator] !== "function") throw new TypeError(`${out === undefined ? "undefined" : out === null ? "object null" : `${typeof out} ${String(out)}`} is not iterable (cannot read property Symbol(Symbol.iterator))`);
+			out = [...out];
+			if (out.length !== results.length) throw new TypeError("multi-return length mismatch");
+			return out.map((one, i) => store.into(results[i], one));
+		}
+		exported(at) {
+			const { kind, index, name } = this.module.exports[at];
+			if (kind === 0) return this.store.function(call("function", this.store.handle, this.number, at));
+			const key = `${kind} ${index}`;
+			let made = this.objects.get(key);
+			if (!made) {
+				made = Object.create([, Table, Memory, Global][kind].prototype);
+				[, tables, memories, globals][kind].set(made, { store: this.store, number: this.number, at, name, type: [, this.module.tables, this.module.memories, this.module.globals][kind][index] });
+				this.objects.set(key, made);
+			}
+			return made;
+		}
+	}
+
+	// --- What scripts hand in
+	const modules = new WeakMap(), instances = new WeakMap(), memories = new WeakMap(), tables = new WeakMap(), globals = new WeakMap();
+	const own = (map, self, where, name) => { const found = map.get(self); if (!found) throw new TypeError(`${where}: Receiver is not a WebAssembly.${name}`); return found; };
+	const asNew = (target, name) => { if (!target) throw new TypeError(`WebAssembly.${name}(): WebAssembly.${name} must be invoked with 'new'`); };
+	const isObject = (value) => (typeof value === "object" && value !== null) || typeof value === "function";
+	const bytesIn = (value) => {
+		if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+		if (value instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && value instanceof SharedArrayBuffer)) return new Uint8Array(value).slice();
+	};
+	const hex = (bytes) => [...bytes].map((one) => one.toString(16).padStart(2, "0")).join(" ");
+	const moduleOf = (bytes, where) => {
+		if (bytes.length === 0) throw new CompileError(`${where}BufferSource argument is empty`);
+		for (const [at, what, right] of [[0, "magic word", "00 61 73 6d"], [4, "version", "01 00 00 00"]]) {
+			const four = bytes.subarray(at, at + 4);
+			if (four.length < 4) throw new CompileError(`${where}expected 4 bytes, fell off end @+${at}`);
+			if (hex(four) !== right) throw new CompileError(`${where}expected ${what} ${right}, found ${hex(four)} @+${at}`);
+		}
+		try { call("check", bytes); } catch (error) { throw understood(error, where); }
+		const about = read(bytes);
+		if (about.memories.some((one) => one.isShared)) throw new CompileError(`${where}Serum doesn't have shared memories`);
+		return { bytes, about };
+	};
+	const newModule = (bytes, where) => { const made = Object.create(Module.prototype); modules.set(made, moduleOf(bytes, where)); return made; };
+
+	const limit = (where, value, name, low, high, isNeeded) => {
+		if (value === undefined) { if (isNeeded) throw new TypeError(`${where}Property '${name}' is required`); return undefined; }
+		const given = whole(value, `${where}Property '${name}'`);
+		if (given < low) throw new RangeError(`${where}Property '${name}': value ${given} is below the lower bound ${low}`);
+		if (given > high) throw new RangeError(`${where}Property '${name}': value ${given} is above the upper bound ${high}`);
+		return given;
+	};
+	const whole = (value, what) => {
+		const given = Number(value);
+		if (!Number.isFinite(given)) throw new TypeError(`${what} must be convertible to a valid number`);
+		if (given < 0) throw new TypeError(`${what} must be non-negative`);
+		if (given > 0xffffffff) throw new TypeError(`${what} must be in the unsigned long range`);
+		return Math.trunc(given);
+	};
+	const alone = (bytes, map, self, type) => {
+		const store = common(), inner = new Inner(read(bytes), []);
+		store.make(inner, bytes, {}, "");
+		const known = { store, number: inner.number, at: 0, name: "", type };
+		map.set(self, known);
+		return known;
+	};
+	const notFunction = "function-typed object must be null (if nullable) or a Wasm function object";
+	const fits = (type, value) => type !== "anyfunc" || value === null || functions.has(value);
+
+	// --- The objects
+	function Module(bytes) {
+		asNew(new.target, "Module");
+		const given = bytesIn(bytes);
+		if (!given) throw new TypeError("WebAssembly.Module(): Argument 0 must be a buffer source");
+		modules.set(this, moduleOf(given, "WebAssembly.Module(): "));
+	}
+	const aboutModule = (value, name) => { const found = modules.get(value); if (!found) throw new TypeError(`WebAssembly.Module.${name}(): Argument 0 must be a WebAssembly.Module`); return found; };
+	const statics = {
+		imports(module) { return aboutModule(module, "imports").about.imports.map(({ module, name, kind }) => ({ module, name, kind: kinds[kind] })); },
+		exports(module) { return aboutModule(module, "exports").about.exports.map(({ name, kind }) => ({ name, kind: kinds[kind] })); },
+		customSections(module, name) {
+			const { bytes, about } = aboutModule(module, "customSections");
+			if (name === undefined) throw new TypeError("WebAssembly.Module.customSections(): Argument 1 is required");
+			name = String(name);
+			return about.customs.filter((one) => one.name === name).map(({ from, to }) => bytes.slice(from, to).buffer);
+		},
+	};
+	Object.defineProperty(statics.customSections, "length", { value: 2, configurable: true });
+	for (const [name, value] of Object.entries(statics)) Object.defineProperty(Module, name, { value, writable: true, enumerable: true, configurable: true });
+
+	const connect = (self, { bytes, about }, imports, where) => {
+		if (about.imports.length && imports === undefined) throw new TypeError(`${where}Imports argument must be present and must be an object`);
+		const given = [], links = { function: [], table: [], memory: [], global: [] }, objects = new Map(), stores = new Set();
+		const values = about.imports.map(({ module, name }, i) => {
+			const from = imports[module];
+			if (!isObject(from)) throw new TypeError(`${where}Import #${i} ${JSON.stringify(module)}: module is not an object or function`);
+			return from[name];
+		});
+		const late = [];
+		about.imports.forEach(({ module, name, kind, index, type }, i) => {
+			const value = values[i], bad = (words) => { throw new LinkError(`${where}Import #${i} ${JSON.stringify(module)} ${JSON.stringify(name)}: ${words}`); };
+			if (kind === 0) {
+				if (typeof value !== "function") bad("function import requires a callable");
+				const known = functions.get(value);
+				if (known && known.type.key !== type.key) bad("imported function does not match the expected type");
+				given[index] = value;
+				return;
+			}
+			if (kind === 4) bad("Serum doesn't have tags of WebAssembly");
+			const known = [, tables, memories, globals][kind].get(value);
+			if (kind === 2) {
+				if (!known) bad("memory import must be a WebAssembly.Memory object");
+				const pages = value.buffer.byteLength / PAGE, { max } = known.type;
+				if (pages < type.min) bad(`memory import has ${pages} pages which is smaller than the declared initial of ${type.min}`);
+				if (type.max !== undefined && max === undefined) bad(`memory import has no maximum limit, expected at most 4294967295`);
+				if (type.max !== undefined && max > type.max) bad(`memory import has a larger maximum size ${max} than the module's declared maximum ${type.max}`);
+			} else if (kind === 1) {
+				if (!known) bad("table import requires a WebAssembly.Table");
+				const size = value.length, { max } = known.type, no = (words) => { throw new LinkError(`${where}table import ${i} ${words}`); };
+				if (size < type.min) no(`is smaller than initial ${type.min}, got ${size}`);
+				if (type.max !== undefined && max === undefined) no(`has no maximum length; required: ${type.max}`);
+				if (type.max !== undefined && max > type.max) no(`has a larger maximum size ${max} than the module's declared maximum ${type.max}`);
+				if (known.type.type !== type.type) bad("imported table does not match the expected type");
+			} else if (known) {
+				if (known.type.isMutable !== type.isMutable) bad("imported global does not match the expected mutability");
+				if (known.type.type !== type.type) bad("imported global does not match the expected type");
+			} else {
+				if (type.isMutable) bad("imported mutable global must be a WebAssembly.Global object");
+				const isRight = type.type === "i64" ? typeof value === "bigint" : type.type === "externref" ? true : type.type === "anyfunc" ? value === null || functions.has(value) : typeof value === "number";
+				if (!isRight) bad("global import must be a number, valid Wasm reference, or WebAssembly.Global object");
+			}
+			if (known) objects.set(`${kind} ${index}`, value);
+			if (known && (kind !== 3 || type.isMutable)) { stores.add(known.store); links[kinds[kind]].push([known.number, known.name]); }
+			else { const at = links.global.push(undefined) - 1, plain = known ? value.value : value; late.push((store) => { links.global[at] = store.into(type.type, plain); }); }
+		});
+		if (stores.size > 1) throw new LinkError(`${where}Serum can't bring together what belongs to instances that don't share anything yet`);
+		const [store = new Store()] = stores, inner = new Inner(about, given);
+		inner.objects = objects;
+		for (const set of late) set(store);
+		store.make(inner, bytes, links, where);
+		const out = Object.create(null);
+		about.exports.forEach(({ name, kind }, at) => { if (kind !== 4) Object.defineProperty(out, name, { value: inner.exported(at), enumerable: true }); });
+		instances.set(self, Object.freeze(out));
+		return self;
+	};
+	function Instance(module, imports) {
+		asNew(new.target, "Instance");
+		const where = "WebAssembly.Instance(): ", known = modules.get(module);
+		if (!known) throw new TypeError(`${where}Argument 0 must be a WebAssembly.Module`);
+		if (imports !== undefined && !isObject(imports)) throw new TypeError(`${where}Argument 1 must be an object`);
+		connect(this, known, imports, where);
+	}
+
+	function Memory(descriptor) {
+		asNew(new.target, "Memory");
+		const where = "WebAssembly.Memory(): ";
+		if (!isObject(descriptor)) throw new TypeError(`${where}Argument 0 must be a memory descriptor`);
+		const min = limit(where, descriptor.initial, "initial", 0, PAGE, true), max = limit(where, descriptor.maximum, "maximum", min, PAGE);
+		if (descriptor.shared) throw new TypeError(max === undefined ? `${where}If shared is true, maximum property should be defined.` : `${where}Serum doesn't have shared memories`);
+		const type = { min, max };
+		try { alone(write(section(5, limitBytes(type)), section(7, [...named(""), 2, 0])), memories, this, type); } catch { throw new RangeError(`${where}could not allocate memory`); }
+	}
+	function Table(descriptor, initial) {
+		asNew(new.target, "Table");
+		const where = "WebAssembly.Table(): ";
+		if (!isObject(descriptor)) throw new TypeError(`${where}Argument 0 must be a table descriptor`);
+		const type = String(descriptor.element);
+		if (type !== "anyfunc" && type !== "externref") throw new TypeError(`${where}Descriptor property 'element' must be a WebAssembly reference type`);
+		const min = limit(where, descriptor.initial, "initial", 0, 10000000, true), max = limit(where, descriptor.maximum, "maximum", min, 0xffffffff);
+		const first = initial === undefined && type === "anyfunc" ? null : initial;
+		if (!fits(type, first)) throw new TypeError(`${where}Argument 2 must be undefined or a value of type compatible with the type of the new table: ${notFunction}.`);
+		const about = { type, min: 0, max };
+		const { store, number } = alone(write(section(4, [typeBytes.get(type), ...limitBytes(about)]), section(7, [...named(""), 1, 0])), tables, this, about);
+		if (min && call("grow", store.handle, number, 0, min, store.into(type, first)) === false) throw new RangeError(`${where}could not allocate table`);
+	}
+	function Global(descriptor, value) {
+		asNew(new.target, "Global");
+		const where = "WebAssembly.Global(): ";
+		if (!isObject(descriptor)) throw new TypeError(`${where}Argument 0 must be a global descriptor`);
+		const isMutable = Boolean(descriptor.mutable), type = String(descriptor.value);
+		if (!typeBytes.has(type)) throw new TypeError(`${where}Descriptor property 'value' must be a WebAssembly type`);
+		if (type === "v128") throw new TypeError(`${where}A global of type 'v128' cannot be created in JavaScript`);
+		if (value === undefined) value = type === "externref" ? undefined : type === "anyfunc" ? null : type === "i64" ? 0n : 0;
+		if (!fits(type, value)) throw new TypeError(`${where}${notFunction}`);
+		const store = common(), inside = store.into(type, value);
+		const { number } = alone(write(section(6, [typeBytes.get(type), isMutable ? 1 : 0, ...zeros[type], 11]), section(7, [...named(""), 3, 0])), globals, this, { type, isMutable });
+		call("set value", store.handle, number, 0, inside);
+	}
+
+	const shape = (Made, name, members) => {
+		Object.defineProperty(Made, "prototype", { writable: false });
+		Object.defineProperty(Made, "length", { value: 1, configurable: true });
+		for (const [key, found] of Object.entries(Object.getOwnPropertyDescriptors(members))) Object.defineProperty(Made.prototype, key, found);
+		Object.defineProperty(Made.prototype, Symbol.toStringTag, { value: `WebAssembly.${name}`, configurable: true });
+	};
+	const sized = (made, length) => Object.defineProperty(made, "length", { value: length, configurable: true });
+	shape(Module, "Module", {});
+	shape(Instance, "Instance", { get exports() { return own(instances, this, "WebAssembly.Instance.exports", "Instance"); } });
+	shape(Memory, "Memory", {
+		grow(delta) {
+			const where = "WebAssembly.Memory.grow()", { store, number, at, type } = own(memories, this, where, "Memory");
+			delta = whole(delta, `${where}: Argument 0`);
+			if (this.buffer.byteLength / PAGE + delta > (type.max ?? PAGE)) throw new RangeError(`${where}: Maximum memory size exceeded`);
+			const before = call("grow memory", store.handle, number, at, delta);
+			if (before === false) throw new RangeError(`${where}: Unable to grow instance memory`);
+			return before;
+		},
+		get buffer() { const { store, number, at } = own(memories, this, "WebAssembly.Memory.buffer", "Memory"), buffer = call("buffer", store.handle, number, at); __marks.untransferable.add(buffer); return buffer; },
+	});
+	const address = (index, { type }, size, where) => {
+		if (index >= size) throw new RangeError(`${where}: invalid address ${index} in ${type === "anyfunc" ? "funcref" : type} table of size ${size}`);
+	};
+	shape(Table, "Table", {
+		get length() { const { store, number, at } = own(tables, this, "WebAssembly.Table.length", "Table"); return call("size", store.handle, number, at); },
+		grow(delta, ...rest) {
+			const where = "WebAssembly.Table.grow()", { store, number, at, type } = own(tables, this, where, "Table");
+			delta = whole(delta, `${where}: Argument 0`);
+			const value = rest[0] === undefined && type.type === "anyfunc" ? null : rest[0];
+			if (!fits(type.type, value)) throw new TypeError(`${where}: Argument 1 is invalid: ${notFunction}`);
+			const before = call("grow", store.handle, number, at, delta, store.into(type.type, value));
+			if (before === false) throw new RangeError(`${where}: failed to grow table by ${delta}`);
+			return before;
+		},
+		set(index, ...rest) {
+			const where = "WebAssembly.Table.set()", { store, number, at, type } = own(tables, this, where, "Table");
+			index = whole(index, `${where}: Argument 0`);
+			address(index, type, this.length, where);
+			const value = rest.length === 0 && type.type === "anyfunc" ? null : rest[0];
+			if (!fits(type.type, value)) throw new TypeError(`${where}: Argument 1 is invalid for table: ${notFunction}`);
+			call("set", store.handle, number, at, index, store.into(type.type, value));
+		},
+		get(index) {
+			const where = "WebAssembly.Table.get()", { store, number, at, type } = own(tables, this, where, "Table");
+			index = whole(index, `${where}: Argument 0`);
+			address(index, type, this.length, where);
+			return store.outOf(type.type, call("get", store.handle, number, at, index));
+		},
+	});
+	shape(Global, "Global", {
+		valueOf() { const { store, number, at, type } = own(globals, this, "WebAssembly.Global.valueOf()", "Global"); return store.outOf(type.type, call("value", store.handle, number, at)); },
+		get value() { const { store, number, at, type } = own(globals, this, "get WebAssembly.Global.value)", "Global"); return store.outOf(type.type, call("value", store.handle, number, at)); },
+		set value(value) {
+			const where = "set WebAssembly.Global.value)", { store, number, at, type } = own(globals, this, where, "Global");
+			if (!type.isMutable) throw new TypeError(`${where}: Can't set the value of an immutable global.`);
+			if (!fits(type.type, value)) throw new TypeError(`${where}: ${notFunction}`);
+			call("set value", store.handle, number, at, store.into(type.type, value));
+		},
+	});
+
+	// --- And what there is besides
+	const fromStream = async (source, where) => {
+		const wrong = (words) => Object.assign(new TypeError(words), { code: "ERR_WEBASSEMBLY_RESPONSE" });
+		const response = await source;
+		if (!(response instanceof Response)) throw Object.assign(new TypeError(`The "source" argument must be an instance of Response or an Promise resolving to Response.`), { code: "ERR_INVALID_ARG_TYPE" });
+		const kind = response.headers.get("content-type");
+		if (kind !== "application/wasm") throw wrong(`WebAssembly response has unsupported MIME type '${kind}'`);
+		if (!response.ok) throw wrong(`WebAssembly response has status code ${response.status}`);
+		if (response.bodyUsed) throw wrong("WebAssembly response body has already been used");
+		return newModule(new Uint8Array(await response.arrayBuffer()), where);
+	};
+	const made = (module, imports, where) => connect(Object.create(Instance.prototype), modules.get(module), imports, where);
+	const all = {
+		compile(bytes) {
+			const where = "WebAssembly.compile(): ";
+			return new Promise((done) => { const given = bytesIn(bytes); if (!given) throw new TypeError(`${where}Argument 0 must be a buffer source`); done(newModule(given, where)); });
+		},
+		validate(bytes) {
+			const given = bytesIn(bytes);
+			if (!given) throw new TypeError("WebAssembly.validate(): Argument 0 must be a buffer source");
+			try { moduleOf(given, ""); return true; } catch (error) { if (error instanceof CompileError) return false; throw error; }
+		},
+		instantiate: sized(function instantiate(source, imports) {
+			const where = "WebAssembly.instantiate(): ";
+			return new Promise((done) => {
+				const bytes = modules.has(source) ? undefined : bytesIn(source);
+				if (!bytes && !modules.has(source)) throw new TypeError(`${where}Argument 0 must be a buffer source or a WebAssembly.Module object`);
+				if (imports !== undefined && !isObject(imports)) throw new TypeError(`${where}Argument 1 must be an object`);
+				const module = bytes ? newModule(bytes, where) : source;
+				// Like in V8 the instance comes a moment later.
+				done(Promise.resolve().then(() => { const instance = made(module, imports, where); return bytes ? { module, instance } : instance; }));
+			});
+		}, 1),
+		compileStreaming(source) { return fromStream(source, "WebAssembly.compileStreaming(): "); },
+		instantiateStreaming: sized(async function instantiateStreaming(source, imports) {
+			const where = "WebAssembly.instantiateStreaming(): ", module = await fromStream(source, where);
+			if (imports !== undefined && !isObject(imports)) throw new TypeError(`${where}Argument 1 must be an object`);
+			return { module, instance: made(module, imports, where) };
+		}, 1),
+	};
+	const WebAssembly = { ...all };
+	for (const [name, value] of Object.entries({ Module, Instance, Table, Memory, Global, CompileError, LinkError, RuntimeError })) Object.defineProperty(WebAssembly, name, { value, writable: true, configurable: true });
+	return Object.defineProperty(WebAssembly, Symbol.toStringTag, { value: "WebAssembly", configurable: true });
+})"##
