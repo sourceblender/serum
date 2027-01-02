@@ -5,6 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ $# -eq 1 ] || { echo "usage: scripts/package_release.sh <folder>" >&2; exit 2; }
+python3 scripts/check_release_version.py
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 
