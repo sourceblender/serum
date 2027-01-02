@@ -1995,6 +1995,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: key names in the hints start with a capital, as elsewhere in Serum. pi writes `ctrl+s` there.
   - Different: forks that name each other as parents are still in the list. pi leaves them out.
   - Not there yet: sessions that appear while others are still being read.
+  - 2027-01-02: the rows here and in `terminal_tree.blood` have the theme's colors, from `session-selector.ts` and `tree-selector.ts`.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
