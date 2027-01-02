@@ -8,7 +8,8 @@ POOLS = ["plan", "payg", "payg", "plan", None]
 WARNING = "Your Radius membership credits have been used up."
 
 
-def run(binary, extension=False):
+def run(binary, extension=False, switch=False):
+    pools = POOLS[:2] if switch else POOLS
     asked = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -17,7 +18,7 @@ def run(binary, extension=False):
 
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            pool = POOLS[len(asked)]
+            pool = pools[len(asked)]
             asked.append(pool)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -60,7 +61,16 @@ def run(binary, extension=False):
             resize(140)
             startup = read(3)
             assert "(sub)" not in startup and "(payg)" not in startup
-            for i, pool in enumerate(POOLS):
+            for i, pool in enumerate(pools):
+                fresh = switch and i == 1
+                if fresh:
+                    os.write(fd, b"/new")
+                    read(0.2)
+                    os.write(fd, b"\r")
+                    read(2)
+                    resize(160)
+                    empty = read(0.8)
+                    assert "(sub)" not in empty and "(payg)" not in empty, (binary, empty[-400:])
                 os.write(fd, b"hello")
                 read(0.15)
                 os.write(fd, b"\r")
@@ -69,11 +79,11 @@ def run(binary, extension=False):
                 # Redraw the whole footer. Unchanged parts disappear from incremental writes.
                 resize(141 + i)
                 frame = read(0.7)
-                cost = f"${0.33 * (i + 1):.3f}"
+                cost = f"${0.33 * (1 if fresh else i + 1):.3f}"
                 label = {"plan": " (sub)", "payg": " (payg)", None: ""}[pool]
                 assert cost + label + " 0.1%/128k" in frame, (binary, i, frame[-400:])
-                assert frame.count(WARNING) == (1 if i else 0), (binary, i, frame.count(WARNING))
-                print(Path(binary).name, "with listener" if extension else "plain", cost + label)
+                assert frame.count(WARNING) == (1 if i and not switch else 0), (binary, i, frame.count(WARNING))
+                print(Path(binary).name, "after /new" if fresh else "with listener" if extension else "plain", cost + label)
         finally:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
@@ -87,3 +97,4 @@ if __name__ == "__main__":
     for name in sys.argv[1:]:
         run(os.path.abspath(name))
         run(os.path.abspath(name), extension=True)
+        run(os.path.abspath(name), switch=True)
