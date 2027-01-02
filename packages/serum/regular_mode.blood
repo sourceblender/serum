@@ -1,0 +1,175 @@
+/// The chat in the terminal's own screen, which keeps the conversation in its scrollback (pi's `tuiMode` "regular",
+/// `tui-main-screen.ts` and `switchTuiMode` in `interactive-mode.ts`; pi-blood's `Ui.switch_mode`).
+///
+/// The chat is drawn on a page of the terminal's size that nobody sees. The whole conversation goes before the page's prompt
+/// and footer, and `serum.tui.MainScreen` writes what changed. The screen library only reads keys meanwhile: it has one
+/// empty row, which it erases now and then.
+namespace serum
+
+const TUI_MODES: [str; 2] = ["fullscreen", "regular"]
+
+/// What goes on when another session opens.
+struct ScreenPlace {
+    /// What was asked for or chosen last. It goes before the settings.
+    regular: Option<bool> = .None,
+    main: serum.tui.MainScreen = serum.tui.MainScreen.new(),
+}
+
+struct RegularScreen {
+    on: bool = false,
+    main: serum.tui.MainScreen = serum.tui.MainScreen.new(),
+    /// The conversation, also while a menu hides it from the page, and the pictures in it.
+    said: Vec<str> = [],
+    spots: Vec<PictureSpot> = [],
+    lines: Vec<str> = [],
+    cursor: Option<serum.tui.MainCursor> = .None,
+    cols: u64 = 0,
+    rows: u64 = 0,
+    /// Nothing came in since the last drawing, so the screen library has sent its own frame by the time the drawing is heard of.
+    is_sent: bool = false,
+}
+
+fn is_regular(mode: str) -> bool { mode == "regular" }
+
+/// The setting goes before the variable.
+fn clears_on_shrink(setting: Option<bool>) -> bool needs { std.sys.Env } {
+    setting ?? (std.sys.Env.var("PI_CLEAR_ON_SHRINK") == .Some("1"))
+}
+
+fn chat_display(title: str, regular: bool) -> tui.RunConfig {
+    if regular { tui.RunConfig { title: title.clone(), alt_screen: false, inline_rows: 1, mouse: false } } else { tui.RunConfig { title: title.clone() } }
+}
+
+/// Changes the mode, before the screen library starts again. What is typed and open stays.
+fn ChatScreen.use_mode(mut s: ChatScreen, regular: bool) {
+    s.regular.on = regular
+    s.regular.is_sent = false
+    s.bindings.regular = regular
+    s.bar = TranscriptBar { mode: if regular { .Hidden } else { s.preferences.fullscreen.bar } }
+    s.finder = TranscriptSearch {}
+    s.selection = TranscriptSelection {}
+    s.anchor = .None
+    s.lines_back = 0
+}
+
+/// After the screen library let go of the terminal to change the mode.
+fn ChatScreen.switch_mode(mut s: ChatScreen) {
+    // The other screen had pictures of its own.
+    if s.regular.on { s.regular.main.left() } else { s.regular.main.lost_pictures() }
+    s.use_mode(!s.regular.on)
+}
+
+/// The setting is saved, and the chat lets go of the terminal to open again in the other mode.
+fn ChatScreen.change_mode(mut s: ChatScreen) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    if !s.extras.stage.scene.overlays.is_empty() {
+        s.preferences.error = "Close active overlays before changing TUI mode"
+        return
+    }
+    let settings = Settings { file: s.preferences.file.clone() }
+    let next = TUI_MODES[if s.regular.on { 0 } else { 1 }]
+    if settings.save("tuiMode", .Str(next)) is .Some(why) {
+        s.preferences.error = why.clone()
+        return
+    }
+    s.preferences.keep_saved()
+    s.preferences.error = ""
+    s.errand = .Some(.Mode)
+}
+
+/// Draws the chat for [[serum.ChatScreen.regular_codes]].
+fn ChatScreen.draw_regular(mut s: ChatScreen, mut page: tui.Runtime<ChatEvent>, cols: u16, rows: u16) {
+    if page.cols != cols || page.rows != rows { page.resize(cols, rows) }
+    let _ = page.render(s.now_ns) { mut view =>
+        draw_chat(mut s, mut view)
+        s.draw_overlays(mut view)
+    }
+    s.regular.cols = cols.to_u64()
+    s.regular.rows = rows.to_u64()
+    s.compose(page)
+    s.regular.is_sent = true
+}
+
+/// Puts the conversation and the page together.
+fn ChatScreen.compose(mut s: ChatScreen, page: tui.Runtime<ChatEvent>) {
+    let dock: u64 = 0
+    if s.dock is .Some(top) {
+        dock = top
+        let pad = s.look.rows.pad
+        let indent = " ".repeat(pad)
+        s.regular.said = []
+        for line in s.printed_rows(page.caps.color, page.caps.osc8) { s.regular.said.push(if line.is_empty() { "" } else { "$indent$line" }) }
+        s.regular.spots = []
+        for spot in s.pictures.spots {
+            if spot.rows == 0 || spot.line >= s.regular.said.len() { continue }
+            let line = s.regular.said[spot.line].clone()
+            s.regular.said[spot.line] = "${serum.tui.picture_mark(spot.id, spot.rows)}$line"
+            s.regular.spots.push(PictureSpot { column: spot.column + pad, ..spot })
+        }
+    }
+    let lines = s.regular.said.clone()
+    let covered = !s.extras.stage.scene.overlays.is_empty() && !s.asks_itself()
+    // What lies over the conversation is only on the page. Its first two rows are the title, which isn't here.
+    if covered && dock > 2 {
+        for row in 2..dock { lines[s.selection.first + row - 2] = page_row(page, row) }
+    }
+    let before = lines.len()
+    let end = page.rows.to_u64()
+    for row in dock..end { lines.push(page_row(page, row)) }
+    while lines.len() > before && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    s.regular.lines = move lines
+    s.regular.cursor = .None
+    if s.cursor_spot() is .Some((row, col)) {
+        let line = if row >= dock { before + row - dock } else { s.selection.first + row - std.num.min<u64>(row, 2) }
+        s.regular.cursor = .Some(serum.tui.MainCursor { row: line, col, shown: s.own_cursor.shows() })
+    }
+}
+
+/// What to send to the terminal, once the library's own frame is out.
+fn ChatScreen.regular_codes(mut s: ChatScreen) -> str {
+    // The library erases its row, where the cursor is, whenever it isn't sure of the terminal. It doesn't say so.
+    s.regular.main.lost_below()
+    let has_overlay = !s.extras.stage.scene.overlays.is_empty()
+    let out = s.regular.main.draw(s.regular.lines, s.regular.cursor, s.regular.cols, s.regular.rows, has_overlay)
+    for spot in s.regular.spots.clone() {
+        let mark = serum.tui.picture_mark(spot.id, spot.rows)
+        if out.contains(mark) { out = out.replace(mark, s.pictures.codes_for(spot)) }
+    }
+    out
+}
+
+/// A picture at its place in the line, after which the line can be written.
+fn Pictures.codes_for(mut pictures: Pictures, spot: PictureSpot) -> str {
+    let Option.Some(index) = pictures.index(spot.id) else { return "" }
+    if !pictures.make_png(index) { return "" }
+    let picture = PlacedPicture { id: spot.id, columns: spot.columns, rows: spot.rows, height: pictures.kept[index].size.1, visible: spot.rows }
+    "\x1b[${spot.column + 1}G${picture.upload(pictures.kept[index].png)}\r"
+}
+
+/// A row of the page with its colors and links, without the empty cells at its end.
+fn page_row(page: tui.Runtime<ChatEvent>, row: u64) -> str {
+    let start = row * page.grid.cols
+    let end = page.grid.cols
+    while end > 0 {
+        let (a, b) = (page.grid.next_a.get(start + end - 1), page.grid.next_b.get(start + end - 1))
+        if terminal.unpack_width(a) == 0 || terminal.unpack_attr(a).bits != 0 || terminal.unpack_bg_raw(b) != 0 || terminal.cell_text(page.grid, end - 1, row) != " " { break }
+        end -= 1
+    }
+    let encoder = terminal.new_encoder(false)
+    terminal.encoder_follow(mut encoder, terminal.look_from_caps(page.caps, page.mode))
+    encoder.pen_known = true
+    let out = std.bytes.Bytes.with_capacity(end + 16)
+    let open: u64 = 0
+    for col in 0..end {
+        let (a, b) = (page.grid.next_a.get(start + col), page.grid.next_b.get(start + col))
+        if terminal.unpack_width(a) == 0 { continue }
+        let link = if page.caps.osc8 { terminal.cell_link(a) } else { 0u64 }
+        if link != open {
+            out.push_str(if link == 0 { "\x1b]8;;\x1b\\" } else { "\x1b]8;;${page.grid.links[link - 1]}\x1b\\" })
+            open = link
+        }
+        terminal.write_sgr(mut encoder, a, b, mut out)
+        out.push_str(terminal.cell_text(page.grid, col, row))
+    }
+    if open != 0 { out.push_str("\x1b]8;;\x1b\\") }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
