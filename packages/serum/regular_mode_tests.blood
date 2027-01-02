@@ -1,0 +1,137 @@
+/// pi's `interactive-tui.test.ts`, `args.test.ts` and `settings-manager.test.ts` for the screen modes, and what is special here.
+namespace serum
+
+fn regular_screen(rows: u64) -> ChatScreen {
+    let screen = ChatScreen { editing: true }
+    for n in 0..rows { screen.transcript.rows.push(TranscriptRow.Note("said $n")) }
+    screen.use_mode(true)
+    screen
+}
+
+/// What the chat would send for a terminal of this size, and the lines it stands for.
+fn regular_lines(mut screen: ChatScreen, cols: u16, rows: u16) -> Vec<str> {
+    let caps = terminal.Caps { color: .Truecolor, osc8: true }
+    let page = tui.Runtime.new<ChatEvent>(cols, rows, caps)
+    screen.draw_regular(mut page, cols, rows)
+    // What came too early is drawn again.
+    screen.draw_regular(mut page, cols, rows)
+    screen.regular.lines.map { line => serum.markdown.without_codes(line).trim_end().clone() }
+}
+
+test "regular mode: --tui-mode takes two words, and the last one counts" {
+    for (words, want) in [(["--tui-mode", "regular"].to_vec(), Option.Some(true)), (["--tui-mode", "regular", "--tui-mode=fullscreen"].to_vec(), Option.Some(false)), (["chat"].to_vec(), Option.None)] {
+        let start = read_command_line(words, true, true)?
+        assert start is .Chat(args) && args.regular == want
+    }
+    for (words, want) in [(["--tui-mode", "other"].to_vec(), "Invalid TUI mode \"other\". Valid values: regular, fullscreen"), (["--tui-mode"].to_vec(), "--tui-mode requires regular or fullscreen")] {
+        let result = try read_command_line(words, true, true)
+        let said = if result is .Err(told) { told.message.clone() } else { "nothing" }
+        assert said.contains(want)
+    }
+}
+
+test "regular mode: the setting is fullscreen unless it says regular" {
+    for (text, want) in [("{}", false), (r#"{"tuiMode":"fullscreen"}"#, false), (r#"{"tuiMode":"regular"}"#, true), (r#"{"tuiMode":"other"}"#, false), (r#"{"tuiMode":true}"#, false), (r#"{"uiMode":"regular"}"#, false)] {
+        assert settings_in(text, "s.json").regular_mode == want
+    }
+    assert settings_in(r#"{"terminal":{"clearOnShrink":true}}"#, "s.json").terminal.clear_on_shrink == .Some(true)
+    assert settings_in("{}", "s.json").terminal.clear_on_shrink.is_none()
+}
+
+test "regular mode: the setting for lines that go away goes before PI_CLEAR_ON_SHRINK" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PI_CLEAR_ON_SHRINK", "1")])?) } {
+        assert clears_on_shrink(.None) && !clears_on_shrink(.Some(false))
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } { assert !clears_on_shrink(.None) && clears_on_shrink(.Some(true)) }
+}
+
+test "regular mode: the terminal keeps its screen and the mouse" {
+    let own = chat_display("t", true)
+    assert !own.alt_screen && !own.mouse && own.inline_rows == 1
+    let whole = chat_display("t", false)
+    assert whole.alt_screen && whole.mouse
+}
+
+test "regular mode: the whole conversation is written, with the prompt and the cursor below" {
+    let screen = regular_screen(40)
+    screen.own_cursor.wanted = true
+    screen.prompt.set_text("my draft")
+    let lines = regular_lines(mut screen, 40, 12)
+    std.test.assert_eq_str("first", lines[0], " said 0")
+    let said = lines.filter { line => line.starts_with(" said ") }
+    assert said.len() == 40 && said[39] == " said 39"
+    assert !lines.any { line => line == " Serum" }
+    let cursor = screen.regular.cursor ?? fail std.NotFound {}
+    std.test.assert_eq_str("prompt", lines[cursor.row], "my draft")
+    assert cursor.col == 8 && cursor.shown
+    // The codes only have what is new.
+    assert screen.regular_codes().contains("said 0")
+    screen.prompt.set_text("my drafts")
+    let _ = regular_lines(mut screen, 40, 12)
+    let codes = screen.regular_codes()
+    assert codes.contains("my drafts") && !codes.contains("said")
+}
+
+test "regular mode: a menu takes the place of the prompt, and the conversation stays" {
+    let screen = regular_screen(30)
+    let _ = regular_lines(mut screen, 40, 12)
+    screen.preferences.open = true
+    let lines = regular_lines(mut screen, 40, 12)
+    assert lines[0] == " said 0" && lines.contains(" said 29") && lines.contains(" Settings")
+    screen.preferences.open = false
+    let again = regular_lines(mut screen, 40, 12)
+    assert !again.contains(" Settings") && again.contains(" said 29")
+}
+
+test "regular mode: an extension's overlay lies on what is in view" {
+    let screen = regular_screen(30)
+    screen.extras.keep(.Scene(serum.extensions.Scene { overlays: [serum.extensions.SceneOverlay { row: 3, column: 10, width: 4, lines: ["over"] }] }))
+    let lines = regular_lines(mut screen, 40, 12)
+    let covered = lines.filter { line => line.contains("over") }
+    assert covered.len() == 1 && covered[0].starts_with(" said ")
+    assert lines[0] == " said 0"
+}
+
+test "regular mode: the scroll and search keys are the editor's" {
+    let keys = EditorBindings.parse("", "{}")
+    let up = pressed(terminal.KEY_PAGE_UP)
+    assert keys.matches("tui.altScreen.pageUp", up)
+    keys.regular = true
+    assert !keys.matches("tui.altScreen.pageUp", up) && keys.matches("tui.editor.pageUp", up)
+}
+
+test "regular mode: a picture keeps its rows, and is sent once" {
+    let screen = kitty_screen([tool_with("c1", "Read image file a.png [image/png]", [(sample_png(200, 100), "image/png")])])
+    screen.use_mode(true)
+    let _ = regular_lines(mut screen, 100, 28)
+    let first = screen.regular_codes()
+    assert first.split("a=T,f=100").len() == 2 && first.contains("c=60,r=15")
+    screen.prompt.set_text("more")
+    let _ = regular_lines(mut screen, 100, 28)
+    assert !screen.regular_codes().contains("\x1b_G")
+}
+
+test "regular mode: /settings changes it, and what is open and typed stays" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let path = "/settings.json"
+        std.sys.write_text(path, r#"{"theme":"dark"}"#)?
+        let screen = regular_screen(3)
+        screen.use_mode(false)
+        screen.preferences.file = .Some(path.clone())
+        screen.open_preferences()
+        screen.prompt.set_text("my draft")
+        screen.preferences.query.set_text("tui mode")
+        screen.extras.keep(.Scene(serum.extensions.Scene { overlays: [serum.extensions.SceneOverlay { row: 1, column: 1, width: 1, lines: ["x"] }] }))
+        screen.preferences_key(pressed(terminal.KEY_ENTER))
+        assert screen.errand.is_none() && screen.preferences.error == "Close active overlays before changing TUI mode"
+        screen.extras.keep(.Scene(serum.extensions.Scene {}))
+        for want in [true, false] {
+            screen.preferences_key(pressed(terminal.KEY_ENTER))
+            assert std.mem.take(mut screen.errand) is .Some(.Mode)
+            assert settings_at(path).regular_mode == want && settings_at(path).theme == .Some("dark")
+            screen.switch_mode()
+            assert screen.regular.on == want && screen.bindings.regular == want
+            assert screen.preferences.open && screen.preferences.error.is_empty() && screen.prompt.text() == "my draft"
+        }
+    } }
+}
