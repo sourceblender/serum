@@ -2174,7 +2174,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a sequence that arrives in pieces is waited for longer than pi's 50 ms, so less of it is ever typed.
   - Different: in tmux, Zellij and screen all mouse moves are asked for first, and only those with a button right after.
   - Not there yet: the terminal's own cursor in lists and questions, which keep the drawn one. In the prompt it's there.
-  - Not there yet: Shift+Enter in Apple's Terminal and on Windows, where pi asks the system whether Shift is held.
+  - Shift+Enter in Apple's Terminal: `packages/keyboard` asks macOS whether Shift is held, as pi's `native/darwin` does.
+  - Not there yet: the same on Windows.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
