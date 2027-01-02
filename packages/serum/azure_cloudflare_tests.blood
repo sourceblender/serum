@@ -1,0 +1,62 @@
+/// Where requests to Azure and Cloudflare go, and which keys they carry. `pi_azure_cloudflare.jsonl` has what pi 1.12.0 sent
+/// with each environment, `models.json` and `auth.json`.
+namespace serum
+
+/// What models.dev lists for OpenAI, whose models Azure has, and for Cloudflare.
+layer serum.ai.Fetch.Lists(responses: std.json.Value, cloudflare: std.json.Value): serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest, _cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        for name in ["cloudflare-ai-gateway", "cloudflare-workers-ai", "openai"] {
+            if !request.url.contains(name) { continue }
+            return serum.ai.Fetched { status: 200, body: field_value(if name == "openai" { responses } else { cloudflare }, name).encode() }
+        }
+        serum.ai.Fetched { status: 404, body: "" }
+    }
+}
+
+/// The first request with the files and variables of `row`: its address, the model and the headers that have a key.
+fn first_sent(row: std.json.Value, responses: std.json.Value, cloudflare: std.json.Value) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-azure")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":${field_value(row, "models").encode()}}")?
+    // The answer has the wrong shape for most of them, and only the request counts.
+    std.sys.write_text(std.path.join(folder, "settings.json"), r#"{"retry":{"enabled":false}}"#)?
+    std.sys.write_text(std.path.join(folder, "auth.json"), field_value(row, "auth").encode())?
+    let variables: Vec<(str, str)> = [("HOME", home.path()), ("PATH", "/usr/bin:/bin")]
+    for (name, value) in serum.ai.members_of(field_value(row, "env")) { variables.push((name.clone(), value.as_str() ?? "")) }
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from(variables)?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Lists(responses, cloudflare),
+        serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}),
+    } {
+        let _ = run(RunOptions { prompt: "hi", mode: "text", no_mcp: true, overrides: LiteLLMConfig { model: saved_text(row, "model") }, session: SessionAsk { unsaved: true } })?
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    if sent.is_empty() { return "nothing" }
+    let keys: Vec<str> = []
+    for (name, value) in sent[0].headers {
+        let lower = std.text.lower(name)
+        if ["authorization", "x-api-key", "api-key", "cf-aig-authorization"].to_vec().contains(lower) { keys.push("$lower=$value") }
+    }
+    if !sent[0].api_key.is_empty() { keys.push("authorization=Bearer ${sent[0].api_key}") }
+    keys.sort()
+    "${sent[0].url} ${saved_text(json(sent[0].body), "model")} ${std.text.join(keys, " ")}"
+}
+
+test "azure and cloudflare: addresses, names and keys are those of pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let rows = std.sys.Fs.read_text("packages/serum/test_data/pi_azure_cloudflare.jsonl")?.lines()
+        assert rows.len() == 51
+        let responses = json(std.sys.Fs.read_text("packages/ai/test_data/responses_models.json")?)
+        let cloudflare = json(std.sys.Fs.read_text("packages/ai/test_data/cloudflare.json")?)
+        let wrong: Vec<str> = []
+        for line in rows {
+            let row = json(line)
+            let (got, want) = (first_sent(row, responses, cloudflare)?, saved_text(row, "want"))
+            if got != want { wrong.push("${saved_text(row, "name")}\n  $got\n  $want") }
+        }
+        std.test.assert_eq_str("as pi", std.text.join(wrong, "\n"), "")
+    }
+}

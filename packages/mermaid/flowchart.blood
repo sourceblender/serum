@@ -1,0 +1,282 @@
+/// `graph` and `flowchart`. A statement gives what can be read of it, and the rest is left out with a warning.
+namespace serum.mermaid
+
+fn read_flowchart(all: Vec<str>) -> Option<Graph> {
+    let head = words(all[0])
+    let g = Graph { dir: if head.len() > 1 { dir_of(head[1]) } else { .Down } }
+    // The groups that are open.
+    let open: Vec<u64> = []
+    for i in 1..all.len() {
+        let (first, rest) = command(all[i])
+        match first {
+            "subgraph" => {
+                if g.groups.len() >= MAX_GROUPS || open.len() >= MAX_GROUP_DEPTH {
+                    g.truncate(GROUP_CAP)
+                    break
+                }
+                let (id, label) = group_name(trim(rest))
+                let parent = g.group
+                open.push(g.groups.len())
+                g.groups.push(Group { id, label, parent })
+                g.group = open[open.len() - 1].to_i64()
+            }
+            "end" => {
+                let _ = try open.pop()
+                g.group = if open.is_empty() { -1 } else { open[open.len() - 1].to_i64() }
+            }
+            "classdef" => g.class_def(rest),
+            "class" => { let _ = g.assign(rest) }
+            "click" => g.link(rest),
+            "style" | "linkstyle" | "direction" => {}
+            _ => read_chain(all[i], mut g),
+        }
+        if !g.truncated.is_empty() { break }
+    }
+    finished(g)
+}
+
+const GROUP_CAP: str = "subgraph cap (24 groups, depth 6) reached"
+
+/// `id[Title]`, `"Title"`, or a bare title.
+fn group_name(rest: str) -> (str, str) {
+    if rest.starts_with("\"") && (try rest.find_from("\"", 1)) is .Ok(end) {
+        return (rest[1..end].clone(), decode_entities(rest[1..end]))
+    }
+    if split_once(rest, "[") is .Some((before, after)) {
+        let id = trim(before)
+        let label = clean_label(without_last(after, ']'))
+        if !id.is_empty() && !label.is_empty() { return (id, label) }
+    }
+    (rest.clone(), rest.clone())
+}
+
+/// Nodes with links between them. `A & B --> C` links each of both sides.
+fn read_chain(st: str, mut g: Graph) {
+    let c = chars(st)
+    let at: u64 = 0
+    let .Some(from) = read_nodes(c, mut at, mut g) else {
+        if g.truncated.is_empty() { g.warnings.push("dropped, does not start with a node: \"$st\"") }
+        return
+    }
+    loop {
+        at = skip_blank(c, at)
+        if at >= c.len() { return }
+        let .Some(link) = read_link(c, mut at) else {
+            g.warnings.push("dropped, expected a link: \"${join(c, at, c.len())}\"")
+            return
+        }
+        let .Some(to) = read_nodes(c, mut at, mut g) else {
+            if g.truncated.is_empty() { g.warnings.push("dropped, link has no target: \"$st\"") }
+            return
+        }
+        // `A <-- B` goes from right to left.
+        let reversed = link.left == .Arrow && link.right != .Arrow
+        for a in from {
+            for b in to {
+                let edge = Edge {
+                    from: if reversed { b } else { a },
+                    to: if reversed { a } else { b },
+                    label: link.label.clone(),
+                    head_to: if reversed { .Arrow } else { link.right },
+                    head_from: if reversed { link.right } else { link.left },
+                    line: link.line,
+                }
+                if !g.add_edge(edge) { return }
+            }
+        }
+        from = to.clone()
+    }
+}
+
+fn skip_blank(c: Vec<str>, from: u64) -> u64 {
+    let at = from
+    while is_at(c, at, " ") || is_at(c, at, "\t") { at += 1 }
+    at
+}
+
+/// Nodes with `&` between them.
+fn read_nodes(c: Vec<str>, mut at: u64, mut g: Graph) -> Option<Vec<u64>> {
+    let out: Vec<u64> = [read_node(c, mut at, mut g) ?? return .None]
+    loop {
+        let next = skip_blank(c, at)
+        if !is_at(c, next, "&") { return .Some(out) }
+        next += 1
+        out.push(read_node(c, mut next, mut g) ?? return .None)
+        at = next
+    }
+}
+
+/// What stands after the id of a node. `missing` is the bracket that should have closed it.
+struct Box { shape: Shape, label: Option<str> = .None, end: u64, missing: str = "" }
+
+fn read_node(c: Vec<str>, mut at: u64, mut g: Graph) -> Option<u64> {
+    let from = skip_blank(c, at)
+    let end = from
+    // A dash belongs to the id only before more of it, so that `-->` ends it.
+    while is_id_at(c, end) || (is_at(c, end, "-") && is_id_at(c, end + 1)) { end += 1 }
+    if end == from { return .None }
+    let id = join(c, from, end)
+    let box = if is_at(c, end, "@") && is_at(c, end + 1, "{") { read_named_shape(c, end + 2) } else { read_shape(c, end) }
+    if !box.missing.is_empty() { g.warnings.push("node \"$id\": label is missing its closing `${box.missing}`") }
+    let node = g.node(id, box.label, box.shape) ?? return .None
+    at = box.end
+    if !is_at(c, at, ":") || !is_at(c, at + 1, ":") || !is_at(c, at + 2, ":") { return .Some(node) }
+    let to = at + 3
+    while is_id_at(c, to) || is_at(c, to, "-") { to += 1 }
+    // The dashes after a name belong to the link.
+    while to > at + 3 && c[to - 1] == "-" { to -= 1 }
+    if to > at + 3 {
+        g.add_classes(node, [join(c, at + 3, to)])
+        at = to
+    }
+    .Some(node)
+}
+
+fn read_shape(c: Vec<str>, at: u64) -> Box {
+    let one = join(c, at, at + 1)
+    let two = join(c, at, at + 2)
+    match two {
+        "[[" => return read_label(c, at + 2, "]]", .Rect),
+        "[(" => return read_label(c, at + 2, ")]", .Round),
+        "((" => return read_label(c, at + 2, "))", .Round),
+        "([" => return read_label(c, at + 2, "])", .Round),
+        "{{" => return read_label(c, at + 2, "}}", .Diamond),
+        _ => {}
+    }
+    match one {
+        "[" | ">" => read_label(c, at + 1, "]", .Rect),
+        "(" => read_label(c, at + 1, ")", .Round),
+        "{" => read_label(c, at + 1, "}", .Diamond),
+        _ => Box { shape: .Rect, end: at },
+    }
+}
+
+/// The label up to `closer`, which doesn't count inside the quotes of a quoted label.
+fn read_label(c: Vec<str>, from: u64, closer: str, shape: Shape) -> Box {
+    let is_quoted = is_at(c, skip_blank(c, from), "\"")
+    let quoted = false
+    for i in from..c.len() {
+        if is_quoted && c[i] == "\"" { quoted = !quoted }
+        else if !quoted && closes_at(c, i, closer) {
+            return Box { shape, label: .Some(clean_label(join(c, from, i))), end: i + closer.len() }
+        }
+    }
+    Box { shape, label: .Some(clean_label(join(c, from, c.len()))), end: c.len(), missing: closer.clone() }
+}
+
+fn closes_at(c: Vec<str>, at: u64, closer: str) -> bool {
+    for k in 0..closer.len() { if !is_at(c, at + k, closer[k..k + 1]) { return false } }
+    true
+}
+
+fn named_shape(name: str) -> Shape {
+    match std.text.ascii_lower_str(name) {
+        "rounded" | "stadium" | "pill" | "terminal" | "cyl" | "cylinder" | "database" | "db" | "circle" | "circ"
+            | "sm-circ" | "small-circle" | "dbl-circ" | "double-circle" | "fr-circ" | "framed-circle" | "start" | "stop"
+            | "event" | "delay" | "cloud" | "bang" => .Round,
+        "diam" | "diamond" | "decision" | "question" | "hex" | "hexagon" | "prepare" => .Diamond,
+        _ => .Rect,
+    }
+}
+
+/// `id@{shape: cyl, label: "..."}`, from after the `@{`.
+fn read_named_shape(c: Vec<str>, from: u64) -> Box {
+    let end = from
+    let depth: u64 = 0
+    let quoted = false
+    while end < c.len() {
+        if c[end] == "\"" { quoted = !quoted }
+        else if !quoted && c[end] == "{" { depth += 1 }
+        else if !quoted && c[end] == "}" {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        end += 1
+    }
+    let out = Box { shape: .Rect, end: end + 1 }
+    for pair in split_top(join(c, from, end), ',') {
+        let .Some((key, value)) = split_once(pair, ":") else { continue }
+        match std.text.ascii_lower_str(trim(key)) {
+            "shape" => { out.shape = named_shape(trim(value)) }
+            "label" => {
+                let text = clean_label(value)
+                out.label = if text.is_empty() { .None } else { .Some(text) }
+            }
+            _ => {}
+        }
+    }
+    if end == c.len() {
+        out.end = end
+        out.missing = "}"
+    }
+    out
+}
+
+struct Link { left: Head = .None, right: Head = .None, line: Line = .Solid, label: str = "" }
+
+fn is_link_at(c: Vec<str>, at: u64) -> bool {
+    is_at(c, at, "-") || is_at(c, at, ".") || is_at(c, at, "=") || is_at(c, at, "<") || is_at(c, at, ">")
+}
+
+fn link_end(c: Vec<str>, from: u64) -> u64 {
+    let at = from
+    while is_link_at(c, at) { at += 1 }
+    at
+}
+
+fn line_of(sign: str) -> Line { if sign.contains("=") { .Thick } else if sign.contains(".") { .Dotted } else { .Solid } }
+
+/// The head at the right of a link, which ends at `at`. An `o` or `x` counts only when nothing goes on after it.
+fn right_head(c: Vec<str>, sign: str, mut at: u64) -> Head {
+    if sign.contains(">") { return .Arrow }
+    let head: Head = if is_at(c, at, "o") { .Circle } else if is_at(c, at, "x") { .Cross } else { return .None }
+    if at + 1 < c.len() && !" \t|&;".contains(c[at + 1]) { return .None }
+    at += 1
+    head
+}
+
+/// A link and its label, as in `-->|text|` and `-- text -->`. `at` stays when there's none.
+fn read_link(c: Vec<str>, mut at: u64) -> Option<Link> {
+    let out = Link {}
+    let from = at
+    if (is_at(c, at, "o") || is_at(c, at, "x")) && (is_at(c, at + 1, "-") || is_at(c, at + 1, ".") || is_at(c, at + 1, "=")) {
+        out.left = if c[at] == "o" { .Circle } else { .Cross }
+        from += 1
+    }
+    let end = link_end(c, from)
+    if end == from { return .None }
+    let sign = join(c, from, end)
+    if out.left == .None && sign.starts_with("<") { out.left = .Arrow }
+    out.line = line_of(sign)
+    out.right = right_head(c, sign, mut end)
+    if is_at(c, end, "|") {
+        let close = end + 1
+        let quoted = false
+        while close < c.len() && (quoted || c[close] != "|") {
+            if c[close] == "\"" { quoted = !quoted }
+            close += 1
+        }
+        out.label = clean_label(join(c, end + 1, close))
+        at = std.num.min<u64>(close + 1, c.len())
+        return .Some(out)
+    }
+    at = end
+    if out.right != .None { return .Some(out) }
+    // The label goes on to the second half of the link, which starts with two of its signs.
+    let text = skip_blank(c, end)
+    let next = text
+    while next < c.len() && !(is_link_at(c, next) && is_link_at(c, next + 1)) {
+        if c[next] == "\"" {
+            next += 1
+            while next < c.len() && c[next] != "\"" { next += 1 }
+        }
+        next += 1
+    }
+    if next >= c.len() || next == text || c[next] == "<" { return .Some(out) }
+    at = link_end(c, next)
+    let second = join(c, next, at)
+    out.label = clean_label(join(c, text, next))
+    out.right = right_head(c, second, mut at)
+    if out.line == .Solid { out.line = line_of(second) }
+    .Some(out)
+}
