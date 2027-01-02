@@ -119,26 +119,35 @@ const NODE_NET: str = r##"(function (sys, tools) {
 		const { fd, allowHalfOpen = false, signal, ...rest } = options ?? {};
 		if (options?.objectMode || options?.readableObjectMode || options?.writableObjectMode) throw coded(TypeError, "ERR_INVALID_ARG_VALUE", "The property 'options.objectMode' is not supported. Received true");
 		if (fd !== undefined) throw new Error("Serum can't make a socket of an open file yet");
+		const { handle } = rest;
 		Duplex.call(this, { ...(rest.highWaterMark !== undefined && { highWaterMark: rest.highWaterMark }), allowHalfOpen, emitClose: false, autoDestroy: true, decodeStrings: true });
 		Object.assign(this, { connecting: false, _hadError: false, _host: null, _handle: null, _parent: null, server: null, timeout: 0, autoSelectFamilyAttemptedAddresses: undefined });
 		this._own = { read: 0, wrote: 0, out: [], isReading: false, last: Date.now(), peer: undefined, here: undefined, delay: !!rest.noDelay, alive: !!rest.keepAlive };
 		Object.defineProperty(this, "_own", { enumerable: false });
+		// Somebody else's: node_tls.blood lays one over another.
+		if (handle) { this._handle = handle; handle[owner] = this; if (options.pauseOnCreate) this.readableFlowing = false; else if (!options.manualStart) this.read(0); }
 		if (signal) { const stop = () => this.destroy(AbortError(signal)); if (signal.aborted) later(stop); else { signal.addEventListener("abort", stop, { once: true }); this.once("close", () => signal.removeEventListener("abort", stop)); } }
 	}
 	Object.setPrototypeOf(Socket.prototype, Duplex.prototype); Object.setPrototypeOf(Socket, Duplex);
 	// Everything that `socket` has under `fd`.
 	const attach = (socket, fd) => {
-		const own = socket._own;
-		socket._handle = keep(fd, {
+		const own = socket._own, over = socket._handle?.isAbove ? socket._handle : undefined;
+		let here;
+		here = keep(fd, {
 			// What Node's `http` looks for: it may read by itself when it keeps a connection for later.
-			onread: usual, get reading() { return own.isReading; }, set reading(yes) { own.isReading = yes; }, readStart() { own.isReading = true; soon(); return 0; }, readStop() { own.isReading = false; return 0; }, getAsyncId: () => 1, [owner]: socket,
-			fd, isIdle: own.isIdle ?? false, wants: () => (own.isReading ? 1 : 0) | (own.out.length || socket.connecting ? 2 : 0),
+			onread: usual, get reading() { return own.isReading; }, set reading(yes) { own.isReading = yes; }, readStart() { own.isReading = true; soon(); return 0; }, readStop() { own.isReading = false; return 0; }, getAsyncId: () => 1, [owner]: socket, isStreamBase: true, _consumed: true,
+			fd, isIdle: own.isIdle ?? false, again, soon, get above() { return own.above; }, set above(one) { own.above = one; },
+			// Once it's closed the number may be somebody else's.
+			pull: () => open.get(fd) === here ? call("read", fd) : undefined, push: (data, at) => open.get(fd) === here ? call("write", fd, data, at) : 0, finish(done) { if (open.get(fd) === here) call("end", fd); done(); }, close(done) { drop(fd); if (done) setTimeout(done); },
+			wants() { if (socket.connecting) return 2; const mine = socket._handle === here && own.out.length ? 2 : 0; return own.above ? own.above.wants() | mine : mine | (own.isReading ? 1 : 0); },
 			run(got) {
 				if (socket.connecting) return own.connected();
+				if (own.above) { if (socket._handle === here && own.out.length) write(socket); return own.above.run(got); }
 				if (got & 2 || got & 4 && own.out.length) write(socket);
 				if (got & 5 && own.isReading && open.has(fd)) read(socket);
 			},
 		});
+		if (over) over.sits(here); else socket._handle = here;
 		if (own.delay) call("no delay", fd, 1);
 		if (own.alive) call("keep alive", fd, 1);
 	};
@@ -146,12 +155,12 @@ const NODE_NET: str = r##"(function (sys, tools) {
 	const watch = (socket, ms) => { const own = socket._own; own.timer = setTimeout(() => { own.timer = undefined; const left = own.last + socket.timeout - Date.now(); if (left > 0) watch(socket, left); else socket.emit("timeout"); }, ms); own.timer.unref(); };
 	const active = (socket) => { const own = socket._own; own.last = Date.now(); if (socket.timeout && !own.timer && !socket.destroyed) watch(socket, socket.timeout); };
 	const read = (socket) => {
-		const own = socket._own, { fd } = socket._handle;
+		const own = socket._own;
 		// Others have their turn after a few.
 		for (let i = 0; i < 16 && own.isReading && socket._handle; i++) {
 			let got;
-			try { got = call("read", fd); } catch (code) { own.isReading = false; return socket.destroy(failing(String(code), "read")); }
-			if (got === undefined) return;
+			try { got = socket._handle.pull(); } catch (code) { own.isReading = false; return socket.destroy(typeof code === "string" ? failing(code, "read") : code); }
+			if (got === undefined || !socket._handle) return;
 			active(socket);
 			if (socket._handle.onread !== usual) { state[0] = got === null ? -4095 : got.byteLength; socket._handle.onread(got ?? undefined); return; }
 			if (got === null) { own.isReading = false; own.isOver = true; socket.push(null); socket.read(0); return; }
@@ -163,12 +172,18 @@ const NODE_NET: str = r##"(function (sys, tools) {
 		const own = socket._own;
 		while (own.out.length && socket._handle) {
 			const one = own.out[0];
-			let went;
-			try { went = call("write", socket._handle.fd, one.data, one.at); } catch (code) { own.out.shift(); const error = failing(String(code), "write"); return socket.destroy(error, () => one.done(error)) && one.done(error); }
-			if (went === 0 && one.data.length > one.at) return again();
-			active(socket);
-			one.at += went;
-			if (one.at < one.data.length) continue;
+			if (one.at < one.data.length) {
+				let went;
+				try { went = socket._handle.push(one.data, one.at); } catch (code) { if (own.out[0] !== one) return; own.out.shift(); const error = typeof code === "string" ? failing(code, "write") : code; return socket.destroy(error, () => one.done(error)) && one.done(error); }
+				if (!socket._handle) return;
+				if (went === 0) return again();
+				active(socket);
+				one.at += went;
+				if (one.at < one.data.length) continue;
+			}
+			// Encrypted isn't sent yet.
+			if (socket._handle.isFlushed?.() === false) return again();
+			if (own.out[0] !== one) return;
 			own.out.shift();
 			later(() => one.done(null));
 		}
@@ -179,7 +194,7 @@ const NODE_NET: str = r##"(function (sys, tools) {
 		socket.once("connect", go); socket.once("close", stop);
 	};
 	Object.assign(Socket.prototype, {
-		_read() { if (this.connecting || !this._handle) { if (this.connecting) this.once("connect", () => this._read()); return; } if (this._own.isOver || this._own.isReading) return; this._own.isReading = true; soon(); },
+		_read() { if (this.connecting || !this._handle) { if (this.connecting) this.once("connect", () => this._read()); return; } if (this._own.isOver || this._own.isReading) return; this._own.isReading = true; if (this._handle.isAbove) this._handle.wakes(); else soon(); },
 		_write(data, encoding, done) {
 			whenThere(this, (error) => {
 				if (error) return done(error);
@@ -190,14 +205,14 @@ const NODE_NET: str = r##"(function (sys, tools) {
 			});
 		},
 		_writev(all, done) { this._write(all.length === 1 ? all[0].chunk : Buffer.concat(all.map((one) => one.chunk)), "buffer", done); },
-		_final(done) { whenThere(this, (error) => { if (error || !this._handle) return done(error); try { call("end", this._handle.fd); done(); } catch (code) { done(failing(String(code), "shutdown")); } }); },
+		_final(done) { whenThere(this, (error) => { if (error || !this._handle) return done(error); try { this._handle.finish(done); } catch (code) { done(typeof code === "string" ? failing(code, "shutdown") : code); } }); },
 		_destroy(error, done) {
 			this.connecting = false;
 			clearTimeout(this._own.timer);
 			const handle = this._handle, out = this._own.out.splice(0);
 			this._handle = null;
 			this._own.stop?.();
-			if (handle) drop(handle.fd);
+			if (handle) handle.close();
 			for (const one of out) one.done(failing("ECANCELED", "write"));
 			done(error);
 			this._hadError = !!error;
@@ -220,7 +235,7 @@ const NODE_NET: str = r##"(function (sys, tools) {
 			const host = options.host || "localhost", { port: wished } = options;
 			if (typeof wished !== "number" && typeof wished !== "string") throw coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "options.port" property must be one of type number or string. Received ${given0(wished)}`);
 			const port = portOf(wished, "Port");
-			if (options.localPort !== undefined || options.localAddress !== undefined) throw new Error("Serum can't choose the local address of a socket yet");
+			if (options.localPort || options.localAddress) throw new Error("Serum can't choose the local address of a socket yet");
 			if (isIP(host)) { later(() => { if (this.connecting) dial(this, [{ address: host, family: isIP(host) }], port, options); }); return this; }
 			if (options.lookup !== undefined) checked(options.lookup, "options.lookup");
 			this._host = host;
@@ -281,7 +296,7 @@ const NODE_NET: str = r##"(function (sys, tools) {
 			if (!socket.connecting) return;
 			const gone = (code, isAtOnce) => {
 				clearTimeout(timer);
-				if (fd !== undefined) { socket._handle = null; drop(fd); }
+				if (fd !== undefined) { if (!socket._handle?.isAbove) socket._handle = null; drop(fd); }
 				const error = failing(code, "connect", one.address, port);
 				if (isAtOnce && code !== "ECONNREFUSED" && (one.family || code === "EINVAL")) error.message += ` - Local (${one.family === 4 ? "0.0.0.0:0" : one.family === 6 ? ":::0" : "undefined:undefined"})`;
 				errors.push(error);
@@ -372,6 +387,6 @@ const NODE_NET: str = r##"(function (sys, tools) {
 		getDefaultAutoSelectFamily: () => isHappy, setDefaultAutoSelectFamily(yes) { if (typeof yes !== "boolean") throw wrong("value", "of type boolean", yes); isHappy = yes; },
 		getDefaultAutoSelectFamilyAttemptTimeout: () => patience, setDefaultAutoSelectFamilyAttemptTimeout(ms) { if (!Number.isInteger(ms) || ms < 1) throw coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "value" is out of range. It must be >= 1 && <= 2147483647. Received ${ms}`); patience = Math.max(ms, 10); },
 	};
-	return { net, dns, sorted, failing, portOf, state, usual, owner };
+	return { net, dns, sorted, failing, portOf, state, usual, owner, readMore: read, writeMore: write };
 })
 "##

@@ -578,8 +578,8 @@ export default function (pi) {
 `SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
 a program around pi, such as `createAgentSession`, isn't.
 
-many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os`, `zlib`, `net`, `http`, `async_hooks` and
-`timers/promises` are there. packages that need `node:https` or `node:http2` don't work yet, and the error says so. `zlib` reads Brotli and Zstandard but doesn't write them. `Intl` knows English only. for
+many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os`, `zlib`, `net`, `http`, `https`, `tls`, `async_hooks` and
+`timers/promises` are there. `https` and `tls` trust whom Node 24 trusts, and whom `NODE_EXTRA_CA_CERTS` names. of `node:http2` there are only the names, so everything speaks HTTP/1.1. `zlib` reads Brotli and Zstandard but doesn't write them. `Intl` knows English only. for
 the web there's `fetch()`.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes

@@ -13,6 +13,7 @@ struct File {
 struct File **serum_js_files(JSContext *ctx);
 JSValue serum_js_zip(JSContext *ctx, int argc, JSValueConst *argv);
 JSValue serum_js_net(JSContext *ctx, int argc, JSValueConst *argv);
+JSValue serum_js_tls(JSContext *ctx, int argc, JSValueConst *argv);
 
 #ifdef _WIN32
 void serum_js_close_all(struct File *files) { (void)files; }
@@ -640,10 +641,11 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
     (void)self;
     if (argc && JS_IsString(argv[0])) {
         const char *what = JS_ToCString(ctx, argv[0]);
-        const int is_zip = what && !strcmp(what, "zip"), is_net = what && !strcmp(what, "net");
+        const int is_zip = what && !strcmp(what, "zip"), is_net = what && !strcmp(what, "net"), is_tls = what && !strcmp(what, "tls");
         JS_FreeCString(ctx, what);
         if (is_zip) return serum_js_zip(ctx, argc, argv);
         if (is_net) return serum_js_net(ctx, argc, argv);
+        if (is_tls) return serum_js_tls(ctx, argc, argv);
     }
     const char *text[3] = { "", "", "" };
     int32_t number = 0;

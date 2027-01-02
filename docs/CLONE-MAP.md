@@ -1701,9 +1701,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `http`, v24.24.0, file by file (`vendor/scripts/bundle_http.ts`). The second has what those files ask for inside Node, and what
   reads HTTP, in the place of `llhttp`: ours, and as strict. Of 150,000 damaged messages 33 are judged otherwise.
   - `fixtures/node_http.txt` is what Node 24 says, and Serum's is the same.
-  - Of the 101 npm packages that are compared with pi, 96 do the same. `undici`, `got` and `cheerio` need `node:http2`, `cross-spawn`
-    doesn't load in pi either, and `yargs` only names another program.
-  - Different: `node:https` and `node:tls` aren't there yet. `bytesParsed` of a refused message names the start of the line, not the byte.
+  - Different: `bytesParsed` of a refused message names the start of the line, not the byte.
+- 2027-01-02 · `packages/extensions/node_tls.blood` and `vendor/quickjs/serum_tls.c`, **`node:tls`** and **`node:https`** for extensions.
+  `tls.js`, `https.js` and what's in `internal/tls` are Node's own (`node_http_parts.blood`). Under them, in the place of Node's C++,
+  is ours: AWS-LC's handshake in memory, whose bytes `net` carries.
+  - `fixtures/node_tls.txt` is what Node 24 says, and Serum's is the same: who is trusted and who is refused and why, names, client
+    certificates, resumed sessions, protocols and ciphers, `https` with an agent.
+  - Who is trusted: Node 24.24's own list (`vendor/node/node_root_certs.h`, unchanged), and those in `NODE_EXTRA_CA_CERTS`. With
+    `NODE_USE_SYSTEM_CA=1` also those in the system's file; on a Mac that's `/etc/ssl/cert.pem`, not the Keychain. `fetch` isn't part of
+    this: it goes through Serum's own client, which trusts whom the system trusts.
+  - Different: pre-shared keys, `X509Certificate`, renegotiation, a server's own store for sessions and Diffie-Hellman parameters aren't
+    there. What's wrong with a key or a password is said in AWS-LC's words.
+  - Of `node:http2` there are only the constants. A client doesn't offer `h2` when it offers something else as well, so `undici`, which
+    would take it, speaks HTTP/1.1.
+- 2027-01-02 · `packages/extensions/node_more.blood` (`MessagePort`, `MessageChannel`, `BroadcastChannel`, `MessageEvent`, `navigator`) and
+  the parts of **`node:worker_threads`** that need no thread, ours, after what Node 24 does (`fixtures/node_ports.txt`). Different:
+  `Worker` isn't there, and a port can't be sent through a port.
 - 2027-01-02 · `packages/extensions/node_more.blood` (`hooks`), **`AsyncLocalStorage`** and the rest of `node:async_hooks` for extensions.
   The code is ours, and QuickJS got one addition for it. A context now has one value, `async_context`, which goes along with promises:
   each reaction keeps the value from when it was made, and it's there again while the reaction runs (`promise_reaction_job`,

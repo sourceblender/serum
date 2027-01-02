@@ -3,7 +3,7 @@
 /// (`node_parts.blood`).
 namespace serum.extensions
 
-const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, seen, events, names, zipCode, netCode, httpCode, httpParts) {
+const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, seen, events, names, zipCode, netCode, tlsCode, httpCode, httpParts) {
 	"use strict";
 	const process = node("node:process"), { Buffer } = node("node:buffer"), fs = node("node:fs"), { EventEmitter, AbortError } = events;
 	const coded = (Kind, code, message) => Object.assign(new Kind(message), { code });
@@ -433,6 +433,7 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 		toJSON: () => ({ timeOrigin: origin }), timerify: (run) => run, eventLoopUtilization: () => ({ idle: 0, active: 0, utilization: 0 }),
 	};
 	for (const [kind, name] of [["mark", "clearMarks"], ["measure", "clearMeasures"]]) performance[name] = (wanted) => { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === kind && (wanted === undefined || entries[i].name === wanted)) entries.splice(i, 1); };
+	performance.markResourceTiming = (info, name, initiatorType, _, deliveryType = "") => { const entry = { name, entryType: "resource", startTime: info?.startTime ?? 0, duration: (info?.endTime ?? 0) - (info?.startTime ?? 0), initiatorType, deliveryType }; entries.push(entry); return entry; };
 	globalThis.performance = performance;
 	const querystring = lazily(() => {
 		const escape = (value) => encodeURIComponent(typeof value === "object" ? String(value) : value).replace(/%(?:21|27|28|29|2A)/g, (one) => decodeURIComponent(one));
@@ -627,8 +628,10 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 	const zip = lazily(() => (0, eval)(zipCode)(sys, { Buffer, Transform: stream().Transform, finished: stream().finished, process, coded, wrong, given: (value) => util().inspect(value) }));
 	// --- net and dns (node_net.blood)
 	const sockets = lazily(() => (0, eval)(netCode)(sys, { Buffer, stream: stream(), EventEmitter, process, coded, wrong, given: (value) => util().inspect(value), errno, bound, fs, AbortError, timer: setTimeout }));
+	// --- tls (node_tls.blood)
+	const secure = lazily(() => (0, eval)(tlsCode)(sys, { Buffer, process, coded, fs, ...sockets() }));
 	// --- http and https (node_http.blood)
-	const web = lazily(() => (0, eval)(httpCode)(httpParts, { Buffer, process, coded, wrong, given: (value) => util().inspect(value), node: (name) => name === "node:events" ? EventEmitter : more(name.slice(5)) ?? node(name), ...sockets(), tls: () => { throw new Error("Serum doesn't have \"node:tls\" yet"); } }));
+	const web = lazily(() => (0, eval)(httpCode)(httpParts, { Buffer, process, coded, wrong, given: (value) => util().inspect(value), node: (name) => name === "node:events" ? EventEmitter : more(name.slice(5)) ?? node(name), ...sockets(), secure }));
 	for (const name of ["CompressionStream", "DecompressionStream"]) Object.defineProperty(globalThis, name, { configurable: true, get: () => zip()[name], set: (value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true }) });
 
 	// --- What belongs to whom: a value that goes along with everything that's started while it's there. Promises carry it (quickjs-amalgam.c).
@@ -693,11 +696,107 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 		moveCursor(to, x, y, done) { const say = `${x < 0 ? `\x1b[${-x}D` : x > 0 ? `\x1b[${x}C` : ""}${y < 0 ? `\x1b[${-y}A` : y > 0 ? `\x1b[${y}B` : ""}`; if (say) return to.write(say, done); done?.(); return true; },
 	};
 
+	// --- Channels: two ends, and what's said at one is heard at the other, as a copy and a moment later
+	const MINE = Symbol("port"), missing = (kind) => new TypeError(`${kind} constructor: 1 argument required, but 0 found.`);
+	class MessageEvent extends Event {
+		#init;
+		constructor(type, init = {}) { if (arguments.length === 0) throw missing("MessageEvent"); super(type, init); this.#init = init ?? {}; }
+		get data() { return this.#init.data === undefined ? null : this.#init.data; } get origin() { return this.#init.origin ?? ""; } get lastEventId() { return this.#init.lastEventId ?? ""; } get source() { return this.#init.source ?? null; } get ports() { return this.#init.ports ?? []; }
+		get [Symbol.toStringTag]() { return "MessageEvent"; }
+	}
+	class CloseEvent extends Event {
+		#init;
+		constructor(type, init = {}) { if (arguments.length === 0) throw missing("CloseEvent"); super(type, init); this.#init = init ?? {}; }
+		get wasClean() { return !!this.#init.wasClean; } get code() { return this.#init.code ?? 0; } get reason() { return this.#init.reason ?? ""; }
+		get [Symbol.toStringTag]() { return "CloseEvent"; }
+	}
+	// `onmessage` and the like: one listener that can be taken back.
+	const handler = (kind, name, starts) => {
+		const held = new WeakMap();
+		Object.defineProperty(kind.prototype, `on${name}`, { configurable: true, enumerable: true, get() { return held.get(this)?.run ?? null; }, set(run) {
+			const before = held.get(this);
+			if (before) { held.delete(this); this.removeEventListener(name, before.call); }
+			if (typeof run !== "function") return;
+			const one = { run, call: (event) => Reflect.apply(run, this, [event]) };
+			held.set(this, one); this.addEventListener(name, one.call);
+			if (starts) this.start();
+		} });
+	};
+	class MessagePort extends EventTarget {
+		#queue = []; #isStarted = false; #isOver = false; #other; #wraps = []; #isComing = false;
+		constructor(mine) { if (mine !== MINE) throw Object.assign(new TypeError("Constructor cannot be called"), { code: "ERR_CONSTRUCT_CALL_INVALID" }); super(); }
+		static pair(one, other) { one.#other = other; other.#other = one; }
+		static take(port) { if (!(port instanceof MessagePort)) throw Object.assign(new TypeError('The "port" argument must be a MessagePort instance'), { code: "ERR_INVALID_ARG_TYPE" }); const one = port.#queue[0]; if (!one || one.isEnd) return undefined; port.#queue.shift(); return { message: one.data }; }
+		#comes() {
+			if (this.#isComing || this.#queue.length === 0 || !this.#isStarted && !this.#queue[0].isEnd) return;
+			this.#isComing = true;
+			setImmediate(() => {
+				this.#isComing = false;
+				const all = this.#isStarted ? this.#queue.splice(0) : this.#queue[0]?.isEnd ? this.#queue.splice(0, 1) : [];
+				for (const one of all) { if (one.isEnd) { this.#isOver = true; this.dispatchEvent(new Event("close")); this.#other.#ends(); } else if (!this.#isOver) this.dispatchEvent(new MessageEvent("message", { data: one.data })); }
+				this.#comes();
+			});
+		}
+		postMessage(value, transfer) {
+			if (arguments.length === 0) throw Object.assign(new TypeError("Not enough arguments to MessagePort.postMessage"), { code: "ERR_MISSING_ARGS" });
+			const moved = Array.isArray(transfer) ? transfer : transfer?.transfer ?? [];
+			if (moved.some((one) => one instanceof MessagePort)) throw new Error("Serum can't send a port through a port yet");
+			const data = structuredClone(value, { transfer: moved }), other = this.#other;
+			if (this.#isOver || this.#isClosing || !other) return;
+			other.#queue.push({ data }); other.#comes();
+		}
+		#isClosing = false;
+		start() { this.#isStarted = true; this.#comes(); }
+		close(done) { if (typeof done === "function") this.once("close", done); if (this.#isClosing || this.#isOver) return; this.#ends(); }
+		#ends() { if (this.#isClosing) return; this.#isClosing = true; this.#queue.push({ isEnd: true }); this.#comes(); }
+		ref() {} unref() {} hasRef() { return this.#isStarted && !this.#isOver; }
+		addEventListener(name, ...rest) { super.addEventListener(name, ...rest); if (name === "message") this.start(); }
+		// As with Node's own events: the listener gets what was said.
+		on(name, run) { const call = (event) => Reflect.apply(run, this, name === "message" ? [event.data] : name === "close" ? [] : [event]); this.#wraps.push({ name, run, call }); this.addEventListener(name, call); return this; }
+		once(name, run) { const call = (...args) => { this.off(name, call); Reflect.apply(run, this, args); }; call.listener = run; return this.on(name, call); }
+		off(name, run) { const at = this.#wraps.findLastIndex((one) => one.name === name && (one.run === run || one.run.listener === run)); if (at >= 0) { this.removeEventListener(name, this.#wraps[at].call); this.#wraps.splice(at, 1); } return this; }
+		addListener(name, run) { return this.on(name, run); } removeListener(name, run) { return this.off(name, run); }
+		listenerCount(name) { return this.#wraps.filter((one) => one.name === name).length; } eventNames() { return [...new Set(this.#wraps.map((one) => one.name))]; }
+		removeAllListeners(name) { for (const one of this.#wraps.filter((one) => name === undefined || one.name === name)) this.off(one.name, one.run); return this; }
+		get [Symbol.toStringTag]() { return "MessagePort"; }
+	}
+	handler(MessagePort, "message", true); handler(MessagePort, "messageerror");
+	const pairOf = MessagePort.pair, receiveMessageOnPort = MessagePort.take;
+	delete MessagePort.pair; delete MessagePort.take;
+	class MessageChannel { constructor() { this.port1 = new MessagePort(MINE); this.port2 = new MessagePort(MINE); pairOf(this.port1, this.port2); } }
+	const isMarkable = (one) => typeof one === "object" && one !== null || typeof one === "function", environment = new Map();
+	const threads = {
+		isInternalThread: false, markAsUncloneable(one) { if (isMarkable(one)) __marks.uncloneable.add(one); }, markAsUntransferable(one) { if (isMarkable(one)) __marks.untransferable.add(one); }, isMarkedAsUntransferable: (one) => isMarkable(one) && __marks.untransferable.has(one),
+		getEnvironmentData: (key) => environment.get(key), setEnvironmentData(key, value) { if (value === undefined) environment.delete(key); else environment.set(key, value); },
+	};
+	const rooms = new Map();
+	class BroadcastChannel extends EventTarget {
+		#name; #isOver = false;
+		constructor(name) { if (arguments.length === 0) throw Object.assign(new TypeError('The "name" argument must be specified'), { code: "ERR_MISSING_ARGS" }); super(); this.#name = `${name}`; if (!rooms.has(this.#name)) rooms.set(this.#name, new Set()); rooms.get(this.#name).add(this); }
+		get name() { return this.#name; }
+		postMessage(value) {
+			if (arguments.length === 0) throw Object.assign(new TypeError('The "message" argument must be specified'), { code: "ERR_MISSING_ARGS" });
+			if (this.#isOver) throw new DOMException("BroadcastChannel is closed.", "InvalidStateError");
+			for (const one of rooms.get(this.#name) ?? []) if (one !== this) { const data = structuredClone(value); setImmediate(() => { if (!one.#isOver) one.dispatchEvent(new MessageEvent("message", { data })); }); }
+		}
+		close() { this.#isOver = true; const all = rooms.get(this.#name); all?.delete(this); if (all?.size === 0) rooms.delete(this.#name); }
+		ref() { return this; } unref() { return this; }
+		get [Symbol.toStringTag]() { return "BroadcastChannel"; }
+	}
+	handler(BroadcastChannel, "message"); handler(BroadcastChannel, "messageerror");
+	class Navigator {
+		constructor(mine) { if (mine !== MINE) throw Object.assign(new TypeError("Illegal constructor"), { code: "ERR_ILLEGAL_CONSTRUCTOR" }); }
+		get hardwareConcurrency() { return node("node:os").availableParallelism(); } get language() { return "en-US"; } get languages() { return Object.freeze(["en-US"]); } get userAgent() { return `Node.js/${process.versions.node.split(".")[0]}`; }
+		get platform() { return process.platform === "darwin" ? "MacIntel" : process.platform === "win32" ? "Win32" : `Linux ${process.arch === "x64" ? "x86_64" : process.arch}`; }
+	}
+	Object.defineProperty(globalThis, "navigator", { value: new Navigator(MINE), configurable: true, enumerable: true, writable: true });
+	for (const [name, value] of Object.entries({ MessageEvent, CloseEvent, MessagePort, MessageChannel, BroadcastChannel, Navigator })) Object.defineProperty(globalThis, name, { value, configurable: true, enumerable: false, writable: true });
+
 	// --- What each name stands for, and what Node has that isn't here
 	const all = {
-		assert, "assert/strict": () => assert().strict, "stream/consumers": () => consumers, worker_threads: () => ({ isMainThread: true, threadId: 0, threadName: "", parentPort: null, workerData: null, resourceLimits: {}, SHARE_ENV: Symbol.for("nodejs.worker_threads.SHARE_ENV"), MessageChannel: globalThis.MessageChannel }),
+		assert, "assert/strict": () => assert().strict, "stream/consumers": () => consumers, worker_threads: () => ({ isMainThread: true, threadId: 0, threadName: "", parentPort: null, workerData: null, resourceLimits: {}, SHARE_ENV: Symbol.for("nodejs.worker_threads.SHARE_ENV"), MessageChannel, MessagePort, BroadcastChannel, receiveMessageOnPort, ...threads }),
 		util, "util/types": () => types, sys: util, stream, "stream/promises": () => stream().promises, "stream/web": () => Object.fromEntries(["ReadableStream", "WritableStream", "TransformStream", "TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream", "ByteLengthQueuingStrategy", "CountQueuingStrategy"].filter((name) => name in globalThis).map((name) => [name, globalThis[name]])),
-		zlib: () => zip().zlib, net: () => sockets().net, dns: () => sockets().dns, "dns/promises": () => sockets().dns.promises, http: () => web().need("http"),
+		zlib: () => zip().zlib, net: () => sockets().net, dns: () => sockets().dns, "dns/promises": () => sockets().dns.promises, http: () => web().need("http"), https: () => web().need("https"), tls: () => web().need("tls"), http2: () => web().http2(),
 		timers, "timers/promises": () => timers().promises, perf_hooks: lazily(() => ({ performance, constants: {} })), querystring, diagnostics_channel: channels, async_hooks: hooks, console: () => console,
 	};
 	const more = (name) => Object.hasOwn(all, name) ? all[name]() : undefined;
@@ -721,7 +820,7 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 	};
 	more.knows = (name) => known.has(name);
 	return more;
-})(__sys, __node, __nodeCode.parts, __chance.seen, __events, __nodeCode.names, __nodeCode.zip, __nodeCode.net, __nodeCode.http, __nodeCode.httpParts);
+})(__sys, __node, __nodeCode.parts, __chance.seen, __events, __nodeCode.names, __nodeCode.zip, __nodeCode.net, __nodeCode.tls, __nodeCode.http, __nodeCode.httpParts);
 delete globalThis.__nodeCode;
 delete globalThis.__sys;
 "##

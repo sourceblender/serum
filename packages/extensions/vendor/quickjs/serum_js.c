@@ -31,6 +31,7 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 JSValue serum_js_run(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 int serum_js_zip_begin(JSContext *ctx);
 int serum_js_net_begin(JSContext *ctx);
+int serum_js_tls_begin(JSContext *ctx);
 struct File;
 void serum_js_close_all(struct File *files);
 
@@ -272,7 +273,7 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out)
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
-    if (reaches_out && !serum_js_zip_begin(vm->ctx) && !serum_js_net_begin(vm->ctx)) {
+    if (reaches_out && !serum_js_zip_begin(vm->ctx) && !serum_js_net_begin(vm->ctx) && !serum_js_tls_begin(vm->ctx)) {
         JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
         JS_SetPropertyStr(vm->ctx, g, "__run", JS_NewCFunction(vm->ctx, serum_js_run, "__run", 1));
         JS_SetPropertyStr(vm->ctx, g, "__terminal", JS_NewCFunction(vm->ctx, js_terminal, "__terminal", 1));
