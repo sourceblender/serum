@@ -33,6 +33,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
 - On Linux with X11, Ctrl+V pastes text and pictures without `xclip` or `xsel`. When the program that has the clipboard doesn't
   answer, the chat says so after two or three seconds, and you can type meanwhile. Copying still needs one of the two.
+- Questions, sign-in and the session tree listen to your own keys from `keybindings.json`, and the lines on screen name them.
+  The tree's keys can be changed too (`app.tree.*`).
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
