@@ -163,3 +163,21 @@ AwIBAjAKBggqhkjOPQQDAgNHADBEAiAcM5pH+3CznIM2gym1lanLSe6v/W9PVv3A
 gpSEs9RMowIgRwNuTbHlhuJ35RNkEL2zS16yL/O7cnw0y9HYewZvhH8=
 -----END X509 CRL-----
 `;
+// Says that a well-known authority signed it, which it didn't: whoever trusts that one sees a wrong signature, whoever doesn't sees a stranger
+export const forged = { cert: `-----BEGIN CERTIFICATE-----
+MIIBoDCCASWgAwIBAgIULksxz2ORbLSO/duMqWXnUrhER3kwCgYIKoZIzj0EAwIw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoMIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDDAxJU1JHIFJvb3QgWDIwIBcNMjcwMTAyMTEzODM3
+WhgPMjEyNjEyMDkxMTM4MzdaMBQxEjAQBgNVBAMMCWhlcmUudGVzdDBZMBMGByqG
+SM49AgEGCCqGSM49AwEHA0IABAHk8+pL3FSstAER8KbB6Il3Xpvx2dzhl7D00TdQ
+IW0cjIbZjWv+Ir9rUj5SGHXmmOJhlltCq3Ml6PmJnG1ICPKjGDAWMBQGA1UdEQQN
+MAuCCWhlcmUudGVzdDAKBggqhkjOPQQDAgNpADBmAjEAqhSPY8DoxWBi7ZsGA+B7
+7mx0HTivuSsufcgSkYjJGoT5w6JzmQFOx2FkupmJaYeHAjEAi1CFrwmpoh/+0a1G
+o9wkJS4LzlmfuncUlLTfTEiLxaQsWGyCWizilrhGpY93va2W
+-----END CERTIFICATE-----
+`, key: `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTN5YPyM1KyIADv7t
+D+du0EZGgBNK//qoYKEkLWqOqIGhRANCAAQB5PPqS9xUrLQBEfCmweiJd16b8dnc
+4Zew9NE3UCFtHIyG2Y1r/iK/a1I+Uhh15pjiYZZbQqtzJej5iZxtSAjy
+-----END PRIVATE KEY-----
+` };

@@ -6,7 +6,7 @@ import * as https from "node:https";
 import * as net from "node:net";
 import { duplexPair } from "node:stream";
 import * as tls from "node:tls";
-import { ca, guest, here, hereRevoked, locked, narrow, nothingRevoked, old, own, pfx, rsa } from "./tls_keys.ts";
+import { forged, ca, guest, here, hereRevoked, locked, narrow, nothingRevoked, old, own, pfx, rsa } from "./tls_keys.ts";
 
 export default async function () {
 	const say = (name: string, ...rest: unknown[]) => console.error("@", name, ...rest.map((one) => JSON.stringify(one, (_, value) => value === undefined ? "undefined" : value?.type === "Buffer" ? `${value.data.length} bytes` : value)));
@@ -49,7 +49,7 @@ export default async function () {
 	say("a bundle", ...await pair({ pfx: Buffer.from(pfx, "base64"), passphrase: "word" }, {}));
 	say("a locked key", ...await pair({ cert: here.cert, key: locked, passphrase: "word" }, {}));
 	for (const [name, serves, asks] of [
-		["nobody known", here, { ca: undefined }], ["made by itself", own, { servername: "own.test" }], ["itself trusted", own, { servername: "own.test", ca: own.cert }], ["another name", here, { servername: "there.test" }], ["a wild name", here, { servername: "a.wild.test" }], ["by address", here, { servername: undefined }], ["too old", old, { servername: "old.test", ca: old.cert }],
+		["nobody known", here, { ca: undefined }], ["in a known name", forged, { ca: undefined }], ["made by itself", own, { servername: "own.test" }], ["itself trusted", own, { servername: "own.test", ca: own.cert }], ["another name", here, { servername: "there.test" }], ["a wild name", here, { servername: "a.wild.test" }], ["by address", here, { servername: undefined }], ["too old", old, { servername: "old.test", ca: old.cert }],
 		["all the same", own, { rejectUnauthorized: false }], ["another name, all the same", here, { servername: "there.test", rejectUnauthorized: false }], ["my own look", here, { checkServerIdentity: (name: string) => new Error(`not ${name}`) }],
 		["too new for it", { ...here, maxVersion: "TLSv1.2" }, { minVersion: "TLSv1.3" }], ["too old for it", { ...here, minVersion: "TLSv1.3" }, { maxVersion: "TLSv1.2" }], ["no cipher", { ...here, ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256", maxVersion: "TLSv1.2" }, { ciphers: "ECDHE-ECDSA-AES256-GCM-SHA384" }],
 		["nothing to show", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, {}], ["shown", { ...here, requestCert: true, ca: ca.cert }, guest], ["shown by a stranger", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, own], ["only for clients", narrow, {}], ["a client's own", { ...here, requestCert: true, ca: ca.cert }, narrow], ["nothing taken back", here, { crl: nothingRevoked }], ["taken back", here, { crl: hereRevoked }], ["not up to its root", here, { ca: here.cert }], ["not up to its root, and fine", here, { ca: here.cert, allowPartialTrustChain: true }],
