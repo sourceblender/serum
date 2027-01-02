@@ -43,9 +43,9 @@ serum "find the failing test" "now fix it"
 `@` puts a file or picture in front of the first message. every further message waits for the answer to the one before.
 a message that starts with a dash goes after `--`.
 
-this page follows `main`, which is a little ahead of the newest release. 0.2.0 doesn't know these yet: `/hotkeys`, `/tree` and
-`/compact` while it answers, Ctrl+V on X11 without `xclip` or `xsel`, a container or another machine for serum's own tools, and
-`node:child_process` in extensions. its `/settings` has fewer settings, too. the rest go in `settings.json`.
+this page follows `main`, which is a little ahead of the newest release. 0.2.0 doesn't know these yet: `/hotkeys`, the regular screen
+mode, `/tree` and `/compact` while it answers, Ctrl+V on X11 without `xclip` or `xsel`, a container or another machine for serum's
+own tools, and `node:child_process` in extensions. its `/settings` has fewer settings, too. the rest go in `settings.json`.
 
 ## ask for something and get out
 
