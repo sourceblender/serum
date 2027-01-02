@@ -846,7 +846,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   in `interactive-mode.ts` at `65caf26a5a`. `radius_list.blood` is made from pi's own list of what Radius offers everyone. Real pi
   1.12.0 and Serum ran against a made-up gateway, 45 runs in 27 cases: wherever both got to a model from the same state it was the same one, with the same request.
   Different on purpose:
-  - `RADIUS_API_KEY` is for Radius only. pi sends it to any gateway in `models.json` that has no key of its own.
+  - `RADIUS_API_KEY` is for the provider `radius` only. pi sends it to any gateway in `models.json` that has no key of its own. When
+    `models.json` gives `radius` itself another `baseUrl`, the variable follows, as in pi and for every provider.
   - A saved key goes only to the addresses it was saved for, also when a gateway says that its models are elsewhere.
   - `--list-models` and `--model gate/x` ask a gateway that has no saved list. In pi its models aren't known until a chat has asked.
   - The list is asked for when it's four hours old, like every other one.

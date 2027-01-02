@@ -542,7 +542,9 @@ a gateway of your own that speaks the same protocol goes into `models.json`:
 { "providers": { "work": { "oauth": "radius", "baseUrl": "https://gate.example.com", "apiKey": "$WORK_KEY" } } }
 ```
 
-- it has its own list and its own key. `RADIUS_API_KEY` is only for Radius and never goes there.
+- it has its own list and its own key. `RADIUS_API_KEY` is for the provider `radius` and never goes there.
+- with a `baseUrl` of its own, `radius` itself goes to that address, and so does `RADIUS_API_KEY`. that's how it is for every provider
+  here. a key you saved with `/login` doesn't: save it again for the new address.
 - serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
 - signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
 
