@@ -601,7 +601,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 append_chat_lines(mut lines, serum.tools.tool_display_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => screen.append_tool(mut lines, mut painted, tool, at, width),
-            TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts, screen.bindings.hint("app.tools.expand")),
+            TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts, screen.bindings.hint("app.tools.expand"), screen.bindings.cancel_hint()),
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
             TranscriptRow.Warning(text) => paint_lines(mut lines, mut painted, text, width, screen.look.style(.Warning)),
             TranscriptRow.News(text) => {
@@ -790,7 +790,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             } else if screen.editing {
                 body.text(if typed_command(screen.prompt.text().trim()) is .Some((_, hidden)) { if hidden { "Enter to run · The model won't see it · Ctrl+C to clear · Ctrl+D to close" } else { "Enter to run · The model sees it with your next prompt · Ctrl+C to clear" } } else { "Enter to send · Shift+Enter for newline · Ctrl+C to clear · Ctrl+D to close" }, .{ dim: true })
             } else {
-                screen.extras.draw_working(screen.now_ns, !screen.extras.stage.scene.has_keys || screen.extras.stage.scene.types, mut body)
+                screen.extras.draw_working(screen.now_ns, !screen.extras.stage.scene.has_keys || screen.extras.stage.scene.types, mut body, screen.bindings.cancel_hint())
             }
         }
         if their_footer is .Some(theirs) { draw_their_lines(theirs, foot_rows, mut body) }
@@ -1180,6 +1180,11 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     if event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.suspend", event) {
         return screen.suspend(std.os.windows()) { stop_group() }
     }
+    // While answering, interrupt owns a shared key before the external editor or queue can take it.
+    if screen.writes_beside() && screen.menu.items.is_empty() && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.interrupt", event) {
+        screen.forget_queue_notice()
+        return screen.interrupt_reply(event, prompt_sink, active, mail)
+    }
     if screen.asks_for_editor(event) { return screen.pictures.leave(.Quit) }
     let sends = false
     if screen.can_write() && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
@@ -1230,10 +1235,7 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     }
     screen.count_interrupt(event)
     if screen.writes_beside() && (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) {
-        // What waits goes back into the prompt. It has to be asked for before the answer ends. What waits for a summary is still sent.
-        if !screen.queue.sums_up { screen.take_back(false, prompt_sink) }
-        screen.queue.hand_over(mail)
-        return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
+        return screen.interrupt_reply(event, prompt_sink, active, mail)
     }
     if !screen.can_write() && screen.page_key(event) { return tui.Action.Redraw }
     if event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.thinking.toggle", event) {
@@ -1279,11 +1281,19 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
         return screen.pictures.leave(action)
     }
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
-        || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
+        || (event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.interrupt", event))
         || tui.matches_chord(tui.chord('q', 0), event) {
         return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
     }
     tui.Action.None
+}
+
+fn ChatScreen.interrupt_reply(mut screen: ChatScreen, event: terminal.Event, prompt_sink: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> tui.Action needs { std.sys.Stdio, std.tasks.Tasks } {
+    // What waits goes back into the prompt. It has to be asked for before the answer ends. What waits for a summary is still sent.
+    if !screen.queue.sums_up { screen.take_back(false, prompt_sink) }
+    screen.queue.hand_over(mail)
+    let ctrl_c = tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
+    return screen.pictures.leave(stop_or_leave(mut screen, ctrl_c, active))
 }
 
 /// Shows the terminal's own cursor in the prompt, where that's wanted.
@@ -2173,7 +2183,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                 send_chat_event(.Arguments(talk.command_arguments()), output, waker)
             }
             let event = if text == LOGIN_STOPPED || text == LOGOUT_STOPPED { ChatEvent.Stays(text.clone()) } else { ChatEvent.Told(text.clone()) }
-            if who is .Some(provider) && prompt is .LogIn(_) && talk.lacks_model.is_some() && provider != GATEWAY {
+            if who is .Some(provider) && prompt is .LogIn(_) && talk.lacks_model.is_some() {
                 // Said first, as the list of models may take a while.
                 send_chat_event(.Printed(text), output, waker)
                 event = talk.first_model(provider, mut interrupt, cancel)

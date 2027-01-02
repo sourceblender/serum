@@ -57,35 +57,42 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   empty wallet doesn't.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
 - **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
-- **a terminal view.** `serum chat` is a conversation you can scroll. it lets you have more than one turn now.
+- **a terminal view.** plain `serum` opens a chat in the folder you're in. it draws Markdown, tables, Mermaid diagrams and, if
+  your terminal can, pictures. `!git status` runs a command yourself.
+- **interrupting, politely.** type while it answers. Enter steers it, Alt+Enter waits its turn, and Esc makes it stop.
+- **its colors.** they follow your terminal's. or pick a theme in `/settings` and watch the chat change while you dither.
+  [how](docs/USING.md#pick-its-colors).
 - **a model list.** `--list-models` shows what your keys can reach.
 - **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
   the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
   and `--no-tools` takes everything away.
 - **memory.** every conversation is saved under `~/.serum/agent/sessions`. `-c` picks up the
-  last one in this folder, `--session` any other, `--fork` a copy. `--no-session` leaves no witnesses.
+  last one in this folder, `-r` shows a list, `--fork` takes a copy. in the chat, `/tree` goes back to where it was still going
+  well. `--no-session` leaves no witnesses.
 - **a long memory, summarized.** when a conversation is nearly too long for the model, serum sums up
   the older part and carries on. so do we, most mornings.
 - **a souvenir.** `/export` turns a conversation into one HTML page that works offline, wrong turns included.
   `/export it.jsonl` keeps just the branch you're on. [how](docs/USING.md#watch-it-work)
 - **skills and prompt files.** write down once how you like a thing done, and the model reads it when it
   matters. `/name` turns into a prompt you got tired of typing.
-- **MCP servers.** put one in `~/.serum/agent/mcp.json`, program or web address, set it to `direct`, and the model
-  has its tools. [how](docs/USING.md#give-it-an-mcp-server). `serum mcp list` shows what each one offers,
-  and `serum mcp login` signs in to the ones that want a browser.
-- **extensions.** a TypeScript file can add tools and commands, or stop a tool call before it runs. they're
-  written the way Pi's are, and need no node. [how](docs/USING.md#give-it-a-tool-of-your-own).
-- **saved keys.** `serum auth login groq` keeps a key, so your shell doesn't have to. with `openai` it signs in
-  to your ChatGPT plan instead. nobody has tried that one with a real plan yet.
+- **MCP servers.** `serum mcp add` takes a program or a web address, and the model reaches its tools from scripts, or itself if
+  you set it to `direct`. `/mcp` in the chat shows how they're doing, and signs in to the ones that want a browser.
+  [how](docs/USING.md#give-it-an-mcp-server).
+- **extensions.** a TypeScript file can add tools, commands, keys and screens of its own, or stop a tool call before it runs.
+  they're written the way Pi's are, and need no node. [how](docs/USING.md#give-it-a-tool-of-your-own).
+- **packages.** `serum install` brings extensions, skills, prompt files and themes from npm, git or a folder. `-e npm:@me/tool`
+  tries one for a single run, and `serum config` turns the parts on and off. [how](docs/USING.md#install-a-package).
+- **signing in.** type `/login` in the chat, or `serum auth login groq` outside it. serum keeps the key, so your shell doesn't
+  have to. with `openai` it signs in to your ChatGPT plan instead. nobody has tried that one with a real plan yet.
   [how](docs/PROVIDERS.md#with-a-providers-own-key).
+- **models at home.** `/llama` loads, unloads and downloads the models of your own llama.cpp server, in router mode.
+  [how](docs/PROVIDERS.md#llamacpp).
 - **RPC.** `--mode rpc` streams prompts as JSONL. `get_state`, `get_messages`, `get_entries`, `get_tree` and others show the conversation at any time, and `set_session_name` names it. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `steer`, `follow_up` and `clear_queue` fill and empty the queue while it works. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. `compact` sums up, `set_auto_compaction`, `set_auto_retry` and `abort_retry` say what Serum does on its own. `bash` runs a shell command for you, and `abort_bash` stops it. `export_html` saves the page. Wait for `agent_settled` before the next command.
 
 ## what doesn't, yet
 
-- **all of a package.** `serum install`, `remove`, `update` and `list` work with npm, git and folders, and runs use the
-  extensions, skills and prompt files ([how](docs/USING.md#install-a-package)). themes come next.
-- **most of Pi's other flags.** see tube.
-- **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
+- **signing in to everything.** OpenRouter and ChatGPT accounts work. Copilot, Kimi, Meta and SuperGrok ones don't.
+- **sharing the screen.** the chat takes the whole terminal while it's open. Pi can also run in the terminal's own scrollback.
 - **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.
 
 ## try it
@@ -112,28 +119,28 @@ terminal before the second command.
 `ripgrep` and `fd` on your `PATH`. later, `serum update` gets the newest release.
 [more on that](docs/USING.md#keep-it-fresh), and on how to remove it.
 
-Point it at a gateway and say something. [`.env.example`](.env.example) explains the three names, but
+then type `serum`, and `/login` once it's open. It asks for a provider and its key, and picks a model. Say something.
+
+Or point it at a gateway. [`.env.example`](.env.example) explains the three names, but
 Serum does not read a `.env` file, so export them:
 
 ```sh
 export LITELLM_API_BASE="https://<gateway>"
 export LITELLM_API_KEY="sk-..."
 export LITELLM_MODEL="<model-id>"
-serum run "prompt"
+serum
 ```
 
 Add `--allow-private` when the gateway is on a private network, and `--allow-http` for a cleartext
 `http://` gateway. Serum asks the gateway what each model can do and saves the answer in
 `~/.serum/agent`. Set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
 
-Or start `serum` with nothing set up and type `/login`. It asks for a provider and its key, and picks a model.
-
 To use a provider directly from a script, set its key and name a model. Part of a name is enough, and `:high` after
 it sets the thinking level:
 
 ```sh
 export GROQ_API_KEY="..."
-serum run --model groq/gpt-oss "prompt"
+serum -p --model groq/gpt-oss "prompt"
 ```
 
 ### from source

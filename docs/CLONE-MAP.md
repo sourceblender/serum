@@ -1309,7 +1309,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
-  - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
+  - A saved address and key for LiteLLM count at once too. Its list is fetched as part of the login, so a wrong key is said
+    there. The command line still goes before them, and the environment after them (`LiteLLMConfig.today`).
+    A key from the command line stays with the gateway it was given for, so a login to another one brings its own.
   - Not here yet: completing a provider's name.
 - 2027-01-01 · Settings under the names they had once: `packages/serum/resources/old_settings.blood`, from `migrateSettings` in pi's
   `core/settings-manager.ts`. `queueMode`, `websockets`, `showCacheMissNotices`, `skills` as an object and `retry.maxDelayMs` count as
@@ -1325,7 +1327,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
     its own list lacks the one to choose. `/model` looks again by itself.
   - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
-  - Different: LiteLLM counts from the next start, so its login chooses nothing.
+  - LiteLLM has no model of its own to choose, as with any provider without a known default. It says so and points to `/model`.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
   files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
