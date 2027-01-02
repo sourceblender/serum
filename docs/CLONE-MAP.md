@@ -2389,6 +2389,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   replies.
   - Different: a connection that is cut without a word is "WebSocket closed 1006", and one that can't be opened says why. pi says
     "WebSocket error" for both. The note on the reply has no `name`, `stack` or `code` of a JavaScript error.
+  - Different: a connection is only used again for the same address, sign-in and headers, and a failure counts for one address.
+    pi goes by the session and the account alone.
   - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
   - Different: messages aren't compressed, which pi's runtime offers the server.
   - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.

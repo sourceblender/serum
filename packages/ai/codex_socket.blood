@@ -51,11 +51,13 @@ struct KeptSocket {
     born: u64 = 0,
     used: u64 = 0,
     remembered: Option<Remembered> = Option.None,
+    /// Where it leads, and what was said as it opened. The sign-in is in there.
+    dial: Dial = Dial {},
 }
 
 struct SocketPool {
     kept: Vec<KeptSocket> = [],
-    /// The sessions whose connection failed.
+    /// The sessions whose connection failed, each with the address.
     failed: Vec<str> = [],
 }
 
@@ -105,7 +107,8 @@ pub layer Wire.Socketed(life: SocketLife): Wire needs { Wire, Sockets, std.sys.C
 
 fn send_by_socket(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife, request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome needs { Wire, Sockets, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let .Some(ask) = request.socket else { return Wire.send(request, stop, on_head, on_event) }
-    if ask.transport == "sse" || pool.with_mutex({ held => held.failed.contains(ask.session) }) { return Wire.send(request, stop, on_head, on_event) }
+    let here = "${ask.session} ${request.url}"
+    if ask.transport == "sse" || pool.with_mutex({ held => held.failed.contains(here) }) { return Wire.send(request, stop, on_head, on_event) }
     let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => return Wire.send(request, stop, on_head, on_event) }
     let tried: Vec<str> = []
     let (why, had_begun) = loop {
@@ -121,7 +124,7 @@ fn send_by_socket(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: Socke
     }
     if is_stopped(stop) { return WireOutcome {} }
     if !ask.session.is_empty() {
-        pool.with_mutex { mut held => if !held.failed.contains(ask.session) { held.failed.push(ask.session.clone()) } }
+        pool.with_mutex { mut held => if !held.failed.contains(here) { held.failed.push(here.clone()) } }
     }
     let trouble = Option.Some(socket_trouble(ask, why, had_begun, request.body.len(), std.time.wall_ns() / 1_000_000))
     if had_begun { return WireOutcome { failure: .Some(why), trouble } }
@@ -149,10 +152,19 @@ fn socket_headers(headers: Vec<(str, str)>, session: str) -> Vec<(str, str)> nee
     out
 }
 
+/// Whether both open the same connection: the same address, and the same said to it.
+fn Dial.leads_as(dial: Dial, other: Dial) -> bool {
+    dial.url == other.url && dial.headers == other.headers && dial.allow_http == other.allow_http && dial.allow_private_ips == other.allow_private_ips
+}
+
 /// The connection of `ask`'s session, or a new one.
 fn get_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife, request: WireRequest, ask: SocketAsk, stop: Option<std.tasks.CancelToken>) -> Result<Line, str> needs { Sockets, std.sys.Clock, std.sys.Random } {
     let now = std.sys.Clock.now()
     for number in pool.with_mutex({ mut held => held.old(life, now) }) { Sockets.close(number) }
+    let dial = Dial {
+        url: request.url.clone(), headers: socket_headers(request.headers, ask.session), allow_http: request.allow_http,
+        allow_private_ips: request.allow_private_ips, connect_ms: ask.connect_ms,
+    }
     let is_kept = false
     if !ask.session.is_empty() {
         let (found, is_free) = pool.with_mutex { mut held =>
@@ -170,21 +182,17 @@ fn get_line(pool: std.sync.Shared<std.sync.Mutex<SocketPool>>, life: SocketLife,
         }
         is_kept = is_free
         if found is .Some(one) {
-            // It may have been closed meanwhile.
-            if Sockets.hear(one.number, 1) is .Nothing { return .Ok(Line { number: one.number, is_kept, remembered: one.remembered.clone() }) }
+            // Another address or sign-in needs a connection of its own, and the server may have closed this one meanwhile.
+            if one.dial.leads_as(dial) && Sockets.hear(one.number, 1) is .Nothing { return .Ok(Line { number: one.number, is_kept, remembered: one.remembered.clone() }) }
             Sockets.close(one.number)
         }
-    }
-    let dial = Dial {
-        url: request.url.clone(), headers: socket_headers(request.headers, ask.session), allow_http: request.allow_http,
-        allow_private_ips: request.allow_private_ips, connect_ms: ask.connect_ms,
     }
     match Sockets.open(dial, stop) {
         .Ok(number) => {
             let born = std.sys.Clock.now()
             if is_kept {
                 pool.with_mutex { mut held =>
-                    if held.at(ask) is .Some(at) { held.kept[at] = KeptSocket { number, born, used: born, remembered: .None, ..held.kept[at].clone() } }
+                    if held.at(ask) is .Some(at) { held.kept[at] = KeptSocket { number, born, used: born, remembered: .None, dial: dial.clone(), ..held.kept[at].clone() } }
                 }
             }
             .Ok(Line { number, is_kept })

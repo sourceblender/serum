@@ -69,6 +69,10 @@ struct Turn {
     session: Option<str> = Option.Some("s1"),
     account: str = "acc_test",
     wait_s: i64 = 0,
+    base: str = "https://h.test",
+    /// Something else in the token, as after it was renewed.
+    token: str = "1",
+    headers: Vec<(str, str)> = [],
     /// Another first message than the one that was sent.
     first: str = "",
 }
@@ -99,8 +103,8 @@ fn talk(turns: Vec<Turn>) -> Talk needs { Wire, std.sys.Clock, std.sys.Random, s
             if !turn.first.is_empty() { sent[0] = user_context(turn.first).messages[0].clone() }
             let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
             let sink = channel.sink()
-            let claims = "{\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"${turn.account}\"}}"
-            let reply = stream_reply(plan_model(), TranscriptContext { messages: sent }, RequestOptions { api_key: made_up_token(claims), session_id: turn.session.clone() }, sink)
+            let claims = "{\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"${turn.account}\"},\"jti\":${turn.token}}"
+            let reply = stream_reply(Model { base_url: turn.base.clone(), headers: turn.headers.clone(), ..plan_model() }, TranscriptContext { messages: sent }, RequestOptions { api_key: made_up_token(claims), session_id: turn.session.clone() }, sink)
             std.sync.Sink.release(move sink)
             let events = std.sync.Channel.into_vec(move channel)
             out.starts.push(events.filter({ event => event is AssistantEvent.Start { .. } }).len())
@@ -162,6 +166,31 @@ test "socket: each session and account has its own connection, and a request on 
     let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", session: .Some("s2") }, Turn { words: "c", account: "other" }, Turn { words: "d", session: .None }]) }
     std.test.assert_eq_str("sent", went_out(desk), "1:all+1 2:all+4 3:all+7 4:all+10")
     assert desk.with_mutex { d => d.closed.clone() } == [4u64].to_vec()
+}
+
+test "socket: another address, sign-in or header gets a connection of its own" {
+    for (name, other) in [
+        ("address", Turn { words: "b", base: "https://other.test" }),
+        ("token", Turn { words: "b", token: "2" }),
+        ("header", Turn { words: "b", headers: [("x-team", "blue")] }),
+    ] {
+        let desk = new_desk([answer(1, "one"), answer(2, "two"), answer(3, "three")])
+        defer std.sync.Shared.release_mutex(move desk)
+        let again = Turn { words: "c", ..other.clone() }
+        let _ = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, other.clone(), again]) }
+        std.test.assert_eq_str(name, went_out(desk), "1:all+1 2:all+4 2:resp_2+1")
+        let (opened, closed) = desk.with_mutex { d => (d.opened.clone(), d.closed.clone()) }
+        assert closed == [1u64].to_vec() && opened.len() == 2
+        assert opened[0].url.starts_with("https://h.test/") && opened[1].url.starts_with("${other.base}/")
+        assert opened[0].url != opened[1].url || opened[0].headers != opened[1].headers
+    }
+}
+
+test "socket: one address that fails doesn't leave another one to HTTP" {
+    let desk = new_desk([[Heard.Ended { why: "WebSocket closed 1011" }], answer(1, "one")])
+    defer std.sync.Shared.release_mutex(move desk)
+    let done = provide { Quiet, Wire.Canned(by_http()), Sockets.Scripted(desk.share()), Wire.Socketed(SocketLife {}) } { talk([Turn { words: "a" }, Turn { words: "b", base: "https://other.test" }, Turn { words: "c" }]) }
+    assert done.replies.map({ reply => words_of(reply) }) == ["by http", "one", "by http"].to_vec()
 }
 
 test "socket: an old connection isn't used again" {
