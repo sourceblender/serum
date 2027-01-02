@@ -68,6 +68,8 @@ enum ChatCommand {
     ReportBug(str),
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
+    /// One of [[SESSION_COMMANDS]], with what was typed after it.
+    Session(str),
     /// Names the conversation that is open.
     Rename(str),
     /// Asks the extensions about going on with the session in that file.
@@ -825,6 +827,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     if text == "/settings" { screen.open_preferences(); return }
     let tree = text == "/tree"
     let about = text == "/session"
+    let session = is_session_command(text)
     let thinking = text == "/thinking" || text.starts_with("/thinking ")
     let trust = text == "/trust"
     let scope = text == "/scoped-models"
@@ -834,7 +837,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if session { ChatCommand.Session(text.clone()) } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         screen.draft_number += 1
         if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
@@ -844,7 +847,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.markers.clear()
             screen.pastes.clear()
             let built_in = ["/compact", "/export", "/reload"].to_vec().any { name => text == name || text.starts_with("$name ") }
-            if !model && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
+            if !model && !session && !about && !account && !servers && !bug && !trust && !thinking && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
         screen.last_editor_interrupt = .None
@@ -852,7 +855,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.lines_back = 0
         screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree && !scope && !model && !about && !account && !servers && !bug && !trust && !thinking
+        screen.transcript.running = !tree && !scope && !model && !session && !about && !account && !servers && !bug && !trust && !thinking
     }
 }
 
@@ -1370,6 +1373,12 @@ fn picker_shortcut(mut screen: ChatScreen, event: terminal.Event, folders: serum
         }
         return true
     }
+    for (key, command) in [("app.session.new", "/new"), ("app.session.fork", "/fork")] {
+        if keys.matches(key, event) {
+            if start_chat_command(.Session(command.clone()), prompts, active) { screen.editing = false }
+            return true
+        }
+    }
     if keys.matches("app.session.resume", event) {
         open_resume(mut screen, folders, "")
         return true
@@ -1654,7 +1663,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             let themes = talk.themes.paths.len()
             if came is .Some(change) {
                 if change.guest is .Some(guest) && change.failed.is_none() { talk.fill(guest.left, mut interrupt) }
-                let notice = if change.failed is .Some(why) { if change.reason == "reload" { "Reload failed: $why" } else { "" } } else if change.saved_trust { "${moved_notice(change.reason)}; saved project trust" } else { moved_notice(change.reason) }
+                let notice = if change.failed is .Some(why) { if change.reason == "reload" { "Reload failed: $why" } else { "" } } else if change.saved_trust { "${moved_notice(change.reason)}; saved project trust" } else { change.notice.clone() ?? moved_notice(change.reason) }
                 // With what the command put there, and before the extensions say something of their own.
                 Show.show(TalkEvent.Moved { messages: talk.shown(), text: change.text.clone(), notice })
                 talk.begin(change.previous, mut interrupt, change.reason)
@@ -1670,9 +1679,15 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             }
             if goes.is_none() { reopen_prompt(.Begun, talk.extensions, open, output, waker) }
         } else if prompt is .Switch(file) {
-            let free = talk.may_switch(file, mut interrupt)
-            let event = if interrupt.stopped { ChatEvent.Stays("Cancelled") } else if free { ChatEvent.MaySwitch(file.clone()) } else { ChatEvent.Stays("An extension keeps this conversation open") }
-            reopen_prompt(event, talk.extensions, open, output, waker)
+            match talk.resume_step(file, mut interrupt) {
+                .Goes(change) => goes = .Some(change),
+                .Says(event) => reopen_prompt(event, talk.extensions, open, output, waker),
+            }
+        } else if prompt is .Session(text) {
+            match talk.session_command(text, mut interrupt) {
+                .Goes(change) => goes = .Some(change),
+                .Says(event) => reopen_prompt(event, talk.extensions, open, output, waker),
+            }
         } else if prompt is .Prompt(text) {
             goes = talk.submit(text, mut interrupt)
         } else if prompt is .Export { text, colors } {
@@ -2172,7 +2187,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 }
                 if screen.editing && screen.resume.is_some() {
                     let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
-                    return screen.pictures.leave(if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action })
+                    return screen.pictures.leave(ask_to_switch(mut screen, action, prompt_sink, active))
                 }
                 if screen.editing && screen.tree.is_some() {
                     return tree_chat_key(mut screen, event, input, prompt_sink, active)
