@@ -61,7 +61,7 @@ static JSValue refuse(JSContext *ctx, int why) {
 #define E(x) { x, #x }
         E(EACCES), E(EAGAIN), E(EBADF), E(EBUSY), E(EEXIST), E(EFBIG), E(EINVAL), E(EIO), E(EISDIR), E(ELOOP), E(EMFILE),
         E(ENAMETOOLONG), E(ENFILE), E(ENOENT), E(ENOMEM), E(ENOSPC), E(ENOTDIR), E(ENOTEMPTY), E(ENXIO), E(EPERM),
-        E(EROFS), E(ETXTBSY), E(EXDEV),
+        E(EROFS), E(ESRCH), E(ENOTSUP), E(EDQUOT), E(ESTALE), E(ETXTBSY), E(EXDEV),
 #undef E
     };
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
@@ -515,6 +515,15 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("signals")) return numbers_of(ctx, 0);
     if (IS("usage")) return usage(ctx);
     if (IS("person")) return person(ctx);
+    /* What has become of a promise: 0 nothing yet, 1 a value, 2 an error. */
+    if (IS("promise")) {
+        const int state = JS_PromiseState(ctx, bytes);
+        if (state < 0) return refuse(ctx, EINVAL);
+        JSValue out = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, out, 0, JS_NewInt32(ctx, state));
+        JS_SetPropertyUint32(ctx, out, 1, state ? JS_PromiseResult(ctx, bytes) : JS_UNDEFINED);
+        return out;
+    }
     if (IS("groups")) {
         gid_t all[256];
         const int count = getgroups(256, all);

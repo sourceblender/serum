@@ -18,6 +18,25 @@ try {
 	url: require("./node_modules/url/url.js"),
 	punycode: require("./node_modules/punycode/"),
 };`);
+	// Where these aren't yet what Node 24 is.
+	const change = (file: string, from: string, to: string) => {
+		const at = join(work, "node_modules", file), text = readFileSync(at, "utf8");
+		if (text.split(from).length !== 2) throw new Error(`${file} doesn't have this once: ${from}`);
+		writeFileSync(at, text.replace(from, () => to));
+	};
+	change("readable-stream/lib/internal/streams/state.js", "defaultHighWaterMarkBytes = 16 * 1024", "defaultHighWaterMarkBytes = 64 * 1024");
+	change("readable-stream/lib/stream.js", "return value instanceof Uint8Array", "return ArrayBuffer.isView(value)");
+	for (const file of ["readable", "writable"]) change(`readable-stream/lib/internal/streams/${file}.js`, "['string', 'Buffer', 'Uint8Array']", "['string', 'Buffer', 'TypedArray', 'DataView']");
+	change("node-inspect-extracted/dist/inspect.js", "getPromiseDetails:()=>[g,void 0]", 'getPromiseDetails:(one)=>{const[state,value]=require("serum:promise")(one);return[[g,void 0,h][state],value]}');
+	change("@pkgjs/parseargs/index.js", "    if (token.kind === 'option') {\n      if (strict) {", `    if (token.kind === 'option') {
+      const plain = token.name.slice(3);
+      if (config.allowNegative && token.value === undefined && token.name.startsWith('no-') && !ObjectHasOwn(options, token.name) && optionsGetOwn(options, plain, 'type') === 'boolean') {
+        storeOption(plain, false, options, result.values);
+        return;
+      }
+      if (strict) {`);
+	for (const name of ["INVALID_OPTION_VALUE", "UNKNOWN_OPTION", "UNEXPECTED_POSITIONAL"]) change("@pkgjs/parseargs/internal/errors.js", `class ERR_PARSE_ARGS_${name} extends Error`, `class ERR_PARSE_ARGS_${name} extends TypeError`);
+	change("url/url.js", "if (this.slashes || (!protocol || slashedProtocol[protocol]) && host !== false) {", "if (this.slashes || slashedProtocol[protocol] && host !== false) {");
 	const packages = new Set<string>();
 	const built = await Bun.build({
 		entrypoints: [join(work, "entry.js")], format: "cjs", target: "node", minify: !process.env.PLAIN,
@@ -26,10 +45,12 @@ try {
 			setup(build) {
 				// What Serum has itself.
 				build.onResolve({ filter: /^(buffer|events|process|string_decoder)\/?$/ }, ({ path }) => ({ path: `node:${path.replace("/", "")}`, external: true }));
-				build.onResolve({ filter: /^qs$/ }, () => ({ path: "node:querystring", external: true }));
+				build.onResolve({ filter: /^serum:promise$/ }, ({ path }) => ({ path, external: true }));
+				build.onResolve({ filter: /^qs$/ }, () => ({ path: "qs", namespace: "ours" }));
 				build.onResolve({ filter: /^punycode\/?$/ }, () => ({ path: join(work, "node_modules/punycode/punycode.js") }));
 				build.onResolve({ filter: /^abort-controller$/ }, () => ({ path: "abort-controller", namespace: "ours" }));
-				build.onLoad({ filter: /.*/, namespace: "ours" }, () => ({ contents: "module.exports = { AbortController, AbortSignal };", loader: "js" }));
+				build.onLoad({ filter: /^qs$/, namespace: "ours" }, () => ({ contents: `const all = () => require("node:querystring"); module.exports = { parse: (text) => all().parse(text), stringify: (one) => all().stringify(one) };`, loader: "js" }));
+				build.onLoad({ filter: /^abort/, namespace: "ours" }, () => ({ contents: "module.exports = { AbortController, AbortSignal };", loader: "js" }));
 				build.onLoad({ filter: /node_modules/ }, ({ path }) => { packages.add(/.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(path)![0]); return undefined; });
 			},
 		}],
