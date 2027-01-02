@@ -1,0 +1,138 @@
+/// Tests for the pages of `/llama` (pi `coding-agent/test/llama-ui.test.ts`).
+namespace serum
+
+fn hub_models(names: Vec<str>) -> Vec<HubModel> {
+    names.map { name => HubModel { id: name.clone(), downloads: 1000 } }
+}
+
+fn press_question(mut panel: QuestionPanel, code: u32) -> Option<(str, serum.extensions.Reply)> {
+    question_key(mut panel, terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }, [], EditorBindings.parse("", "{}"))
+}
+
+/// Types `text` and gives what the command hears of it.
+fn type_search(mut panel: QuestionPanel, text: str) -> Vec<serum.extensions.Reply> {
+    let out: Vec<serum.extensions.Reply> = []
+    for c in text.chars() {
+        if press_question(mut panel, c) is .Some((_, reply)) { out.push(reply) }
+    }
+    out
+}
+
+fn press_llama(mut panel: QuestionPanel, code: u32) -> Option<serum.extensions.Reply> {
+    press_question(mut panel, code).map { move one => one.1 }
+}
+
+fn chosen_model(panel: QuestionPanel) -> str {
+    let .Some(open) = panel.llama else { return "closed" }
+    if open.cursor < open.search.fitting.len() { open.search.found[open.search.fitting[open.cursor]].id.clone() } else { "none" }
+}
+
+fn opened_search() -> QuestionPanel {
+    let panel = QuestionPanel {}
+    panel.hear_llama(.Page { number: 3, page: .Search })
+    panel
+}
+
+const FIRST_MODELS: [str; 3] = ["qwen/a-GGUF", "qwen/b-GGUF", "qwen/c-GGUF"]
+
+test "the browsed model stays selected when the next search lands, and the best match is when nobody browsed" {
+    let wanted: Vec<(u64, Vec<str>, str)> = [
+        (2, ["qwen/new-GGUF", "qwen/a-GGUF", "qwen/b-GGUF", "qwen/c-GGUF"], "qwen/c-GGUF"),
+        (0, ["qwen/new-GGUF", "qwen/a-GGUF", "qwen/b-GGUF", "qwen/c-GGUF"], "qwen/new-GGUF"),
+        // The browsed one isn't there any more.
+        (1, ["qwen/new-GGUF", "qwen/a-GGUF"], "qwen/new-GGUF"),
+    ]
+    for (downs, next, want) in wanted {
+        let panel = opened_search()
+        let typed = type_search(mut panel, "qw")
+        assert typed.len() == 2 && typed[1] is .Line("qw")
+        panel.hear_llama(.Found { query: "qw", models: hub_models(FIRST_MODELS.to_vec()), trouble: "" })
+        let _ = type_search(mut panel, "e")
+        for _ in 0..downs { assert press_llama(mut panel, terminal.KEY_DOWN).is_none() }
+        // One for what was typed before comes too late.
+        panel.hear_llama(.Found { query: "qw", models: [], trouble: "" })
+        panel.hear_llama(.Found { query: "qwe", models: hub_models(next), trouble: "" })
+        std.test.assert_eq_str(want, chosen_model(panel), want)
+        assert press_llama(mut panel, terminal.KEY_ENTER) is .Some(.Chosen(name)) && name == want
+    }
+}
+
+test "a repository typed in full counts until the user browses" {
+    for (downs, want) in [(0u64, "bartowski/Orn"), (1, "bartowski/Ornith-1.5-9B-GGUF")] {
+        let panel = opened_search()
+        let _ = type_search(mut panel, "bartowski/Orn")
+        panel.hear_llama(.Found { query: "bartowski/Orn", models: hub_models(["bartowski/Orn-x-GGUF", "bartowski/Ornith-1.5-9B-GGUF"]), trouble: "" })
+        for _ in 0..downs { let _ = press_llama(mut panel, terminal.KEY_DOWN) }
+        assert press_llama(mut panel, terminal.KEY_ENTER) is .Some(.Chosen(name)) && name == want
+    }
+}
+
+fn drawn_llama(mut screen: ChatScreen, width: u16 = 140, height: u16 = 24) -> str {
+    let app = tui.TestApp.new<ChatEvent>(width, height)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+test "the list has loaded models first, then by rank and ID, with where each is from" {
+    provide { std.sys.Host } {
+        let all = router_entries(json_of(std.sys.Fs.read_text("packages/serum/test_data/pi_llama_router.json")?))?
+        let rows = in_list_order(all).map { at => "${serum.ai.field_text(all[at], "id") ?? ""} | ${about_entry(all[at], all)}" }
+        std.test.assert_eq_str("rows", std.text.join(rows, "\n"), std.text.join([
+            "gemma-3-12b | preset · loaded",
+            "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M | hf cache · loaded",
+            "my-finetune | models-dir",
+            "qwen3.8-27b | preset",
+            "ggml-org/gemma-3-12b-it-GGUF:Q4_K_M | hf cache · same repo as gemma-3-12b",
+            "ggml-org/gemma-3-12b-it-GGUF:Q8_0 | hf cache · same repo as gemma-3-12b",
+            "unsloth/Qwen3.8-27B-GGUF:Q4_K_M | hf cache · same repo as qwen3.8-27b",
+            "z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M | hf cache · draft for qwen3.8-27b",
+        ], "\n"))
+        for (entry, want) in [
+            (r#"{"id":"a","status":{"value":"loaded"},"meta":{"n_ctx":32768,"n_ctx_train":9}}"#, "loaded · 33k context"),
+            (r#"{"id":"a","status":{"value":"sleeping","args":["-c","800"]}}"#, "loaded · 800 context"),
+            (r#"{"id":"a","status":{"value":"downloading","args":["-c","800"]}}"#, "downloading"),
+        ] { std.test.assert_eq_str("about", about_entry(json_of(entry), []), want) }
+    }
+}
+
+test "every page is drawn with its keys, and a question of an extension covers it" {
+    let screen = ChatScreen { editing: true }
+    let rows: Vec<LlamaRow> = [LlamaRow { name: "gemma", about: "preset · loaded" }, LlamaRow { name: "a\x1b[31mred", about: "" }]
+    screen.questions.hear_llama(.Page { number: 1, page: .Choose { title: LLAMA_MENU, lines: [BOX], rows, does: "load/unload/download", leaves: "close" } })
+    let text = drawn_llama(mut screen)
+    std.test.assert_msg(text.contains(LLAMA_MENU) && text.contains(BOX) && text.contains("› gemma${" ".repeat(31)}preset · loaded") && text.contains("load/unload/download") && text.contains("close"), text)
+    assert !text.contains("\x1b")
+    // Up from the first goes around.
+    let _ = press_llama(mut screen.questions, terminal.KEY_UP)
+    assert press_llama(mut screen.questions, terminal.KEY_ENTER) is .Some(.Chosen("1"))
+    screen.questions.hear_llama(.Page { number: 2, page: .Progress { title: "Loading model", model: "gemma", now: RouterProgress { message: "Loading text model", ratio: .Some(0.25), detail: "1 / 4" } } })
+    let text = drawn_llama(mut screen)
+    std.test.assert_msg(text.contains("${"█".repeat(10)}${"─".repeat(30)} 25%") && text.contains("1 / 4") && text.contains("stop"), text)
+    assert press_llama(mut screen.questions, terminal.KEY_ENTER).is_none()
+    assert press_question(mut screen.questions, terminal.KEY_ESCAPE) is .Some((id, .Cancelled)) && llama_page_number(id) == .Some(2)
+    screen.questions.ask(serum.extensions.Question { id: "1", extension: "gate", ask: .Confirm { title: "Deploy?", message: "now" } })
+    assert drawn_llama(mut screen).contains("Deploy?")
+    assert press_llama(mut screen.questions, 'n') is .Some(.No)
+    screen.questions.hear_llama(.Page { number: 3, page: .Wait { title: "Loading model details", text: "a/b" } })
+    assert drawn_llama(mut screen).contains("Loading model details") && press_llama(mut screen.questions, terminal.KEY_ESCAPE).is_none()
+    screen.questions.hear_llama(.Page { number: 4, page: .Search })
+    assert drawn_llama(mut screen).contains(HUB_SHORT)
+    let _ = type_search(mut screen.questions, "qw")
+    assert drawn_llama(mut screen).contains(HUB_BUSY)
+    screen.questions.hear_llama(.Found { query: "qw", models: [HubModel { id: "qwen/a", downloads: 1_234_567 }], trouble: "" })
+    assert drawn_llama(mut screen).contains("› qwen/a  1.2M downloads")
+    screen.questions.hear_llama(.Gone)
+    assert screen.questions.current().is_none() && screen.questions.llama.is_none()
+}
+
+test "a list longer than the screen says where one is, and a long notice wraps" {
+    let screen = ChatScreen { editing: true }
+    let rows: Vec<LlamaRow> = []
+    for i in 0..30 { rows.push(LlamaRow { name: "model-$i" }) }
+    screen.questions.hear_llama(.Page { number: 1, page: .Choose { title: "Hugging Face access required and this goes on for more than a line", lines: [], rows, does: "select", leaves: "back" } })
+    let _ = drawn_llama(mut screen, 40, 14)
+    let _ = press_llama(mut screen.questions, terminal.KEY_PAGE_DOWN)
+    let text = drawn_llama(mut screen, 40, 14)
+    let size = (screen.questions.llama ?? LlamaPanel {}).size
+    std.test.assert_msg(size < LLAMA_ROWS && text.contains("› model-$size") && text.contains("(${size + 1}/30)") && text.contains("than a line") && text.contains("back"), text)
+}

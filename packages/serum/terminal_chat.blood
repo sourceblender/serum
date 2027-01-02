@@ -63,6 +63,7 @@ enum ChatCommand {
     AboutSession,
     /// With the provider that was typed after it, or an empty text.
     LogIn(str),
+    Llama,
     /// What stood after `/mcp`.
     Mcp(str),
     LogOut,
@@ -107,6 +108,7 @@ enum ChatEvent {
     Stays(str),
     /// An extension asks the user. The answer goes to the chat's `replies`, with the question's ID.
     Asked { question: serum.extensions.Question, rows: Vec<PickerRow> },
+    Llama(LlamaNews),
     /// Nobody waits any more for the answer to the question with this ID.
     Withdrawn(str),
     /// An extension changes what is on the screen.
@@ -199,6 +201,8 @@ struct ChatScreen {
     pace: FramePace = FramePace {},
     /// An extension brought a `/mcp` of its own, which goes before the built-in one (pi `core/resource-loader.ts`).
     has_own_mcp: bool = false,
+    /// `/llama` is Serum's: the part is on, and no extension has a command of that name.
+    has_llama: bool = false,
     selection: TranscriptSelection = TranscriptSelection {},
     /// The styles of its lines, where they have any.
     painted: Vec<(u64, RenderLine)> = [],
@@ -433,6 +437,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         if move panel is .Some(picker) {
             picker.draw(screen.bindings, screen.look, mut view)
             screen.questions.provider = .Some(move picker)
+            return
+        }
+    }
+    if question is .Some(asked) && asked.id == LLAMA_QUESTION {
+        let panel = std.mem.replace(mut screen.questions.llama, .None)
+        if move panel is .Some(open) {
+            open.draw(screen.bindings, screen.look, mut view)
+            screen.questions.llama = .Some(move open)
             return
         }
     }
@@ -785,11 +797,12 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let scope = text == "/scoped-models"
     let model = text == "/model" || text.starts_with("/model ")
     let bug = text == "/bug" || text.starts_with("/bug ") || text.starts_with("/bug\n")
-    let account = text == "/login" || text.starts_with("/login ") || text == "/logout"
+    let llama = screen.has_llama && (text == "/llama" || text.starts_with("/llama "))
+    let account = llama || text == "/login" || text.starts_with("/login ") || text == "/logout"
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if session { ChatCommand.Session(text.clone()) } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if session { ChatCommand.Session(text.clone()) } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if llama { ChatCommand.Llama } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if typed { screen.draft_number += 1 }
         if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
@@ -856,6 +869,12 @@ fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: 
 }
 
 /// What the user hears when the chat goes on after a change.
+/// The user picked another session. A command brings its own notice, and a session that is there again because another one
+/// didn't open needs none.
+fn is_resumed(came_from: Option<str>, came: Option<RpcMove>, opened: Option<serum.sessions.Session>) -> bool {
+    came_from.is_some() && came.is_none() && opened.is_none()
+}
+
 fn moved_notice(reason: str) -> str {
     match reason {
         "fork" => "Forked to new session",
@@ -1277,6 +1296,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             screen.notice = why
         },
         ChatEvent.Asked { question, rows } => screen.questions.ask(question, rows),
+        ChatEvent.Llama(news) => screen.questions.hear_llama(news),
         ChatEvent.Withdrawn(id) => screen.questions.withdraw(id),
         ChatEvent.Extras(.Suggested { number, prefix, items, force }) => screen.suggested(number, prefix, items, force),
         ChatEvent.Extras(.Completed { before, after, goes_on }) => screen.completed(before, after, goes_on),
@@ -1747,7 +1767,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
-        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker, talk.place.clone()), ChatInquiry.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
+        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker, talk.place.clone()), ChatInquiry.InChat(output, waker, answers), LlamaScreen.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
             provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open, mail) }
         }
         // The terminal is the user's again.
@@ -1898,7 +1918,7 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
 }
 
 /// Does what is asked for until the chat is left. Returns where it goes on, if anywhere.
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> ChatNext needs { Inquiry, ChatInquiry, serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> ChatNext needs { Inquiry, ChatInquiry, LlamaScreen, serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
     talk.start()
     send_chat_event(.Undressed, output, waker)
     talk.watch()
@@ -2002,6 +2022,10 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         } else if prompt is .Mcp(asked) {
             let text = provide { Stdio.BehindChat } { talk.about_servers(asked, mut interrupt) }
             reopen_prompt(if text == LOGIN_STOPPED || text == NO_SERVER_CHOSEN { .Stays(text) } else { .Told(text) }, talk.extensions, open, output, waker)
+        } else if prompt is .Llama {
+            let event = talk.llama_menu(mut interrupt)
+            send_chat_event(.Arguments(talk.command_arguments()), output, waker)
+            reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .LogIn(_) || prompt is .LogOut {
             let (who, text) = provide { Stdio.BehindChat } {
                 let folder = agent_dir() ?? ""
@@ -2303,7 +2327,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let inbox_sink = inbox.sink()
     let painted_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), own_commands: chat_commands(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: if talk.lacks_model.is_some() { "" } else { "${talk.model.provider}/${talk.model.id}" } }
+    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), own_commands: chat_commands(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), has_llama: talk.has_llama(), editing: true, model_name: if talk.lacks_model.is_some() { "" } else { "${talk.model.provider}/${talk.model.id}" } }
     state.bindings = EditorBindings.load(folders.agent, key_platform(std.os.target()))
     state.session_file = (talk.record.session.file ?? "").clone()
     state.copy_on_select = state.preferences.fullscreen.copy
@@ -2323,6 +2347,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
     reset_transcript(mut state, talk.shown())
+    if is_resumed(came_from, came, opened) { state.notice = moved_notice("resume") }
     if came_from.is_none() && starts_new(talk.record.session) {
         let news = update_news(talk, options.no_extensions)
         if !news.is_empty() { state.transcript.rows.push(TranscriptRow.News(news)) }
