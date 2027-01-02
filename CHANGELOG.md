@@ -166,8 +166,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
 - When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
-- The footer keeps accents and joined emoji together when shortening text. Markdown wraps Malayalam dot reph
-  and uncommon emoji sequences at the same column as Pi.
+- The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
+  dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
+  can still differ from Pi for some characters.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
