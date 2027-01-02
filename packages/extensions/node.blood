@@ -118,6 +118,82 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 			return new DataView(this.buffer, this.byteOffset, this.byteLength)[sign ? `getUint${bytes * 8}` : `get${kind}`](at, end === "LE");
 		};
 
+	// --- Text and bytes as browsers have them
+	const LABELS = { utf8: "utf-8", "utf-8": "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16": "utf-16le", "utf-16le": "utf-16le", "utf-16be": "utf-16be", ascii: "windows-1252", "us-ascii": "windows-1252", latin1: "windows-1252", "iso-8859-1": "windows-1252", "windows-1252": "windows-1252" };
+	const WINDOWS = "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178";
+	class TextEncoder {
+		get encoding() { return "utf-8"; }
+		encode(text = "") { return Uint8Array.from(bytes_of(String(text), "utf8")); }
+		encodeInto(text, into) {
+			let read = 0, written = 0;
+			for (const char of text) {
+				const bytes = this.encode(char);
+				if (written + bytes.length > into.length) break;
+				into.set(bytes, written);
+				written += bytes.length;
+				read += char.length;
+			}
+			return { read, written };
+		}
+	}
+	// How many bytes at the end belong to a character whose rest is still to come.
+	const unfinished = (bytes, encoding) => {
+		const size = bytes.length;
+		if (encoding === "windows-1252") return 0;
+		if (encoding !== "utf-8") {
+			const odd = size % 2, last = size - odd - 2, high = last >= 0 ? bytes[last + (encoding === "utf-16le" ? 1 : 0)] : 0;
+			return odd + (high >= 0xd8 && high < 0xdc ? 2 : 0);
+		}
+		for (let back = 1; back <= 3 && back <= size; back++) {
+			const byte = bytes[size - back];
+			if (byte >= 0x80 && byte < 0xc0) continue;
+			const needs = byte >= 0xc2 && byte < 0xe0 ? 2 : byte >= 0xe0 && byte < 0xf0 ? 3 : byte >= 0xf0 && byte < 0xf5 ? 4 : 1, next = bytes[size - back + 1];
+			// Some second bytes can't follow, so nothing would complete them.
+			if (back > 1 && (byte === 0xe0 && next < 0xa0 || byte === 0xed && next > 0x9f || byte === 0xf0 && next < 0x90 || byte === 0xf4 && next > 0x8f)) return 0;
+			return needs > back ? back : 0;
+		}
+		return 0;
+	};
+	const ofWide = (bytes, isBig) => {
+		let out = "";
+		for (let i = 0; i + 1 < bytes.length; i += 2) out += String.fromCharCode(isBig ? bytes[i] << 8 | bytes[i + 1] : bytes[i + 1] << 8 | bytes[i]);
+		return out.toWellFormed() + (bytes.length % 2 ? "\ufffd" : "");
+	};
+	class TextDecoder {
+		#held = new Uint8Array(0); #isInside = false;
+		constructor(label = "utf-8", { fatal = false, ignoreBOM = false } = {}) {
+			const encoding = LABELS[String(label).trim().toLowerCase()];
+			if (!encoding) throw coded(RangeError, "ERR_ENCODING_NOT_SUPPORTED", `The "${label}" encoding is not supported`);
+			Object.defineProperties(this, { encoding: { value: encoding }, fatal: { value: !!fatal }, ignoreBOM: { value: !!ignoreBOM } });
+		}
+		decode(input = new Uint8Array(0), { stream = false } = {}) {
+			const given = ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
+			let bytes = given;
+			if (this.#held.length > 0) {
+				bytes = new Uint8Array(this.#held.length + given.length);
+				bytes.set(this.#held);
+				bytes.set(given, this.#held.length);
+			}
+			const { encoding } = this, cut = stream ? bytes.length - unfinished(bytes, encoding) : bytes.length;
+			this.#held = bytes.slice(cut);
+			bytes = bytes.subarray(0, cut);
+			let text = encoding === "utf-8" ? utf8(bytes) : encoding === "windows-1252" ? Array.from(bytes, (byte) => byte >= 0x80 && byte < 0xa0 ? WINDOWS[byte - 0x80] : String.fromCharCode(byte)).join("") : ofWide(bytes, encoding === "utf-16be");
+			if (this.fatal && text.includes("\ufffd")) {
+				const again = encoding === "utf-8" ? bytes_of(text, "utf8") : undefined;
+				// The character can also stand there itself.
+				if (!again || again.length !== bytes.length || again.some((byte, i) => byte !== bytes[i])) {
+					this.#held = new Uint8Array(0);
+					this.#isInside = false;
+					throw coded(TypeError, "ERR_ENCODING_INVALID_ENCODED_DATA", `The encoded data was not valid for encoding ${encoding}`);
+				}
+			}
+			const isFirst = !this.#isInside;
+			this.#isInside = stream && (this.#isInside || text.length > 0);
+			if (isFirst && !this.ignoreBOM && text[0] === "\ufeff") text = text.slice(1);
+			return text;
+		}
+	}
+
 	// --- process
 	const names = ["sysname", "release", "machine", "nodename"];
 	const machine = Object.fromEntries(sys("machine").map((value, i) => [names[i], value]));
@@ -415,8 +491,9 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		release: () => machine.release, machine: () => machine.machine,
 	};
 
-	globalThis.Buffer = Buffer;
-	globalThis.process = process;
+	// For `crypto.blood`.
+	globalThis.__chance = { random: () => sys("random"), seen };
+	Object.assign(globalThis, { Buffer, process, TextEncoder, TextDecoder, global: globalThis });
 	const all = {
 		path, "path/posix": path, process, fs: whole("node:fs", fs), "fs/promises": fs.promises, os: whole("node:os", os),
 		url: whole("node:url", { URL, URLSearchParams, fileURLToPath, pathToFileURL }), buffer: whole("node:buffer", { Buffer }),

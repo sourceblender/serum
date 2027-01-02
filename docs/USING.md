@@ -529,6 +529,29 @@ it can be more than one file, too: import your other files (`./words.ts`), JSON,
 packages with native code don't work, and neither does WebAssembly. while an extension loads it can read files and run programs, but
 serum's own tools and models answer it from `session_start` on.
 
+an extension can run an agent of its own, too, with its own tools and prompt. `Agent` comes from pi's package, and `ctx.modelRegistry`
+gives it your models and keys:
+
+```ts
+import { Agent } from "@earendil-works/pi-agent-core";
+
+export default function (pi) {
+  pi.registerCommand("second-opinion", {
+    async handler(question, ctx) {
+      const agent = new Agent({
+        initialState: { systemPrompt: "You doubt everything.", model: ctx.model },
+        streamFn: (model, context, { signal }) => ctx.modelRegistry.streamSimple(model, context, { signal }),
+      });
+      await agent.prompt(question);
+      ctx.ui.notify(agent.state.messages.at(-1).content.map((part) => part.text ?? "").join(""));
+    },
+  });
+}
+```
+
+`node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
+take a second or more.
+
 an extension can ask the web with `fetch()`, also while it loads:
 
 ```ts
