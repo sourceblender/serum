@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
+  account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
@@ -56,11 +58,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
 - Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
   `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
+- Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
+  also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
+  hashes and random values.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
@@ -72,6 +78,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
   Bedrock asked again.
+- Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
