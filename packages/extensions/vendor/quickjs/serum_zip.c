@@ -25,6 +25,7 @@ struct Zip {
     int known;     /* bytes of gzip's mark seen by `UNZIP` */
     int is_over;   /* Zstandard: what was begun came to its end */
     int is_strict; /* what follows the end is refused */
+    int brotli_ways; /* 1: keeps its window's size, 2: reads large windows */
 };
 
 /* The same in every runtime, because each one asks for it first. */
@@ -86,6 +87,16 @@ static JSValue failed(JSContext *ctx, struct Zip *z, const char *usual, int erro
     return answer(ctx, z->stream.avail_out, z->stream.avail_in, z->stream.msg ? z->stream.msg : usual, error, name_of(error));
 }
 
+static int open_brotli(struct Zip *z) {
+    if (z->brotli) BrotliDecoderDestroyInstance(z->brotli);
+    z->brotli = BrotliDecoderCreateInstance(NULL, NULL, NULL);
+    if (!z->brotli) return Z_MEM_ERROR;
+    if (z->brotli_ways & 1) BrotliDecoderSetParameter(z->brotli, BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION, 1);
+    if (z->brotli_ways & 2) BrotliDecoderSetParameter(z->brotli, BROTLI_DECODER_PARAM_LARGE_WINDOW, 1);
+    if (z->dictionary) BrotliDecoderAttachDictionary(z->brotli, BROTLI_SHARED_DICTIONARY_RAW, z->dictionary_size, z->dictionary);
+    return Z_OK;
+}
+
 static int use_dictionary(struct Zip *z) {
     if (!z->dictionary) return Z_OK;
     if (z->mode == DEFLATE || z->mode == DEFLATERAW) return deflateSetDictionary(&z->stream, z->dictionary, (uInt)z->dictionary_size);
@@ -97,8 +108,7 @@ static int use_dictionary(struct Zip *z) {
 static JSValue again(JSContext *ctx, struct Zip *z) {
     int error = Z_OK;
     if (z->brotli) {
-        BrotliDecoderDestroyInstance(z->brotli);
-        z->brotli = BrotliDecoderCreateInstance(NULL, NULL, NULL);
+        error = open_brotli(z);
     } else if (z->zstd) {
         ZSTD_DCtx_reset(z->zstd, ZSTD_reset_session_only);
         z->is_over = 0;
@@ -246,13 +256,8 @@ static JSValue open_one(JSContext *ctx, int argc, JSValueConst *argv) {
     int error = Z_OK;
     switch (mode) {
     case BROTLI_DECODE:
-        z->brotli = BrotliDecoderCreateInstance(NULL, NULL, NULL);
-        if (!z->brotli) error = Z_MEM_ERROR;
-        else {
-            if (level & 1) BrotliDecoderSetParameter(z->brotli, BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION, 1);
-            if (level & 2) BrotliDecoderSetParameter(z->brotli, BROTLI_DECODER_PARAM_LARGE_WINDOW, 1);
-            if (bytes) BrotliDecoderAttachDictionary(z->brotli, BROTLI_SHARED_DICTIONARY_RAW, z->dictionary_size, z->dictionary);
-        }
+        z->brotli_ways = level;
+        error = open_brotli(z);
         break;
     case ZSTD_DECOMPRESS:
         z->zstd = ZSTD_createDCtx();
