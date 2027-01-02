@@ -356,6 +356,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
   - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
   - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
+  the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
+  a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
+  `setExtensionFooter`, `setExtensionWidget` and `pushExtensionDialog` in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  pi's own `TuiAltScreen` runs in the VM and decides who has the keys, where overlays go and when to draw. It writes to no terminal:
+  Serum gets the lines and draws them, and sends keys and mouse events back the way a terminal would.
+  - Different: three Ctrl+C in a row close what extensions opened, and it answers `undefined`. In pi a component that ignores
+    Ctrl+C can't be left.
+  - Different: a component that fails while it's drawn goes away with an error in the chat. pi ends.
+  - Different: when the chat ends, open components answer `undefined`. pi leaves them waiting.
+  - Different: text put in the editor while a component has its place stays there. pi brings back what was there before.
+  - Different: a question of Serum itself, such as one for a key, comes before any component.
+  - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
+  - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
+  - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
+  - Not there yet: `blocked`, `setEditorComponent`, `onTerminalInput`, `addAutocompleteProvider`, `setHiddenThinkingLabel` (the chat doesn't show thinking), and themes other than `dark`.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -1151,10 +1167,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
-  - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
-    first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
   - Not here yet: completing a provider's name.
+- 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
+  `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
+  set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
+  - Different: a saved default of that provider stays. With `groq/openai/gpt-oss-20b` saved, pi chose its own default and saved
+    that. It only keeps one when the provider itself recommends a model.
+  - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
+    its own list lacks the one to choose. `/model` looks again by itself.
+  - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
+  - Different: LiteLLM counts from the next start, so its login chooses nothing.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
   files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
@@ -1457,6 +1480,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   saved, before the first prompt, after an answer, while the model answers, during a tool, with messages that wait, with branches
   and labels, back at the start, after a refusal, and with names. The answers are the same but for what follows. Like in pi, these
   and the two queue modes don't wait for an answer that goes on.
+  - 2027-01-01: `get_session_stats` too, from `getSessionStats` and `getContextUsage`. It's the same text for the 73 sessions in
+    `sessions/test_data/pi_totals.jsonl`. That was the last of pi's requests that Serum didn't know.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
   - 2027-01-01: a reply has its `durationMs`, in all modes and in the session's file. `ReplyTimer` in `packages/serum/run.blood` measures
@@ -1868,6 +1893,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`.
   - Different: flags are also repeated when they're typed as `--tools=read`, `-tread` or `-ct read`, which pi doesn't take.
   - Not there yet: telling it again after Ctrl+Z.
+- 2027-01-01 · `packages/serum/terminal_keys.blood`, `terminal_cursor.blood`: **keys and the terminal's own cursor**, from pi's
+  `terminal.ts`, `keys.ts` and `tui-alt-screen.ts` of its `tui`, at `65caf26a5a`. Blood's `tui` already has the Kitty protocol, puts
+  split sequences together and restores the terminal on every way out.
+  - Different: a sequence that arrives in pieces is waited for longer than pi's 50 ms, so less of it is ever typed.
+  - Different: in tmux, Zellij and screen all mouse moves are asked for first, and only those with a button right after.
+  - Not there yet: the terminal's own cursor in lists and questions, which keep the drawn one. In the prompt it's there.
+  - Not there yet: Shift+Enter in Apple's Terminal and on Windows, where pi asks the system whether Shift is held.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.

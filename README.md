@@ -125,7 +125,9 @@ Add `--allow-private` when the gateway is on a private network, and `--allow-htt
 `http://` gateway. Serum asks the gateway what each model can do and saves the answer in
 `~/.serum/agent`. Set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
 
-To use a provider directly, set its key and name a model. Part of a name is enough, and `:high` after
+Or start `serum` with nothing set up and type `/login`. It asks for a provider and its key, and picks a model.
+
+To use a provider directly from a script, set its key and name a model. Part of a name is enough, and `:high` after
 it sets the thinking level:
 
 ```sh
