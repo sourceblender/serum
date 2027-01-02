@@ -15,6 +15,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
 ## [0.2.0] - 2027-01-02
 
