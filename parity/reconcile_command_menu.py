@@ -32,7 +32,7 @@ STEPS = [
     (TAB, ["/deploy production"]),
     (ENTER, ["went to <production>"]),
     (b"/hotkeys", ["Show all keyboard shortcuts"]),
-    (ENTER, ["Extensions", "Undo it all", "Ctrl+Shift+U", "Queue follow-up message"]),
+    (ENTER, ["Extensions", "Undo it all", "Ctrl+Shift+U", "Queue follow-up message", "Toggle thinking block visibility"]),
 ]
 
 

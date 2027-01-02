@@ -19,7 +19,7 @@ See [README.md](README.md) for how to read and update a row.
 | W9 | different | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | Serum also leaves out some damaged files that pi sends on. Serum: `a damaged image is left out with a note` |
 | W10 | different | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | W11 | matched | Aborting a read rejects it with `Operation aborted` | - | ca/read-streaming | `packages/serum/tools/read_tests.blood`: a read that gets no answer can be stopped |
-| W12 | todo | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | terminal rendering |
+| W12 | matched | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | As T286: serum/tool_rows_tests "calls and results look as in Pi, folded and not", against what Pi 1.12.0 draws |
 
 ## Tool write
 
@@ -42,7 +42,7 @@ See [README.md](README.md) for how to read and update a row.
 | W22 | matched | Edit still accepts old call shapes: top-level `oldText`/`newText`, a single edit object, or `edits` as a JSON string | - | ca/edit-tool-legacy-input, ca/tools | `other shapes models send become a list of edits` |
 | W23 | matched | A successful edit answers `Successfully replaced N block(s) in PATH.` and carries a display diff, a unified patch and the first changed line in details | - | ca/tools, ca/edit-diff-window | `the edit tool changes the file, keeps its byte order mark and reports the diff` |
 | W24 | matched | The edit diff is computed before the file is written | - | ca/edit-tool-diff-before-write | the diff is made before the write in `edit_file` |
-| W25 | todo | The edit display shows a diff preview while arguments stream and does not force a full screen redraw when the result arrives | - | ca/edit-tool-no-full-redraw, ca/tool-execution-component | terminal rendering |
+| W25 | matched | The edit display shows a diff preview while arguments stream and does not force a full screen redraw when the result arrives | - | ca/edit-tool-no-full-redraw, ca/tool-execution-component | As T287. The terminal only gets the cells that changed |
 | W26 | matched | Edit diffs show changed lines with limited surrounding context and stay correct in large files | - | ca/edit-diff-window, ca/diff | `the diff shows changes with four lines around them, and one mark for lines left out` |
 
 ## Tool bash
@@ -67,7 +67,7 @@ See [README.md](README.md) for how to read and update a row.
 | W42 | todo | On Windows, Pi kills process trees with `taskkill` and survives `taskkill` being missing | - | ca/suite/regressions/6596-taskkill-enoent | Windows only |
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
 | W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
-| W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
+| W45 | matched | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | serum/tool_rows_tests "calls and results look as in Pi, folded and not", against what Pi 1.12.0 draws; serum/chat_shell_tests for `!` |
 | W46 | matched | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side. serum/tools/user_shell_tests, serum/rpc_bash_tests |
 | W47 | matched | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side: over RPC in 29 conversations, also during an answer, and with `!` and `!!` in a real terminal. serum/rpc_bash_tests, serum/chat_shell_tests |
 
@@ -130,7 +130,7 @@ See [README.md](README.md) for how to read and update a row.
 | W80 | matched | `--no-builtin-tools` turns off built-in tools but keeps extension tools | extensions.md:2387 | ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W81 | matched | `--exclude-tools` removes named tools, including extension tools | - | ca/suite/regressions/5109-exclude-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W82 | matched | Tool results may carry images; they are shown in terminals that support it and sent to the model | - | ca/tool-result-images, ca/suite/agent-session-tool-result-images, ca/tool-execution-component | Shown: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. The request after it has the same picture as Pi's. |
-| W83 | todo | Toggling thinking display while a tool is running keeps the pending tool and its output on screen | - | ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/8611-thinking-toggle-pending-bash-output | terminal rendering |
+| W83 | matched | Toggling thinking display while a tool is running keeps the pending tool and its output on screen | - | ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/8611-thinking-toggle-pending-bash-output | serum/chat_thinking_tests "hiding it leaves a tool that runs, and what it said so far" |
 
 ## Agent loop
 
@@ -552,7 +552,7 @@ See [README.md](README.md) for how to read and update a row.
 | W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W403 | matched | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | Serum: `widgets: the words of an extension while it works` |
 | W404 | different | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | `extras: what moves while it works`. Nothing moves until an extension asks for it |
-| W405 | todo | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | - |
+| W405 | matched | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | serum/chat_thinking_tests "replies look as in Pi, with it, with its label and without one", serum/terminal_chat_tests "chat: an extension names the thinking that is hidden" |
 | W406 | matched | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | `widgets: lines stay above and below the prompt, ten of each at most` for lines, `stage: a header, a footer and widgets are drawn again when something changes` for components |
 | W407 | matched | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`, with the branch, statuses and number of providers from Serum |
 | W408 | matched | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`. It scrolls with the conversation, as in pi |
@@ -603,7 +603,7 @@ See [README.md](README.md) for how to read and update a row.
 | W448 | matched | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS` changes the limit |
 | W449 | matched | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
 | W450 | todo | Codemode finds its worker file in source, bundled and binary installs | - | ca/codemode-worker-config | packaging detail of the JavaScript build |
-| W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | Serum shows the script, nested calls, output and running/final time; Ctrl+O expands. Model cost still needs `models.*`. |
+| W451 | matched | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | As T288 |
 
 ## Codemode library
 

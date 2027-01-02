@@ -366,6 +366,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · **What tools do, in the chat.** Calls, results, diffs and times from pi's `core/tools/renderers/`, `components/diff.ts`,
+  `components/tool-execution.ts` and `extensions/codemode/renderer.ts` at `65caf26a5a`, adapted from
+  [pi-blood's `tool_row.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool_row.blood) at `29ad5c4`.
+  - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
+  - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
+  - Different: a failed edit has one empty line above its error, where pi has two.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
@@ -393,7 +399,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
   - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
-  - Not there yet: `setHiddenThinkingLabel`, as the chat doesn't show thinking.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -1030,7 +1035,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
-  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
+  `/login llama.cpp` and `/llama` came on 2027-01-02, and classifying on 2027-01-01, see below.
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -1510,6 +1515,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   word by word, a message, one that throws, one that gives back a number, one that begins later, and a conversation that was opened
   again. The screen was the same, and so was all that they were told about each text.
   - The chat doesn't wait for them. What they made of the text before stays until they have answered, so nothing flickers.
+  - Serum's chat shows a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
   - Serum's chat doesn't show thinking, and a summary or a skill only as a line of its own, so there is nothing of those to rewrite yet.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/terminal_chat.blood`, **shortcuts of extensions**, from
   `getShortcuts` in pi's `core/extensions/runner.ts` and `setupExtensionShortcuts` in `modes/interactive/interactive-mode.ts` at
@@ -2104,13 +2110,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
+  `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
+  - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.
+  - Different: the pages stand where Serum asks its other questions, and the keys at their end are the ones in `keybindings.json`.
+  - Different: a saved `!command` for the key isn't run. Serum says so, and a `$NAME` works.
+  - Different: a saved server without a key doesn't get `LLAMA_API_KEY`, unless that is for the same server.
+  - Different: an address of Hugging Face that leads to another site isn't followed, so the token stays there.
 - 2027-01-02 · **Leaving the terminal for a while.** Ctrl+G, Ctrl+Z, double Escape and a terminal that is gone, from pi's
   `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
   [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.
   `parity/reconcile_step_out.py` does the same in both.
 - 2027-01-01 · `packages/serum/hotkeys.blood` and `prompt_completion.blood`: **`/hotkeys`, and what the menu after `/` says**, from
-  `handleHotkeysCommand` and `createBaseAutocompleteProvider` in pi's `interactive-mode.ts`. `/hotkeys` leaves out the key that hides
-  thinking, which Serum doesn't have yet. An extension suggests arguments for its commands with `getArgumentCompletions`, in its own VM,
+  `handleHotkeysCommand` and `createBaseAutocompleteProvider` in pi's `interactive-mode.ts`. The list is the same. An extension suggests arguments for its commands with `getArgumentCompletions`, in its own VM,
   and only those commands are asked. Only what an extension completes waits 20 ms while the user types on: Serum's own search is over
   before the next key. `/bug` says that it makes a report, not that it sends one.
   - Escape doesn't close Serum any more when nothing is being answered. It did until now, and pi never did. Ctrl+D and Ctrl+C
@@ -2120,3 +2132,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a write that was stopped while it waited, and finished all the same, is reported as written (W75). pi says
     `Operation aborted`, though the file has the text.
   - M448, W93 and W95 join the rows about Pi as a library above. Serum's print mode, JSON mode, RPC and chat share sessions as pi's do.
+- 2027-01-02 · `FirstArgs.apply` in `packages/serum/command_line.blood`: **programs that Serum starts can tell**, from `setupCli` in pi's
+  `cli/setup.ts` at 1.12.0.
+  - Different: the names are Serum's own, `AI_AGENT=serum` and `SERUM_CODING_AGENT=true`.

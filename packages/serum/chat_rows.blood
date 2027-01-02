@@ -47,6 +47,8 @@ struct DrawnRows {
     kept: Vec<DrawnMarkdown> = [],
     /// The first line of each.
     starts: Vec<u64> = [],
+    /// By their place in the conversation.
+    tools: Map<u64, DrawnTool> = Map.new<u64, DrawnTool>(),
     /// The kinds of Markdown that extensions rewrite, what they should still be asked, and how often they were.
     rewritten: Vec<str> = [],
     asks: Vec<TextAsk> = [],
@@ -101,7 +103,7 @@ fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text:
     let kind = if is_prompt { "user" } else if is_custom { "custom" } else { from.kind.clone() }
     let is_rewritten = screen.drawn.rewritten.contains(kind)
     let is_kept = if screen.drawn.kept.get_view(at) is .Some(old) {
-        old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom && old.text == text && old.from.streaming == from.streaming && (!old.is_rewritten || old.from == from)
+        old.width == width && old.version == version && old.is_prompt == is_prompt && old.is_custom == is_custom && old.from.kind == from.kind && old.text == text && old.from.streaming == from.streaming && (!old.is_rewritten || old.from == from)
     } else { false }
     if is_kept && screen.drawn.kept[at].files != screen.files.known.len() {
         // Only links can be different, so extensions aren't asked again.
@@ -131,7 +133,7 @@ fn ChatScreen.append_markdown(mut screen: ChatScreen, mut lines: Vec<str>, text:
             }
             screen.drawn.asks.push(TextAsk { at, number: drawn.asked, row: serum.extensions.TextRow { text: source, kind, streaming: from.streaming, width: inside, entry: from.entry.clone() } })
         }
-        if screen.drawn.kept.get_view(at) is .Some(old) && old.width == width && old.version == version && old.files == screen.files.known.len() && old.is_prompt == is_prompt && old.is_custom == is_custom {
+        if screen.drawn.kept.get_view(at) is .Some(old) && old.width == width && old.version == version && old.files == screen.files.known.len() && old.is_prompt == is_prompt && old.is_custom == is_custom && old.from.kind == from.kind {
             drawn.lines = old.lines.clone()
             drawn.blocks = old.blocks.clone()
         }
@@ -149,17 +151,17 @@ fn ChatTheme.with_diagrams(look: ChatTheme, text: str, kind: str, streaming: boo
 
 /// Draws what changed of its text. The lines before that stay.
 fn DrawnMarkdown.draw(mut drawn: DrawnMarkdown, look: ChatTheme, files: Map<str, str>) {
-    let (lines, same) = serum.markdown.draw_markdown_again(drawn.shown, drawn.width, look.markdown_options(drawn.is_prompt, drawn.is_custom, files), mut drawn.blocks)
+    let (lines, same) = serum.markdown.draw_markdown_again(drawn.shown, drawn.width, look.markdown_options(drawn.is_prompt, drawn.is_custom, files, drawn.from.kind == THINKING_KIND), mut drawn.blocks)
     let kept = std.num.min<u64>(same, drawn.lines.len())
     drawn.lines.truncate(kept)
     for line in lines.slice(kept, lines.len()) { drawn.lines.push(parse_render_line(line)) }
 }
 
-fn ChatTheme.markdown_lines(look: ChatTheme, text: str, is_prompt: bool, width: u64, is_custom: bool = false, files: Map<str, str> = Map.new<str, str>()) -> Vec<RenderLine> {
-    serum.markdown.draw_markdown(text, width, look.markdown_options(is_prompt, is_custom, files)).map { line => parse_render_line(line) }
+fn ChatTheme.markdown_lines(look: ChatTheme, text: str, is_prompt: bool, width: u64, is_custom: bool = false, files: Map<str, str> = Map.new<str, str>(), is_thinking: bool = false) -> Vec<RenderLine> {
+    serum.markdown.draw_markdown(text, width, look.markdown_options(is_prompt, is_custom, files, is_thinking)).map { line => parse_render_line(line) }
 }
 
-fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool, files: Map<str, str>) -> serum.markdown.Options {
+fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool, files: Map<str, str>, is_thinking: bool) -> serum.markdown.Options {
     let options = serum.markdown.Options {
         look: look.markdown.clone(), hyperlinks: look.hyperlinks, files: files.clone(),
         code_indent: look.rows.code_indent.clone(), show_urls: look.rows.link_urls,
@@ -172,6 +174,7 @@ fn ChatTheme.markdown_options(look: ChatTheme, is_prompt: bool, is_custom: bool,
         options.keep_markers = true
         options.keep_escapes = true
     }
+    if is_thinking { options.base = [ink(look.theme, .ThinkingText), look.markdown.italic.clone()] }
     if is_custom {
         options.pad_x = look.rows.pad
         options.base = [ink(look.theme, .CustomMessageText)]
@@ -206,14 +209,9 @@ fn ChatScreen.append_custom(mut screen: ChatScreen, mut lines: Vec<str>, mut pai
     paint_rows(lines, mut painted, lines.len() - 1, lines.len(), tui.Style { background }, width)
 }
 
-fn ChatScreen.append_reply(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, assistant: serum.ai.AssistantMessage, width: u64, from: TextFrom = TextFrom {}) {
+fn ChatScreen.append_reply(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, assistant: serum.ai.AssistantMessage, width: u64, from: TextFrom = TextFrom {}, row: u64 = 0) {
     let start = lines.len()
-    for block in assistant.content {
-        if block is .Text { text } && !text.trim().is_empty() {
-            if lines.len() == start { append_gap(mut lines) }
-            screen.append_markdown(mut lines, text.trim(), false, width, false, from)
-        }
-    }
+    screen.append_parts(mut lines, mut painted, assistant, width, from, row)
     let calls = assistant.content.any({ block => block is .ToolCall { .. } })
     if reply_ending(assistant, calls) is .Some(error) {
         append_gap(mut lines)
@@ -248,31 +246,10 @@ fn paint_rows(lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, first: u64, 
     }
 }
 
-/// A call with its arguments: the first `label` bytes are its title. What a failed one gave stands out (pi
-/// `formatToolCallWithArgs`, and `createMcpToolRenderers` in `extensions/mcp/tools.ts`).
-fn ChatTheme.paint_call(look: ChatTheme, lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, first: u64, call_end: u64, label: u64, tool: TranscriptTool, width: u64) {
-    let background = look.cell_color(if tool.running { .ToolPendingBg } else if tool.is_error { .ToolErrorBg } else { .ToolSuccessBg })
-    let (title, arguments) = (tui.Style { background, bold: true, ..look.style(.ToolTitle) }, tui.Style { background, ..look.style(.Muted) })
-    let left = label
-    for at in first..call_end {
-        let line = lines[at]
-        let cut = std.num.min<u64>(left, line.len())
-        left -= cut
-        let used = cells(line)
-        let spans: Vec<RenderSpan> = [
-            RenderSpan { text: line[0..cut].clone(), style: title },
-            RenderSpan { text: "${line[cut..line.len()]}${if used < width { " ".repeat(width - used) } else { "" }}", style: arguments },
-        ]
-        painted.push((at, RenderLine { text: line.clone(), spans }))
-    }
-    let result = look.style(if tool.is_error { .Error } else { .ToolOutput })
-    paint_rows(lines, mut painted, call_end, lines.len(), tui.Style { background, ..result }, width)
-}
-
 /// The box of a tool that an extension draws at least a part of. What has a color behind it keeps that. `from` is the first of
 /// the painted lines that belongs to it.
 fn ChatTheme.box_tool(look: ChatTheme, lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, from: u64, first: u64, tool: TranscriptTool, width: u64) {
-    let background = look.cell_color(if tool.running { .ToolPendingBg } else if tool.is_error { .ToolErrorBg } else { .ToolSuccessBg })
+    let background = look.cell_color(tool_background(tool))
     let drawn = painted.slice(from, painted.len())
     painted.truncate(from)
     let next: u64 = 0
@@ -293,11 +270,4 @@ fn ChatTheme.box_tool(look: ChatTheme, lines: Vec<str>, mut painted: Vec<(u64, R
         if used < width { spans.push(RenderSpan { text: " ".repeat(width - used), style: tui.Style { background } }) }
         painted.push((at, RenderLine { text: lines[at].clone(), spans }))
     }
-}
-
-/// A tool's own lines: the first is its title, and the color behind them says how it went.
-fn ChatTheme.paint_tool(look: ChatTheme, lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, first: u64, title_end: u64, tool: TranscriptTool, width: u64) {
-    let background = look.cell_color(if tool.running { .ToolPendingBg } else if tool.is_error { .ToolErrorBg } else { .ToolSuccessBg })
-    paint_rows(lines, mut painted, first, title_end, tui.Style { background, bold: true, ..look.style(.ToolTitle) }, width)
-    paint_rows(lines, mut painted, title_end, lines.len(), tui.Style { background, ..look.style(.ToolOutput) }, width)
 }
