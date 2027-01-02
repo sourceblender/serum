@@ -10,11 +10,12 @@ fn scene_text(scene: Scene) -> str {
     let parts: Vec<str> = []
     if scene.header is .Some(lines) { parts.push("header ${joined(lines)}") }
     if !scene.above.is_empty() { parts.push("above ${joined(scene.above)}") }
-    if scene.dialog is .Some(lines) { parts.push("dialog ${joined(lines)}") }
+    if scene.dialog is .Some(lines) { parts.push("${if scene.edits { "prompt" } else { "dialog" }} ${joined(lines)}") }
     if !scene.below.is_empty() { parts.push("below ${joined(scene.below)}") }
     for one in scene.overlays { parts.push("overlay ${one.row},${one.column},${one.width} ${joined(one.lines)}") }
     if scene.footer is .Some(lines) { parts.push("footer ${joined(lines)}") }
-    parts.push(if scene.has_keys { "theirs" } else { "ours" })
+    if scene.blocked is .Some(blocked) { parts.push("${blocked.kind}: ${blocked.message}") }
+    parts.push("${if scene.has_keys { "theirs" } else { "ours" }}${if scene.hears { ", heard" } else { "" }}")
     std.text.join(parts, "; ")
 }
 
@@ -43,11 +44,15 @@ fn staged(command: str, steps: Vec<(str, Reply)>, mode: str = "tui") -> str need
             let running = fork { extensions.command(command, .None) }
             let now = ""
             let questions: Vec<str> = []
+            let (news, at): (Vec<Shown>, u64) = ([], 0)
             for step in steps {
                 let tries: u64 = 0
                 while now != step.0 && tries < 400 {
-                    for shown in extensions.shown() {
-                        match shown {
+                    for shown in extensions.shown() { news.push(shown.clone()) }
+                    // One after the other, so that a step sees what the next news cover.
+                    while now != step.0 && at < news.len() {
+                        at += 1
+                        match news[at - 1] {
                             .Scene(scene) => now = scene_text(scene),
                             .Asked(question) => {
                                 questions.push(question.id.clone())
@@ -56,9 +61,16 @@ fn staged(command: str, steps: Vec<(str, Reply)>, mode: str = "tui") -> str need
                             .TimeLeft { id, seconds } => now = "$id: $seconds s",
                             .Expanded(all) => now = "expanded $all",
                             .PromptText(text) => now = "prompt $text",
+                            .Typed(codes) => now = "typed ${codes.replace("\r", "enter").replace("\u{1b}", "escape")}",
+                            .Suggest { id, before, force } => now = "suggest $id '$before' $force",
+                            .Suggested { number, prefix, items, .. } => now = "suggested $number '$prefix' ${std.text.join(items.map { one => "${one.label}=${one.value}" }, " ")}",
+                            .Completed { before, after, goes_on } => now = "completed '$before' '$after' $goes_on",
+                            .Edited { text, version } => now = "edited $version $text",
                             _ => (),
                         }
                     }
+                    // The command may be over, and what it left on the screen goes on.
+                    if extensions.vm is .Some(vm) { let _ = vm.look_in(mut wrong) }
                     tries += 1
                     if !waited() { break }
                 }
@@ -201,6 +213,67 @@ test "stage: what is in the prompt and whether tools are shown in full" {
 test "stage: a question with a time limit says what is left of it, every second" {
     provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
         std.test.assert_eq_str("counts", staged("/counts", [("asked, 2 s", .News("{}")), ("1: 1 s", .Yes)]), "true\n")
+    }
+}
+
+test "stage: an extension that listens to keys can keep them, change them and let them pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // A listener that fails at "?" neither keeps it nor stops the others from being heard.
+        std.test.assert_eq_str("listens", staged("/listens", [
+            ("ours, heard", key_news("x")),
+            ("ours, heard", key_news("a")),
+            ("typed b", key_news("c")),
+            ("typed c", key_news("?")),
+            ("typed ?", key_news("!")),
+        ]), "\"stopped\"\n")
+    }
+}
+
+test "stage: an extension's own prompt edits what Serum has, and gives back what it leaves to Serum" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let said = staged("/own_prompt", [
+            ("ours", .Yes),
+            ("prompt loud draft; theirs", key_news("s")),
+            ("prompt loud drafts; theirs", key_news("!")),
+            ("prompt loud DRAFTS; theirs", key_news("\u{1b}")),
+            // News from before the latest change don't undo it, and newer ones count.
+            ("typed escape", ScreenFacts { text: "late", heard: 1, ..FACTS }.news()),
+            ("typed escape", ScreenFacts { text: "from Serum", heard: 2, ..FACTS }.news()),
+            ("prompt loud from Serum; theirs", key_news("\r")),
+            ("edited 4 from Serum", .News("{}")),
+            ("typed enter", .News("{}")),
+            ("prompt loud; theirs", closing_news()),
+            ("ours", .News("{}")),
+        ])
+        std.test.assert_eq_str("said", said, "[true,\"draft\"]\n\"draft\"\n")
+    }
+}
+
+test "stage: a component says what it needs the user for, and the latest counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("waits", staged("/waits", [
+            ("dialog inline 60 on []; overlay 9,0,60 over 60 off []; permission: May I?; theirs", key_news("q")),
+            ("overlay 9,0,60 over 60 on []; auth: Sign in; theirs", key_news("q")),
+            ("ours", .News("{}")),
+        ]), "inline disposed\nover disposed\n[\"\",\"\"]\n")
+    }
+}
+
+test "stage: an extension adds to what can be completed, and has what Serum knows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("completes", staged("/completes", [
+            ("ours", completion_news(1, "see #1", " now", false, false)),
+            ("suggested 1 '#1' 1=#1 12=#12", taking_news(1, "see #1", " now")),
+            ("completed 'see #12' ' now' false", completion_news(2, "$", "", false, false)),
+            ("suggested 2 '$' 1=$1 12=$12", completion_news(3, "only words", "", false, false)),
+            ("suggested 3 '' ", completion_news(4, "a\n@sr", "", false, false)),
+            ("suggest 1 'a\n@sr' false", suggestions_news(1, "@sr", [Suggestion { value: "@src/", label: "src/", trigger: "@" }, Suggestion { value: "@srt", label: "srt", trigger: "@" }])),
+            ("suggested 4 '@sr' SRC/=@src/ SRT=@srt", taking_news(0, "a\n@sr", "")),
+            ("completed 'a\nsrc/' '' true", completion_news(5, "sr", "", true, false)),
+            // The only one is taken at once, as Tab does in pi.
+            ("suggest 2 'sr' true", suggestions_news(2, "sr", [Suggestion { value: "src/", label: "src/" }])),
+            ("completed 'src/' '' false", .News("{}")),
+        ]), "")
     }
 }
 

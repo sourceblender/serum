@@ -58,6 +58,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/package.blood` when phase 3 starts.
 - 2026-12-31 — `mcp`: no protocol port. pi's promise-based `McpClient` → Blood's sans-I/O
   queue/drain/`feed()` client is a chosen difference (effects over hidden promises).
+- 2027-01-01 · `input_for` in `packages/mcp/connection.blood`: **answering a server that asks for more**, from `answerResult` and
+  `answerInputRequests` in pi's `mcp/src/client.ts`. Servers hear that Serum has `roots`, so they may ask which folder a
+  conversation is about: with a request of their own, or on the newer protocol inside the answer to a call, which is then sent
+  again with the folder, 16 times at most. Questions for the user or the model are refused, in pi's words. Older servers hear
+  "Method not found" without the method's name, which Blood's client leaves out.
+  A tool call that has been answered with a question is never started over, as the server may have done part of it. pi does
+  that when the server then turns down the headers.
 - 2026-12-31 — `ai`: first provider is the **LiteLLM gateway** (OpenAI-compatible) to exercise
   many endpoints; direct provider integrations (Anthropic, OpenAI, …) are phase 2.
 - 2026-12-31 — **JSONL event schema adopted from pi** (`--mode json`): serum reproduces pi's
@@ -359,6 +366,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
+  completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
+  in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
+  the VM and Serum's prompt has the same text, so sending, history and sessions work as without one. A key that the editor leaves
+  to the application comes back to Serum, which does what it always does with it.
+  - Different: what Serum shows in place of its own prompt, such as a question, `/settings` or a running answer, hides an
+    extension's editor too. Its text stays.
+  - Different: three Ctrl+C in a row give back Serum's own prompt when an editor hangs.
+  - Different: what you type for a question of Serum itself, such as an API key in `/login`, reaches no extension. Key listeners
+    don't see it, and a question that an extension asks while the field is hidden waits until you're done. In pi listeners see every key.
+  - Different: an error in a key listener is shown in the chat, and the key goes on. In pi it ends the program.
+  - Different: in Serum's own prompt the list of an extension's completions looks like Serum's. In an extension's editor it's pi's.
 - 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
   the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
   a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
@@ -374,7 +393,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
   - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
-  - Not there yet: `blocked`, `setEditorComponent`, `onTerminalInput`, `addAutocompleteProvider`, `setHiddenThinkingLabel` (the chat doesn't show thinking), and themes other than `dark`.
+  - Not there yet: `setHiddenThinkingLabel`, as the chat doesn't show thinking.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -1598,11 +1617,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
   pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
   everything throws, in nine conversations: the same paths, events and words.
-  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
-    after the prompt's `started`, and a tool's `directCallError` after the events of its call.
+  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, and a tool's `directCallError` after
+    the events of its call.
   - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
   - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
   - Different: an error that a timer throws itself goes to stderr. It ends pi.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/rpc.blood`, **what extensions ask and show over RPC**
+  (`extension_ui_request` and `extension_ui_response`), and the events `ui_prompt_start` and `ui_prompt_end`, from pi's
+  `modes/rpc/rpc-mode.ts` and `withUIPrompt` in `core/extensions/runner.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 36 uses of
+  `ctx.ui`, 14 situations for the events, and 17 in which an extension asks while sessions change, during an answer and at the end.
+  As in pi, the reply to a prompt comes after `before_agent_start`.
+  - Different: when the client hangs up, what it was asked counts as not answered, and extensions go on from there. Pi ends at once.
+  - Different: an extension can ask while the first session starts. Pi doesn't read answers yet, and ends without a word.
+  - Different: `abort` also takes back what a tool is asking. In pi the tool goes on waiting, and `abort` with it, unless the
+    extension passes its `signal`.
+  - Different: commands that come in while a new session starts wait for it, where pi answers some of them with the old one.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
@@ -1980,3 +2009,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   behind and found in sixty setups, with a pretend npm and git.
   - Different: an address with a password or token in it is refused, as `serum install` does.
   - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
+- 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
+  (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
+  `pi-codemode`. Eric chose to leave that out for now.
+  - Different: 47 rows that are only about importing Pi. C247 to C249, C304 to C323, M84, M114, M117, M383, M395, M396, M470 to
+    M473, M475, M542, W98, W99, W101, W164, W260, W274, W452, W454 to W457 and W459. Each says what Serum has in its
+    place.
+  - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
+    Pi's packages is still on the checklist.
