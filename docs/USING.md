@@ -95,7 +95,8 @@ you can go on typing while an answer is being given. Enter then steers it: the m
 after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
 Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). `/tree` shows the conversation so far, and choosing a
 place in it stops the answer. `/compact` stops the answer, keeps what there is of it, and sums up. What you send during a summary
-goes out after it. Other commands, such as `/model`, and `!commands` have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
+goes out after it. `!commands` run at once, below the answer.
+Other commands, such as `/model`, have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
 With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close, also during an answer. Ctrl+D closes, too, when the
@@ -103,6 +104,7 @@ editor is empty. Esc twice within half a second in the empty editor opens `/tree
 makes that `"fork"` or `"none"`.
 
 `/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
+Questions, sign-in and the session tree follow that file as well, and the lines on screen name your keys.
 
 Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
 `$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
