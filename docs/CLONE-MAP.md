@@ -810,14 +810,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a reload at the very moment that a command wants the conversation summed up is refused, as it is in pi a moment
     later. Pi reloads then, and the summary is lost.
   - Different: when an extension no longer loads, one-shot runs say so on stderr. Pi says it only in its own screen.
-  - Different: a `package.json` that starts with a byte order mark still names the `main` of an extension. Pi passes over it and runs
-    the `index`.
   - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
     `hasPendingMessages`, `shutdown`, `scopedModels`, a
-    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams and Node's other modules, npm packages, folders and `.serum/extensions`.
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams and Node's other modules, and npm packages.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -1858,7 +1856,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `collectExtensionPackageWarnings` in pi's `core/resource-loader.ts`. The same packages count, and like pi it says nothing
   about those of `--extension`. The words are Serum's own.
 - 2027-01-01 · `packages/extensions/extensions.blood`, **an extension that's a folder**. pi hands the folder to jiti, which takes
-  the `main` of its `package.json`, or else its `index` (`.js` before `.ts`). Found with real pi 1.12.0 and 12 folders.
+  the `main` of its `package.json`, or else its `index` (`.js` before `.ts`). Found with real pi 1.12.0 and 13 folders.
+  - Different: a `package.json` that starts with a byte order mark still names the `main`. Pi passes over it and runs the `index`.
 - 2027-01-01 · `packages/serum/opening.blood`, **extensions that decide about a project** (W280, W320), from pi's
   `core/project-trust.ts`, `core/resource-loader.ts` and `core/extensions/runner.ts` (`emitProjectTrustEvent`) at `65caf26a5a`.
   The user's extensions and those of `-e` load first and get `project_trust`. Then the project's own join them, in pi's order.
