@@ -5,7 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* What a script opened. It ends with the script at the latest. */
+struct File {
+    struct File *next;
+    int fd;
+};
+struct File **serum_js_files(JSContext *ctx);
+
 #ifdef _WIN32
+void serum_js_close_all(struct File *files) { (void)files; }
+
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self; (void)argc; (void)argv;
     return JS_Throw(ctx, JS_NewString(ctx, "ENOSYS"));
@@ -248,6 +257,41 @@ static void times_of(const char *text, struct timeval out[2]) {
     }
 }
 
+static JSValue open_file(JSContext *ctx, const char *path, int flags, mode_t mode) {
+    struct File *file = malloc(sizeof *file), **files = serum_js_files(ctx);
+    if (!file) return refuse(ctx, ENOMEM);
+    file->fd = open(path, flags, mode);
+    if (file->fd < 0) {
+        int why = errno;
+        free(file);
+        return refuse(ctx, why);
+    }
+    file->next = *files;
+    *files = file;
+    return JS_NewInt32(ctx, file->fd);
+}
+
+/* Only what this script opened. */
+static JSValue close_file(JSContext *ctx, int fd) {
+    for (struct File **at = serum_js_files(ctx); *at; at = &(*at)->next) {
+        struct File *file = *at;
+        if (file->fd != fd) continue;
+        *at = file->next;
+        free(file);
+        return close(fd) < 0 ? refuse(ctx, errno) : JS_UNDEFINED;
+    }
+    return refuse(ctx, EBADF);
+}
+
+void serum_js_close_all(struct File *files) {
+    while (files) {
+        struct File *file = files;
+        files = file->next;
+        close(file->fd);
+        free(file);
+    }
+}
+
 static JSValue call(JSContext *ctx, const char *what, const char *a, const char *b, int number, JSValueConst bytes) {
 #define IS(name) (!strcmp(what, name))
 #define DONE(x) ((x) < 0 ? refuse(ctx, errno) : JS_UNDEFINED)
@@ -299,11 +343,8 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
         return mkdtemp(path) ? JS_NewString(ctx, path) : refuse(ctx, errno);
     }
     /* Never waits for the other end of a pipe. */
-    if (IS("open")) {
-        int fd = open(a, number | O_CLOEXEC | O_NONBLOCK, (mode_t)atoi(b));
-        return fd < 0 ? refuse(ctx, errno) : JS_NewInt32(ctx, fd);
-    }
-    if (IS("close")) return DONE(close(number));
+    if (IS("open")) return open_file(ctx, a, number | O_CLOEXEC | O_NONBLOCK, (mode_t)atoi(b));
+    if (IS("close")) return close_file(ctx, number);
     if (IS("read some")) return read_some(ctx, number, atoll(a), (size_t)atoll(b));
     if (IS("write some")) return write_some(ctx, number, atoll(a), bytes);
     if (IS("fstat")) return fstat(number, &st) < 0 ? refuse(ctx, errno) : stat_of(ctx, &st);
