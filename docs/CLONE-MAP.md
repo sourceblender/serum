@@ -727,9 +727,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     with something other than a list of paths, none, and with `-ns -np`). Ten gave the same skills, commands and prompts
     in pi 1.12.0 and Serum. In the other, a number for a path, pi ends; Serum says so and goes on.
   - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
-  - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
-  - Not here yet: the reason `reload`.
-  - Not here yet: `themePaths`, which are left out without a word.
   - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
     command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
     1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
@@ -1918,7 +1915,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
   The other languages are checked with highlight.js's own samples, 188 of them.
   - Different: all languages are there from the start, where pi loads all but 21 a moment later.
-  - Not there yet: all that extensions can change (T278).
 - 2027-01-01 · `packages/serum/{frame_pace,start_size,redraw_tests}.blood`, **how rows are measured and redrawn**, from pi's
   `packages/tui/src/{tui,terminal,utils}.ts` at `65caf26a5a`:
   - Different: the chat's own rows are as wide as Blood's grid draws them. That differs from pi for 1,307 rare characters, such
@@ -2084,7 +2080,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the address, and the settings aren't touched.
   - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
   - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
-  - Not there yet: Markdown transformers of extensions (T278) for this text.
 - 2027-01-01 · **No warning when the installation changes under an open chat**, where pi has `detectInstallChange` in `config.ts`
   at `65caf26a5a`. pi loads code on demand, which fails once an update replaced it. Serum has everything in one file, and pi's
   own single-file version doesn't warn either. What an update takes away is the changelog next to the program, for `/changelog`.
@@ -2308,6 +2303,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   that off.
   - Different: Serum refuses a plan's tokens before anything is sent. So there is nothing to warn about, no such setting, and no
     "Warnings" in `/settings`.
+- 2027-01-02 · `packages/extensions/web.blood` and `packages/serum/extension_web.blood`, **`fetch` for extensions**, which pi has from
+  Node. Written against the standards and Node 24. Requests go out through `serum.proxy.open`, so proxies and certificates count as
+  for Serum's own. `parity/reconcile_fetch.py` runs the same extension in pi 1.12.0 and Serum.
+  - Any address is allowed, also `http://` and private ones, as in pi. Serum's own requests need `--allow-http` or `--allow-private` for
+    those. An extension that names the address of a provider has the same freedom (`own_streams.blood`).
+  - Different: Blood's HTTP client adds `content-type: application/octet-stream` to bytes that have no type, and refuses header
+    values with characters past ASCII.
+  - Different: `statusText` has the usual words for a status, not those the server said. Compressed answers aren't asked for.
+  - Different: a `ReadableStream` as a request's body is read to its end before anything is sent. Node sends each part as it comes.
+  - Different: at most 4 MB of an answer wait for an extension that doesn't read them.
+  - Not here yet: `data:` and `blob:` addresses, `FormData`, `Blob`, `TransformStream`, `WebSocket`, and
+    `crypto`. pi's example providers that sign in with PKCE need `crypto`.
 - 2027-01-02 · `packages/serum/easter_eggs.blood`: **`/arminsayshi` and `/dementedelves`**, from pi's `components/armin.ts` and
   `components/earendil-announcement.ts` at `65caf26a5a`. Like pi, Serum doesn't list them anywhere.
   - Different: in fullscreen, pi plays Armin in 3D (`easter-egg-3d.ts`, 1,768 lines). Serum always shows the flat picture that pi
@@ -2328,6 +2335,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     speak this API, with a token as its key. It was only tried against a local server with a made-up one.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
     `reasoningSummary` of an extension's own requests.
+- 2027-01-02 · `packages/serum/resources/source_info.blood`: **where each extension, skill and prompt came from** (`sourceInfo`),
+  from pi's `core/source-info.ts` and `findSourceInfoForPath` in `core/resource-loader.ts` at `65caf26a5a`. The same folders,
+  lists and packages in pi 1.12.0 and Serum: 30 files with the same `source`, `scope`, `origin`, `baseDir` and `changelogPath`.
+  - Different: a `Theme` that an extension gets has no `sourceInfo`.
+- 2027-01-02 · From reading pi: nothing in Serum for the **worker file of codemode** (`codemode-worker-config`), for what the **Bun
+  binary** does to the environment of its commands, and for **types of arguments from TypeBox** (W450, W43, W100). Serum has no
+  worker file and no Bun, and runs TypeScript without checking types.
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
