@@ -26,6 +26,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
   model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- `sourceInfo` says where each command, skill, prompt and tool really came from: your folders, the project's, a list in the
+  settings, a package with its name, or this run alone. Extensions and programs that use `--mode rpc` get it.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
 - An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
@@ -60,15 +62,19 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
+  the first update in place of the result.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
 - Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
   Bedrock asked again.
+- Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
