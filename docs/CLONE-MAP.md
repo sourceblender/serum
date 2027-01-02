@@ -856,7 +856,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, and the notice about pay-as-you-go.
+  Not there yet: signing in with a browser or device code.
+- 2027-01-02 · `packages/serum/radius_billing.blood`: who pays for a Radius model, from pi's `core/radius.ts`. The warning that the
+  membership's credits are used up goes to the chat, and to an RPC client as the `extension_ui_request` with `notify` that pi sends.
 - 2027-01-02 · `packages/serum/share.blood`: **`/share`**, from pi's `modes/interactive/session-share.ts` at `65caf26a5a`. With the same
   made-up `gh`, pi 1.12.0 and Serum ran the same commands and gave the same links and messages, with a gist made, refused and stopped,
   and without a login. The upload to Radius was only tried against made-up answers. Nothing real was uploaded.
@@ -1557,7 +1559,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
     after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
-  - Not there yet: the mark for pay-as-you-go accounts, which only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
