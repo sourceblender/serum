@@ -1,6 +1,6 @@
 // Components in place of the prompt, on top of the chat and around it. Each command says what its component answered.
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
-import { Container, type Focusable, matchesKey, Text } from "@earendil-works/pi-tui";
+import { Container, CURSOR_MARKER, type Focusable, matchesKey, renderFakeCursor, Text, TuiAltScreen } from "@earendil-works/pi-tui";
 
 // Says every key it gets, and ends with "q".
 class Panel implements Focusable {
@@ -128,4 +128,36 @@ export default function (pi: any) {
 	});
 	command("plain", (_: string, ctx: any) => { ctx.ui.setHeader(undefined); ctx.ui.setFooter(undefined); ctx.ui.setWidget("tick", undefined); ctx.ui.setWidget("under", ["line"]); });
 	command("editor", (_: string, ctx: any) => { says(ctx.ui.getEditorText()); ctx.ui.setEditorText("mine"); says(ctx.ui.getEditorText()); ctx.ui.setToolsExpanded(true); says(ctx.ui.getToolsExpanded()); });
+	// A line to fill in. "o" opens another one on top, "c" turns the terminal's cursor on or off, and Enter closes the topmost.
+	command("writes", async (_: string, ctx: any) => {
+		const line = (label: string, end: string, open?: () => void) => (_tui: any, _theme: any, _keys: any, done: any) => {
+			let text = "";
+			return {
+				focused: false,
+				render() { return [`${label}${text}${this.focused ? CURSOR_MARKER : ""}${renderFakeCursor(" ")}${end}`]; }, invalidate() {},
+				handleInput(data: string) { if (data === "\r") done(text); else if (data === "o" && open) open(); else if (data === "c") _tui.setShowHardwareCursor(!_tui.getShowHardwareCursor()); else { text += data; _tui.requestRender(); } },
+			};
+		};
+		await ctx.ui.custom(line("name: ", "/end", () => { void ctx.ui.custom(line("> ", ""), { overlay: true, overlayOptions: { width: 20, row: 2, col: 3 } }); }));
+	});
+	// Methods that were taken off the screen still work, and its own are called in their place.
+	command("wraps", async (_: string, ctx: any) => {
+		let asked = 0, drawn = 0;
+		await ctx.ui.custom((tui: any, _theme: any, _keys: any, done: any) => {
+			const { requestRender, getShowHardwareCursor } = tui;
+			tui.requestRender = (...how: any[]) => { asked++; requestRender(...how); };
+			says([tui.terminal.columns, tui instanceof TuiAltScreen, getShowHardwareCursor() === false]);
+			tui.requestRender();
+			return { render: () => [`drawn ${drawn}`], invalidate() { drawn = 1; }, handleInput(data: string) { if (data === "q") done(); else { drawn++; tui.requestRender(); } } };
+		});
+		says(asked > 1 ? "its own was called" : asked);
+	});
+	// Asks for a hundred drawings at once.
+	command("hurries", async (_: string, ctx: any) => {
+		let drawn = 0;
+		await ctx.ui.custom((tui: any, _theme: any, _keys: any, done: any) => ({
+			render: () => [`${++drawn}`], invalidate() {},
+			handleInput(data: string) { if (data === "q") { says(drawn); done(); } else for (let at = 0; at < 100; at++) tui.requestRender(); },
+		}));
+	});
 }

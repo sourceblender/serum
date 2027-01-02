@@ -244,7 +244,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C182 | todo | Prints only the final assistant text on stdout and errors on stderr. | cli-integration.md:20 | ca/print-mode | Serum also prints what the model said before its tool calls, as it arrives |
+| C182 | matched | Prints only the final assistant text on stdout and errors on stderr. | cli-integration.md:20 | ca/print-mode | "run: text mode leaves out what the model says before its tool calls", and side by side with Pi 1.12.0 |
 | C183 | matched | Exits non-zero when the final response has stop reason error or aborted. | cli-integration.md:20 | ca/print-mode | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. 1 after an error, 143 and 129 after a signal. serum/run_tests |
 | C184 | matched | A response cut off at the output limit still prints its text, warns on stderr and exits non-zero. | cli-integration.md:20 | ca/print-mode | Serum: `run: text mode preserves truncated output and exits nonzero`. |
 
@@ -255,7 +255,7 @@ See [README.md](README.md) for how to read and update a row.
 | C185 | matched | Writes the session header as the first record, with version, ID, timestamp and working directory. | json.md:21, cli-integration.md:34 | - | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py` |
 | C186 | matched | Every record is one JSON object ended by LF, with Unicode line separators left inside strings. | json.md:13, rpc.md:50 | ca/rpc-jsonl | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. U+2028 stays as it is. As C234 for RPC |
 | C187 | matched | Keeps stdout for JSONL and sends diagnostics, help and package chatter to stderr. | json.md:13, cli-integration.md:34 | ca/stdout-cleanliness, ca/models-json-error-diagnostic | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Help, errors and warnings |
-| C188 | todo | A failed or aborted response is only visible in the events and does not change the exit status, while a thrown invocation error exits non-zero. | cli-integration.md:34 | - | Serum exits with 1 after a failed response in JSON mode, Pi with 0 |
+| C188 | matched | A failed or aborted response is only visible in the events and does not change the exit status, while a thrown invocation error exits non-zero. | cli-integration.md:34 | - | "run: a failed reply is an error in text mode, and only an event in json mode", and side by side with Pi 1.12.0 |
 | C189 | matched | Accepts all prompts at start only and exits when they finish. | cli-integration.md:34, json.md:220 | ca/print-mode | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. serum/command_line_tests "command line: of several answers only the last is printed, and as JSON all of them" |
 | C190 | matched | Streams entries that extensions append during session_start. | - | ca/suite/print-mode-session-start-events | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Entries and messages |
 

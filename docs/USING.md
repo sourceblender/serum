@@ -51,7 +51,7 @@ a message that starts with a dash goes after `--`.
 serum -p "find the failing test and fix it"
 ```
 
-the reply streams to your terminal and you get your prompt back. if the model reaches for a tool, serum -ps it, hands
+you get the last reply once it's whole, and your prompt back. if the model reaches for a tool, serum runs it, hands
 back the result and lets it carry on until it's done talking. in a pipe you don't need the `-p`, and what comes in goes
 in front of your message:
 
@@ -61,8 +61,9 @@ git diff | serum "anything here I'll regret?"
 
 two things that surprise people:
 
-- **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
-  the chat or `--mode json` when you want to see its hands.
+- **the tools work quietly.** plain text mode prints the answer, not what it runs or says on the way. use
+  the chat or `--mode json` when you want to see its hands. in json a reply that failed is one of the events, and the
+  exit status stays 0.
 - **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum -p` starts
   fresh. add `-c` to go on where you left off in this folder:
 

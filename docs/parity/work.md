@@ -443,7 +443,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W316 | todo | `ctx.ui` gives access to dialogs, status and editor functions | extensions.md:1167 | ca/extensions-runner | - |
+| W316 | matched | `ctx.ui` gives access to dialogs, status and editor functions | extensions.md:1167 | ca/extensions-runner | In the chat: `terminal_chat_tests "questions: the answer comes back as pi gives it"`, `"status: extensions keep texts at the bottom, by key, until they take them away"` and `"extras: the title, the prompt and the words while it works"`. Components and the prompt: `stage_tests` |
 | W317 | matched | `ctx.mode` says whether Pi runs as `tui`, `rpc`, `json` or `print` | extensions.md:1171, extensions.md:3303 | ca/extensions-runner | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. `print`, `json` and `rpc`; `tui` in serum/opening_tests "trust: an extension can ask whoever is at the terminal" |
 | W318 | matched | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | Also true in both while `session_start` runs. |
 | W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
