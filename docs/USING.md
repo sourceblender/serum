@@ -89,7 +89,8 @@ serum "find the failing test and fix it"
 ```
 
 Enter sends the prompt. Shift+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
-xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there.
+xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there. So does Apple's
+Terminal, but there Serum asks macOS whether Shift is held, so Shift+Enter works. It doesn't over SSH.
 
 you can go on typing while an answer is being given. Enter then steers it: the model gets your message with its next request,
 after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
@@ -528,6 +529,48 @@ it can be more than one file, too: import your other files (`./words.ts`), JSON,
 packages with native code don't work, and neither does WebAssembly. while an extension loads it can read files and run programs, but
 serum's own tools and models answer it from `session_start` on.
 
+an extension can run an agent of its own, too, with its own tools and prompt. `Agent` comes from pi's package, and `ctx.modelRegistry`
+gives it your models and keys:
+
+```ts
+import { Agent } from "@earendil-works/pi-agent-core";
+
+export default function (pi) {
+  pi.registerCommand("second-opinion", {
+    async handler(question, ctx) {
+      const agent = new Agent({
+        initialState: { systemPrompt: "You doubt everything.", model: ctx.model },
+        streamFn: (model, context, { signal }) => ctx.modelRegistry.streamSimple(model, context, { signal }),
+      });
+      await agent.prompt(question);
+      ctx.ui.notify(agent.state.messages.at(-1).content.map((part) => part.text ?? "").join(""));
+    },
+  });
+}
+```
+
+`node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
+take a second or more.
+
+an extension can ask the web with `fetch()`, also while it loads:
+
+```ts
+export default async function (pi) {
+  const answer = await fetch("http://localhost:1234/v1/models");
+  const { data } = await answer.json();
+  pi.registerProvider("local", {
+    baseUrl: "http://localhost:1234/v1", apiKey: "none", api: "openai-completions",
+    models: data.map(({ id }) => ({
+      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
+  });
+}
+```
+
+it goes [through your proxy](#go-through-a-proxy), like what serum sends itself. as in pi, an extension may reach any address, also on
+your own network and without encryption, and nobody asks you first. so only run extensions you trust.
+
 an extension can also watch what happens and step in. this one keeps your agent off production:
 
 ```ts
@@ -965,6 +1008,10 @@ does a tool of yours ask a model? return what that took as `usage`, next to `con
 provider, model, usage })` is for what isn't part of a tool's result, such as an agent with a session of its own. both
 count in the session's totals.
 
+start timers, connections and programs in `session_start`, not at the top of your file, and stop them in `session_shutdown`. serum
+loads your extension for `serum --list-models` too, where no session ever comes. and each session loads it afresh, so don't count on
+what a variable held in the last one.
+
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
@@ -1369,6 +1416,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `HTTP 401 from the provider` | the key is wrong or expired |
 | `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
+| text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
 | `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
 
 to stop a run, press Ctrl-C. the command it was running stops too.
