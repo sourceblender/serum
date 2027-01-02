@@ -1,4 +1,5 @@
 // What `node:tls` and `node:https` do between the two ends of this machine. Run with Node 24 to write `node_tls.txt` again.
+import { createHash } from "node:crypto";
 import * as http from "node:http";
 import * as http2 from "node:http2";
 import * as https from "node:https";
@@ -30,7 +31,7 @@ export default async function () {
 
 	attempt("names", () => [Object.keys(tls).filter((one) => one !== "default").sort(), Object.keys(https).filter((one) => one !== "default").sort(), tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_ECDH_CURVE, tls.DEFAULT_CIPHERS]);
 	attempt("names of http2", () => [http2.constants, String(http2.sensitiveHeaders)]);
-	attempt("trusted", () => [tls.rootCertificates.length > 50, tls.rootCertificates.every((one) => one.startsWith("-----BEGIN CERTIFICATE-----\n")), Object.isFrozen(tls.rootCertificates), tls.getCACertificates().length >= tls.rootCertificates.length, tls.getCiphers().includes("ecdhe-rsa-aes128-gcm-sha256"), tls.getCiphers().includes("tls_aes_256_gcm_sha384")]);
+	attempt("trusted", () => [tls.rootCertificates.length, createHash("sha256").update(tls.rootCertificates.join()).digest("hex"), tls.getCACertificates("bundled").length, tls.rootCertificates.every((one) => one.startsWith("-----BEGIN CERTIFICATE-----\n")), Object.isFrozen(tls.rootCertificates), tls.getCACertificates().length >= tls.rootCertificates.length, tls.getCiphers().includes("ecdhe-rsa-aes128-gcm-sha256"), tls.getCiphers().includes("tls_aes_256_gcm_sha384")]);
 	attempt("protocols", () => { const out: any = {}; tls.convertALPNProtocols(["h2", "http/1.1"], out); return [...out.ALPNProtocols]; });
 	for (const [host, names, name] of [["a.b", "DNS:a.b"], ["a.b", "DNS:*.b"], ["x.a.b", "DNS:*.a.b"], ["y.x.a.b", "DNS:*.a.b"], ["A.B.", "DNS:a.b"], ["a.b", "DNS:c.d, DNS:e.f"], ["1.2.3.4", "IP Address:1.2.3.4"], ["1.2.3.4", "DNS:1.2.3.4"], ["::1", "IP Address:0:0:0:0:0:0:0:1"], ["a.b", "", "a.b"], ["a.b", "", "*.b"], ["a.b", "URI:http://a.b/", "a.b"], ["a.b", "DNS:\"a.b\", DNS:c"], ["xa.b", "DNS:x*.b"], ["a.b", "", ""]] as [string, string, string?][])
 		attempt("whose", () => failed(tls.checkServerIdentity(host, { subject: name === undefined ? {} : { CN: name }, subjectaltname: names || undefined } as any)));
