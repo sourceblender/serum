@@ -2424,8 +2424,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
     this API: a second at first, not half a second, and never for a quota that is used up.
   - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
-  - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
-    speak this API, with a token as its key. It was only tried against a local server with a made-up one.
+  - It was only tried against a local server with a made-up token.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
     `reasoningSummary` of an extension's own requests.
   - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
@@ -2449,6 +2448,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
   - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
     `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · `packages/mcp/codex_sign_in.blood`: **signing in to OpenAI Codex**, from pi's `ai/src/auth/oauth/openai-codex.ts` at
+  `65caf26a5a`, in the browser or with a code, and the provider `openai-codex` with its 11 models from
+  `ai/catalog/providers/openai-codex.ts` (`codex_models` in `packages/ai/gpt.blood`). `parity/record_codex_login.py` writes down what
+  pi 1.12.0 asks for, and the tests hold Serum to it.
+  - The app ID is pi's until Serum has its own (`app_ids.blood`).
+  - Different: Serum tells OpenAI that it's `serum` in `originator`, where pi says `pi`.
+  - Different: what OpenAI answers is never printed whole, since it can have tokens in it. pi shows the body.
+  - Different: the login only goes to `https://chatgpt.com`.
+  - Different: the sign-in in the browser ends after five minutes, as Serum's others do. pi waits for as long as one likes.
 - 2027-01-02 · `packages/mcp/copilot_sign_in.blood`: **signing in to GitHub Copilot**, from pi's `ai/src/auth/oauth/github-copilot.ts` at
   `65caf26a5a`. In 21 sign-ins and 4 renewals against a pretend GitHub, Serum asks for the same as pi 1.12.0, with the same headers
   and waits, and ends with the same login or the same error (`copilot_cases_tests.blood`, `test_data/pi_copilot_renewals.jsonl`).
