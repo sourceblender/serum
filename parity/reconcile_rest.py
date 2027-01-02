@@ -1841,41 +1841,38 @@ def c123_stdout(k):
 
 @sc
 def c132_question(k):
-    """A question of `auth login` on a terminal: answered, ended and interrupted. Is the terminal as it was?"""
-    import pty, select, termios
+    """A question of `auth login` on a terminal: answered, ended and interrupted. Is the terminal as it was?
+
+    A shell stays on the terminal, since macOS takes a terminal away with the last program on it."""
+    import pty, select, shlex
 
     r = []
     for name, typed in (("answer", b"secret\r"), ("end of input", b"\x04"), ("Ctrl+C", b"\x03")):
         L = Lab(k, lambda b, i: text("F"))
-        here, there = pty.openpty()
-        before = termios.tcgetattr(there)
-        p = subprocess.Popen(
-            [L.bin, "auth", "login", "groq"],
-            cwd=L.cwd,
-            env=L.env,
-            stdin=there,
-            stdout=there,
-            stderr=there,
-            start_new_session=True,
-            preexec_fn=lambda: __import__("fcntl").ioctl(0, termios.TIOCSCTTY, 0),
-        )
+        line = f"trap : INT; stty -g > before; {shlex.quote(L.bin)} auth login groq; echo $? > code; stty -g > after"
+        pid, here = pty.fork()
+        if pid == 0:
+            os.chdir(L.cwd)
+            os.execve("/bin/sh", ["sh", "-c", line], L.env)
         said, t, sent = b"", time.time(), False
-        while time.time() - t < 15 and p.poll() is None:
+        while time.time() - t < 15 and not (L.cwd / "after").exists():
             if select.select([here], [], [], 0.2)[0]:
-                said += os.read(here, 4096)
+                try:
+                    said += os.read(here, 4096)
+                except OSError:
+                    break
             elif said and not sent and time.time() - t > 2.5:
                 os.write(here, typed)
                 sent = True
-        code = p.poll()
-        if code is None:
-            p.kill()
-            code = "HUNG"
-        while select.select([here], [], [], 0.2)[0]:
-            said += os.read(here, 4096)
-        same = termios.tcgetattr(there)[:4] == before[:4]
-        r.append((name, code, "as before" if same else "changed", said.decode(errors="replace")))
+        time.sleep(0.3)
+        kept = [(L.cwd / f).read_text().strip() if (L.cwd / f).exists() else None for f in ("before", "after", "code")]
+        r.append((name, kept[2], "as before" if kept[0] == kept[1] else "changed", said.decode(errors="replace")))
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         os.close(here)
-        os.close(there)
+        os.waitpid(pid, 0)
         L.close()
     return r
 
