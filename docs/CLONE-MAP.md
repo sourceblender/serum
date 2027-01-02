@@ -1030,7 +1030,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
-  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
+  `/login llama.cpp` and `/llama` came on 2027-01-02, and classifying on 2027-01-01, see below.
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -1217,6 +1217,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     later than in pi.
   - Different: a change in `/settings` counts once the chat is idle, and `/settings` can't be opened before that either.
   - Different: `/reload` starts anew, and the next request is the first to be kept warm.
+  - As in pi: the cost of a request that was replaced while it was on its way isn't written down.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.
@@ -2112,6 +2113,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
+  `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
+  - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.
+  - Different: the pages stand where Serum asks its other questions, and the keys at their end are the ones in `keybindings.json`.
+  - Different: a saved `!command` for the key isn't run. Serum says so, and a `$NAME` works.
+  - Different: a saved server without a key doesn't get `LLAMA_API_KEY`, unless that is for the same server.
+  - Different: an address of Hugging Face that leads to another site isn't followed, so the token stays there.
 - 2027-01-02 · **Leaving the terminal for a while.** Ctrl+G, Ctrl+Z, double Escape and a terminal that is gone, from pi's
   `external-editor.ts` and `interactive-mode.ts` at `65caf26a5a`. Parts of the editor are adapted from
   [pi-blood's `app.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/app.blood) at `29ad5c4`.

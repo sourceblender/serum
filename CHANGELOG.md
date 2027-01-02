@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
+  progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
+- After `/resume`, the chat says "Resumed session".
 - Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
   get Serum's name as well. Headers in `models.json` go first.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
