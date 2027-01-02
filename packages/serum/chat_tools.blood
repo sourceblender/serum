@@ -1,0 +1,180 @@
+/// The rows of tools in the chat: who draws them, the box around them, and what is shown of them (pi
+/// `components/tool-execution.ts`).
+namespace serum
+
+/// A tool as it was drawn last. It stays until something about it changes.
+struct DrawnTool {
+    id: str,
+    revision: u64,
+    expanded: bool,
+    width: u64,
+    version: u64,
+    /// Tenths of a second, while that is shown.
+    elapsed: Option<u64>,
+    labels: str,
+    lines: Vec<RenderLine>,
+}
+
+/// Part of the conversation that a click opens or closes, with its first line and the one after it.
+@derive(Copy)
+struct FoldZone {
+    first: u64,
+    end: u64,
+    row: u64,
+    /// In a reply, which of its thoughts.
+    run: Option<u64> = .None,
+}
+
+fn ChatScreen.tool_look(screen: ChatScreen, width: u64, expanded: bool) -> ToolLook {
+    ToolLook {
+        theme: screen.look.theme.clone(), markdown: screen.look.markdown.clone(), hyperlinks: screen.look.hyperlinks,
+        width: if width > 2 { width - 2 } else { 1 }, expanded, expand_key: screen.bindings.hint("app.tools.expand"), place: screen.place.clone(),
+    }
+}
+
+fn TranscriptTool.elapsed(tool: TranscriptTool, now_ns: u64) -> Option<u64> {
+    if !tool.running { return .None }
+    let .Some(began) = tool.began_ns else { return .None }
+    .Some(if now_ns > began { (now_ns - began) / 1_000_000 } else { 0 })
+}
+
+/// Whether it shows how long it has been running.
+fn TranscriptTool.ticks(tool: TranscriptTool) -> bool { tool.running && tool.began_ns.is_some() && tool.name is "bash" | "powershell" | "codemode" }
+
+/// The text below the call.
+fn ChatScreen.tool_output(mut screen: ChatScreen, tool: TranscriptTool) -> str {
+    let .Some(result) = tool.result else { return "" }
+    if tool.name != "codemode" { return screen.pictures.result_text(tool) }
+    if tool.running { return "" }
+    let out = serum.tools.tool_display_text(script_output(result.content))
+    let labels = screen.pictures.labels(tool)
+    if !out.is_empty() && !labels.is_empty() { out.push("\n") }
+    "$out$labels"
+}
+
+/// The call and its result, without the box. Most results stand apart from the call; those of a tool without a look don't.
+fn ChatScreen.tool_lines(mut screen: ChatScreen, tool: TranscriptTool, look: ToolLook) -> Vec<str> {
+    let out = serum.markdown.wrap_text(look.call(tool), look.width)
+    out.append_cloned(screen.tool_answer(tool, look))
+    out
+}
+
+fn ChatScreen.tool_answer(mut screen: ChatScreen, tool: TranscriptTool, look: ToolLook) -> Vec<str> {
+    if tool.coming || tool.result.is_none() && !tool.ticks() && tool.preview.is_none() { return [] }
+    let answer = look.result(tool, screen.tool_output(tool), tool.elapsed(screen.now_ns))
+    if answer.is_empty() { return [] }
+    let apart = tool.name.starts_with("mcp__") || tool.name is "bash" | "powershell" | "read" | "edit" | "write" | "grep" | "find" | "ls" | "codemode"
+    let out: Vec<str> = if apart { [""] } else { [] }
+    out.append_cloned(answer)
+    out
+}
+
+/// Draws the tool in the row `at` of the conversation. One that is still coming in has no row, and `at` is after the last.
+fn ChatScreen.append_tool(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, tool: TranscriptTool, at: u64, width: u64) {
+    append_gap(mut lines)
+    let first = lines.len()
+    let expanded = tool.expanded ?? screen.expand_scripts
+    let drawn = if tool.coming { serum.extensions.Drawn.Nothing } else { rendered_tool(screen, tool.id) }
+    match drawn {
+        .Tool { own_shell, call, result } => {
+            let painted_before = painted.len()
+            let (look, pad) = (screen.tool_look(width, expanded), if own_shell { "" } else { " " })
+            if !own_shell { lines.push("") }
+            if call is .Some(rows) { screen.pictures.append_drawn(mut lines, mut painted, "${tool.id} call", rows, pad, width) }
+            else { append_rendered(mut lines, mut painted, serum.markdown.wrap_text(look.call(tool), look.width), pad) }
+            if result is .Some(rows) { screen.pictures.append_drawn(mut lines, mut painted, tool.id, rows, pad, width) }
+            else { append_rendered(mut lines, mut painted, screen.tool_answer(tool, look), pad) }
+            if !own_shell {
+                lines.push("")
+                screen.look.box_tool(lines, mut painted, painted_before, first, tool, width)
+            }
+        },
+        .Lines(rows) => append_rendered(mut lines, mut painted, rows, ""),
+        .Nothing => {
+            let elapsed = if tool.ticks() { tool.elapsed(screen.now_ns).map { move ms => ms / 100 } } else { Option<u64>.None }
+            // Also so that the pictures are kept.
+            let labels = screen.pictures.labels(tool)
+            let version = screen.look.version
+            let is_kept = if screen.drawn.tools.get_view(at) is .Some(old) {
+                !tool.coming && old.id == tool.id && old.revision == tool.revision && old.expanded == expanded && old.width == width && old.version == version && old.elapsed == elapsed && old.labels == labels
+            } else { false }
+            if !is_kept {
+                let made = boxed(screen.tool_lines(tool, screen.tool_look(width, expanded)), screen.look.cell_color(tool_background(tool)), width)
+                screen.drawn.tools.insert(at, DrawnTool { id: tool.id.clone(), revision: tool.revision, expanded, width, version, elapsed, labels, lines: made })
+            }
+            if screen.drawn.tools.get_view(at) is .Some(now) {
+                for line in now.lines {
+                    painted.push((lines.len(), line.clone()))
+                    lines.push(line.text.clone())
+                }
+            }
+        },
+    }
+    if tool.result.is_some() { screen.folds.push(FoldZone { first, end: lines.len(), row: at }) }
+    screen.pictures.append(mut lines, mut painted, tool, first, width, screen.look.style(.ToolOutput))
+}
+
+/// Lines in a box of one color. What has a color behind it keeps that.
+fn boxed(rows: Vec<str>, background: ui.tokens.PackedColor, width: u64) -> Vec<RenderLine> {
+    let all: Vec<str> = [""]
+    all.append_cloned(rows)
+    all.push("")
+    filled_rows(all, background, width, 1)
+}
+
+/// The same without the empty lines above and below.
+fn filled_rows(rows: Vec<str>, background: ui.tokens.PackedColor, width: u64, pad: u64) -> Vec<RenderLine> {
+    let out: Vec<RenderLine> = []
+    for row in rows {
+        let line = if row.is_empty() { RenderLine {} } else { parse_render_line("${" ".repeat(pad)}$row") }
+        let spans: Vec<RenderSpan> = []
+        for span in line.spans {
+            let style = span.style
+            if style.background == ui.tokens.PackedColor.default() { style.background = background }
+            spans.push(RenderSpan { style, ..span.clone() })
+        }
+        let used = cells(line.text)
+        if used < width { spans.push(RenderSpan { text: " ".repeat(width - used), style: tui.Style { background } }) }
+        out.push(RenderLine { text: line.text.clone(), spans })
+    }
+    out
+}
+
+/// Calls that the model is still writing.
+fn ChatScreen.append_coming(mut screen: ChatScreen, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, reply: serum.ai.AssistantMessage, width: u64) {
+    let at = screen.transcript.rows.len()
+    for block in reply.content {
+        if block is .ToolCall { id, name, arguments, .. } && !name.is_empty() {
+            screen.append_tool(mut lines, mut painted, TranscriptTool { id: id.clone(), name: name.clone(), args: arguments.clone(), coming: true }, at, width)
+            at += 1
+        }
+    }
+}
+
+/// Opens or closes what was clicked. False when there is nothing to open.
+fn ChatScreen.toggle_fold(mut screen: ChatScreen, line: u64) -> bool {
+    for zone in screen.folds {
+        if line < zone.first || line >= zone.end { continue }
+        if zone.run is .Some(run) { screen.thinking.click(zone.row, run); return true }
+        if screen.unfold(zone.row) { return true }
+        let all = screen.expand_scripts
+        let done = screen.transcript.change_tool(zone.row) { tool => tool.expanded = .Some(!(tool.expanded ?? all)) }
+        screen.render_dirty = screen.render_dirty || done
+        return done
+    }
+    false
+}
+
+/// Says what the edits in a reply would change, before the first of them is made.
+fn preview_edits(event: TalkEvent, place: serum.tools.Place) needs { Show, std.sys.Fs } {
+    let .Agent { event: said } = event else { return }
+    let .MessageEnd { message } = said else { return }
+    let .Assistant(reply) = message else { return }
+    if reply.stop_reason is .Error | .Aborted { return }
+    for block in reply.content {
+        let .ToolCall { id, name, arguments, arguments_error } = block else { continue }
+        if name != "edit" || arguments_error.is_some() { continue }
+        let preview = try { EditPreview { diff: serum.tools.preview_edit(arguments, place)? } } catch { serum.agent.ToolError { message, .. } => EditPreview { error: message } }
+        Show.show(TalkEvent.EditPreview { id: id.clone(), preview })
+    }
+}

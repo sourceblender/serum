@@ -15,9 +15,14 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#endif
 
 extern char **environ;
 
@@ -181,6 +186,36 @@ static JSValue decode(JSContext *ctx, const uint8_t *data, size_t len) {
     return text;
 }
 
+/* What Serum was started with, after its own name. */
+static JSValue arguments(JSContext *ctx) {
+    JSValue out = JS_NewArray(ctx);
+#ifdef __APPLE__
+    char **all = *_NSGetArgv();
+    for (int i = 1; i < *_NSGetArgc() && !JS_IsException(out); i++) put(ctx, &out, (uint32_t)(i - 1), JS_NewString(ctx, all[i]));
+#else
+    FILE *from = fopen("/proc/self/cmdline", "re");
+    if (!from) return out;
+    char *one = NULL;
+    size_t room = 0;
+    for (uint32_t i = 0; getdelim(&one, &room, 0, from) > 0 && !JS_IsException(out); i++) if (i) put(ctx, &out, i - 1, JS_NewString(ctx, one));
+    free(one);
+    fclose(from);
+#endif
+    return out;
+}
+
+/* The file that runs. */
+static JSValue program(JSContext *ctx) {
+    char path[PATH_MAX + 1], whole[PATH_MAX + 1];
+#ifdef __APPLE__
+    uint32_t room = sizeof path;
+    if (_NSGetExecutablePath(path, &room)) return refuse(ctx, ENAMETOOLONG);
+#else
+    strcpy(path, "/proc/self/exe");
+#endif
+    return realpath(path, whole) ? JS_NewString(ctx, whole) : refuse(ctx, errno);
+}
+
 static JSValue call(JSContext *ctx, const char *what, const char *a, const char *b, int number, JSValueConst bytes) {
 #define IS(name) (!strcmp(what, name))
 #define DONE(x) ((x) < 0 ? refuse(ctx, errno) : JS_UNDEFINED)
@@ -188,7 +223,13 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     struct stat st;
     if (IS("cwd")) return getcwd(path, sizeof path) ? JS_NewString(ctx, path) : refuse(ctx, errno);
     if (IS("env")) return environment(ctx);
+    if (IS("arguments")) return arguments(ctx);
+    if (IS("program")) return program(ctx);
     if (IS("machine")) return machine(ctx);
+    if (IS("random")) {
+        uint8_t bytes[256];
+        return getentropy(bytes, sizeof bytes) < 0 ? refuse(ctx, errno) : JS_NewArrayBufferCopy(ctx, bytes, sizeof bytes);
+    }
     if (IS("pid")) return JS_NewInt64(ctx, getpid());
     if (IS("decode")) {
         size_t len;

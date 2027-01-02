@@ -6,7 +6,7 @@ const GROQS: str = "openai/gpt-oss-120b"
 
 /// What the first login with `provider` leads to, the model of the conversation after that, and how often someone was asked
 /// for a list. `answer` is what they get.
-fn logs_in_first(provider: str, models: str = NO_PROVIDERS, settings: str = "{}", answer: serum.ai.Fetched = serum.ai.Fetched { failure: .Some("down") }, stops: bool = false) -> (str, str, u64) needs { serum.extensions.JsSys, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, NoTalk } {
+fn logs_in_first(provider: str, models: str = NO_PROVIDERS, settings: str = "{}", answer: serum.ai.Fetched = serum.ai.Fetched { failure: .Some("down") }, stops: bool = false, earlier: str = "") -> (str, str, u64) needs { serum.extensions.JsSys, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, NoTalk } {
     let home = std.r#test.TempDir.with_prefix("serum-first")?
     defer { let _ = try home.close() }
     let folder = std.path.join(home.path(), ".serum/agent")
@@ -26,6 +26,7 @@ fn logs_in_first(provider: str, models: str = NO_PROVIDERS, settings: str = "{}"
         let before = talk.lacks_model ?? "has one"
         std.test.assert_msg(before.contains("Use /login to log in to a provider") && !before.contains("LITELLM_"), before)
         std.sys.write_text(std.path.join(folder, "auth.json"), "{\"own\":{\"type\":\"api_key\",\"key\":\"k\",\"origins\":[\"https://a.test\"]}${if provider == "own" { "" } else { ",\"$provider\":{\"type\":\"api_key\",\"key\":\"k\"}" }}}")?
+        if !earlier.is_empty() { let _ = talk.record.session.add_model(provider, earlier) catch { serum.sessions.SessionError { message } => message.clone() } }
         talk.accounts_changed(provider)
         let cancel = std.tasks.CancelSource.new()
         defer cancel.close()
@@ -40,7 +41,9 @@ fn logs_in_first(provider: str, models: str = NO_PROVIDERS, settings: str = "{}"
         }
         if talk.lacks_model.is_none() {
             let saved = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(folder, "settings.json"))?)?
-            std.test.assert_eq_str("saved", "${saved_text(saved, "defaultProvider")}/${saved_text(saved, "defaultModel")}", "${talk.model.provider}/${talk.model.id}")
+            // What a gateway recommends isn't the user's own choice.
+            let want = if provider == serum.ai.RADIUS { "${saved_text(std.json.Value.parse(settings)?, "defaultProvider")}/${saved_text(std.json.Value.parse(settings)?, "defaultModel")}" } else { "${talk.model.provider}/${talk.model.id}" }
+            std.test.assert_eq_str("saved", "${saved_text(saved, "defaultProvider")}/${saved_text(saved, "defaultModel")}", want)
         }
         (said, if talk.lacks_model.is_some() { "none" } else { "${talk.model.provider}/${talk.model.id}" }, asked.with_mutex { all => all.len() })
     }
@@ -100,5 +103,114 @@ test "a chat without a model opens, says how to get one, and goes on after the l
         }
         // The first prompt isn't sent, the last one is. Both logins are confirmed, and only the first chooses.
         std.test.assert_msg(text.contains(NOTHING_SET_UP) && text.split("Saved API key for Groq.").len() == 3 && text.split("Selected groq/$GROQS").len() == 2 && text.split("reply: ").len() == 2, text)
+    }
+}
+
+test "a login with the gateway counts at once, and so does the next one and a logout" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // What the environment says, and who answers after the logout.
+        for (base, key) in [("", ""), ("https://usual.test", "sk-usual")] {
+            let home = std.r#test.TempDir.with_prefix("serum-first")?
+            defer { let _ = try home.close() }
+            let folder = std.path.join(home.path(), ".serum/agent")
+            let auth = std.path.join(folder, "auth.json")
+            std.sys.Fs.make_dir_all(folder)?
+            let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?
+            let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let script = serum.ai.wire_script_turns([])
+            defer std.sync.Shared.release_mutex(move script)
+            let usual = LiteLLMConfig { api_base: base.clone(), api_key: key.clone() }
+            let start = provide { Config.Fixed(usual.clone()), std.sys.Env.Fixed(env.clone()) } { gateway_config(LiteLLMConfig {}) }
+            provide {
+                std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned([listed()], asked.share()), serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+                serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(start, serum.extensions.no_extensions(), env), Config.Fixed(usual), Show.Afterwards,
+            } {
+                let talk = open_talk(RunOptions { no_mcp: true, session: SessionAsk { unsaved: true }, may_lack_model: true, mode: "tui" })?
+                let cancel = std.tasks.CancelSource.new()
+                defer cancel.close()
+                let interrupt = Interrupt.for_token(cancel.token())
+                defer { let _ = interrupt.close() catch { std.sys.IoError { .. } => .None } }
+                for (host, secret) in [("one", "sk-one"), ("two", "sk-two")] {
+                    std.sys.write_text(auth, "{\"litellm\":{\"type\":\"api_key\",\"key\":\"$secret\",\"env\":{\"LITELLM_API_BASE\":\"https://$host.test\"}}}")?
+                    talk.accounts_changed("litellm")
+                    let (found, _) = talk.look_for_models(mut interrupt, cancel)
+                    let theirs = found.of("litellm")
+                    std.test.assert_eq_str("listed", std.text.join(theirs.map { model => model.id.clone() }, ","), "A,b")
+                    // The model that's in use goes along by itself.
+                    if host == "one" { assert talk.choose_entry(theirs[1], "", false, mut interrupt) is .ModelChosen }
+                    std.test.assert_eq_str("in use", "${talk.config.api_base} ${talk.config.api_key} ${talk.config.refusal}", "https://$host.test $secret ")
+                    let script = Models.reach("litellm", "b", cancel.token())
+                    std.test.assert_eq_str("for extensions", if script is .Some(one) { one.config.api_key.clone() } else { "nobody" }, secret)
+                }
+                // One that the gateway doesn't list goes along, too.
+                talk.model.id = "gone"
+                talk.accounts_changed("litellm")
+                std.test.assert_eq_str("not listed", "${talk.model.id} ${talk.config.api_base} ${talk.config.api_key}", "gone https://two.test sk-two")
+                std.sys.write_text(auth, "{}")?
+                talk.accounts_changed("litellm")
+                std.test.assert_eq_str("after the logout", "${talk.config.api_base} ${talk.config.api_key} ${talk.config.refusal}", if base.is_empty() { "  Provider is not configured: litellm" } else { "$base $key " })
+            }
+        }
+    }
+}
+
+test "a key from the command line stays with its gateway when a login brings another one" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        // What the environment and the command line say, the logins one after the other, and what is used with each.
+        let cases: Vec<((str, str), (str, str), Vec<str>, Vec<str>)> = [
+            (("https://env.test", "sk-env"), ("", "sk-typed"), ["", "one", "two", ""], ["env sk-typed", "one sk-one", "two sk-two", "env sk-typed"]),
+            (("https://env.test", "sk-env"), ("", "sk-typed"), ["one", "two", "one", ""], ["one sk-typed", "two sk-two", "one sk-typed", "env sk-env"]),
+            (("https://env.test", "sk-env"), ("https://typed.test", "sk-typed"), ["one", "typed", ""], ["typed sk-typed", "typed sk-typed", "typed sk-typed"]),
+            (("https://env.test", "sk-env"), ("https://typed.test", ""), ["typed"], ["typed sk-typed-saved"]),
+            (("", ""), ("", "sk-typed"), ["", "one"], [" sk-typed", "one sk-one"]),
+        ]
+        for (usual, typed, logins, want) in cases {
+            let config = LiteLLMConfig {}
+            for at in 0..logins.len() {
+                let host = logins[at].clone()
+                let secret = if host == "typed" { "sk-typed-saved" } else { "sk-$host" }
+                std.sys.write_text("/home/me/.serum/agent/auth.json", if host.is_empty() { "{}" } else { "{\"litellm\":{\"type\":\"api_key\",\"key\":\"$secret\",\"env\":{\"LITELLM_API_BASE\":\"https://$host.test\"}}}" })?
+                config = if at > 0 { config.today() } else {
+                    provide { Config.Fixed(LiteLLMConfig { api_base: usual.0.clone(), api_key: usual.1.clone() }) } { gateway_config(LiteLLMConfig { api_base: typed.0.clone(), api_key: typed.1.clone() }) }
+                }
+                let there = config.api_base.replace("https://", "").replace(".test", "")
+                std.test.assert_eq_str("${usual.0} ${typed.0} ${typed.1}, login ${at + 1}", "$there ${config.api_key}", want[at])
+            }
+        }
+    } }
+}
+
+test "the model in use goes along with a login to the gateway whose models can't be listed" {
+    provide { std.sys.Host } {
+        for answer in [serum.ai.Fetched { failure: .Some("down") }, serum.ai.Fetched { status: 200, body: "{\"data\":[]}" }] {
+            let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), serum.ai.Fetch.Canned([answer.clone()], asked.share()), Config.Fixed(LiteLLMConfig {}) } {
+                std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+                let start = gateway_config(LiteLLMConfig {})
+                let model = serum.ai.Model { id: "mine", provider: "litellm" }
+                std.test.assert_eq_str("without a login", renewed_model(model, start).config.refusal, "Provider is not configured: litellm")
+                std.sys.write_text("/home/me/.serum/agent/auth.json", "{\"litellm\":{\"type\":\"api_key\",\"key\":\"sk-one\",\"env\":{\"LITELLM_API_BASE\":\"https://one.test\"}}}")?
+                let now = renewed_model(model, start)
+                std.test.assert_eq_str("with one", "${now.model.id} ${now.config.api_base} ${now.config.api_key} ${now.config.refusal}", "mine https://one.test sk-one ")
+            }
+        }
+    }
+}
+
+test "the first login to Radius takes the model it recommends for the account" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (usual, mine) = ("deepseek-v4.1-flash", "{\"defaultProvider\":\"radius\",\"defaultModel\":\"a\"}")
+        let cases: Vec<((str, str, u64), str)> = [
+            (logs_in_first("radius", NO_PROVIDERS, "{}", gateway_offers(["a", usual.clone(), "b"], "b"))?, "b"), (logs_in_first("radius", NO_PROVIDERS, mine, gateway_offers(["a", usual.clone(), "b"], "b"))?, "a"),
+            (logs_in_first("radius", NO_PROVIDERS, "{}", gateway_offers(["a", usual.clone(), "b"], "gone"))?, usual.clone()), (logs_in_first("radius", NO_PROVIDERS, "{}", gateway_offers(["a", "b"]))?, "a"),
+            // The conversation had one.
+            (logs_in_first("radius", NO_PROVIDERS, mine, gateway_offers(["a", usual.clone(), "b"], "gone"), false, "b")?, "b"), (logs_in_first("radius", NO_PROVIDERS, mine, gateway_offers(["a", "b"], "b"), false, "gone")?, "a"),
+            // Without an answer it's the one that most people have.
+            (logs_in_first("radius")?, usual.clone()),
+        ]
+        for (got, want) in cases { std.test.assert_eq_str("chosen", "${got.0}; ${got.1}, asked ${got.2}", "Selected radius/$want; radius/$want, asked 1") }
     }
 }

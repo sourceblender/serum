@@ -1,0 +1,93 @@
+/// Extensions that ask a model with a function they import, past Serum. `direct_calls.ts` ran in real pi 1.12.0 as well, against a
+/// server that turns everything down. `pi_direct_calls.jsonl` has what it said there, and the requests.
+namespace serum
+
+const DIRECT_CALLS: str = "packages/extensions/fixtures/direct_calls.ts"
+
+/// One command in an extension, and everything it says and sends. Every request ends with "no, thanks".
+fn direct_run(extension: str, command: str, models: str) -> (str, Vec<str>, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-direct")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", models)?
+    let script = serum.ai.wire_script_turns([])
+    defer std.sync.Shared.release_mutex(move script)
+    script.with_mutex { mut state => state.set_failure("no, thanks") }
+    let (out, told) = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        provide { RpcInput.InTurn } {
+            std.sys.Stdio.Capture.feed_text("${std.text.join(typed([command.clone()]), "\n")}\n")
+            let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: "mine/m", extension: [extension.clone()] })?
+        }
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    (out.lines().filter({ line => line.contains("extension_error") }).get_cloned(0) ?? "", told.lines().filter({ line => line.starts_with("@ ") }).map { line => line[2..].clone() }, script.with_mutex { state => state.requests.clone() })
+}
+
+const DIRECT_MODELS: str = r#"{"providers":{"mine":{"baseUrl":"https://mine.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#
+
+test "direct calls: what an extension imports answers and asks as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let pi = std.sys.Fs.read_text("packages/serum/test_data/pi_direct_calls.jsonl")?.trim().lines().map { line => json(line) }
+        let (told, said, sent) = direct_run(DIRECT_CALLS, "/direct ${field_value(pi[0], "keys").encode()}", DIRECT_MODELS)?
+        let words = pi.filter { one => one.get_view("said").is_some() }
+        assert words.len() == 172
+        if said.len() != words.len() { std.test.assert_eq_str("the last of ${said.len()}", told, "") }
+        for i in 0..words.len() { std.test.assert_eq_str("said", json(said[i]).encode(), field_value(words[i], "said").encode()) }
+        let requests = pi.filter { one => one.get_view("request").is_some() }
+        assert requests.len() == 46 && sent.len() == requests.len()
+        for i in 0..requests.len() {
+            let want = saved_items(requests[i], "request")
+            let address = sent[i].url.split("?")[0].replace("https://models.test", "")
+            let key = sent[i].headers.filter { header => std.text.lower(header.0) == "authorization" || std.text.lower(header.0) == "x-api-key" }
+            std.test.assert_eq_str("$i address", address, want[0].as_str() ?? "")
+            std.test.assert_eq_str("$i key", if !key.is_empty() { key[0].1.clone() } else if sent[i].api_key.is_empty() { "" } else { "Bearer ${sent[i].api_key}" }, want[1].as_str() ?? "")
+            let body = json(sent[i].body)
+            for name in ["reasoning", "reasoning_effort", "thinking"] {
+                std.test.assert_eq_str("$i $name", field_value(body, name).encode(), field_value(want[2], name).encode())
+            }
+        }
+    }
+}
+
+test "direct calls: the models of Serum's providers can be looked up once extensions are loaded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-looks")?
+        defer { let _ = try home.close() }
+        let extension = "${home.path()}/looks.ts"
+        std.sys.write_text(extension, r#"import { getModel, getModels, getProviders } from "@earendil-works/pi-ai";
+            export default (pi: any) => {
+                try { getModel("groq", "fast"); } catch (error: any) { console.error("@", error.message); }
+                pi.registerCommand("look", { async handler() {
+                    const ids = (all: any[]) => all.map(({ provider, id }) => `${provider}/${id}`).join();
+                    console.error("@", getModel("groq", "fast").api, String(getModel("groq", "nope")), String(getModel("nope", "fast")));
+                    console.error("@", ids(getModels("groq")), `[${ids(getModels("mine"))}]`, `[${ids(getModels("nope"))}]`, getProviders().join());
+                } });
+            };"#)?
+        let models = r#"{"providers":{"mine":{"baseUrl":"https://mine.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]},"groq":{"apiKey":"k","models":[{"id":"fast"},{"id":"slow"}]}}}"#
+        let (_, said, sent) = direct_run(extension, "/look", models)?
+        assert sent.is_empty()
+        std.test.assert_eq_str("said", std.text.join(said, "\n"), "Serum knows its models once all extensions are loaded. Call getModel() from a handler\nopenai-completions undefined undefined\ngroq/fast,groq/slow [] [] groq")
+    }
+}
+
+test "direct calls: an extension's own way for an API stays when the built-in ones are put back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-keeps")?
+        defer { let _ = try home.close() }
+        let extension = "${home.path()}/keeps.ts"
+        std.sys.write_text(extension, r#"import { getApiProvider, registerApiProvider, registerBuiltInApiProviders, resetApiProviders } from "@earendil-works/pi-ai/compat";
+            export default (pi: any) => {
+                pi.registerCommand("keeps", { async handler() {
+                    const mine = () => { throw new Error("mine"); };
+                    const who = () => { try { getApiProvider("openai-completions").streamSimple({ api: "openai-completions" }); return "theirs"; } catch (error: any) { return error.message; } };
+                    registerApiProvider({ api: "openai-completions", stream: mine, streamSimple: mine });
+                    registerBuiltInApiProviders();
+                    console.error("@", who() === "mine");
+                    resetApiProviders();
+                    console.error("@", who() === "mine");
+                } });
+            };"#)?
+        let (told, said, _) = direct_run(extension, "/keeps", DIRECT_MODELS)?
+        std.test.assert_eq_str("whose ($told)", std.text.join(said, " "), "true false")
+    }
+}

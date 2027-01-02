@@ -1,0 +1,182 @@
+/// Thinking in the chat (pi `test/assistant-message.test.ts`).
+namespace serum
+
+fn thought(text: str) -> serum.ai.AssistantContent { .Thinking { thinking: text.clone(), signature: .None } }
+
+fn said(text: str) -> serum.ai.AssistantContent { .Text { text: text.clone() } }
+
+/// The reply, line by line, without the empty one before it.
+fn drawn_reply(mut s: ChatScreen, reply: serum.ai.AssistantMessage) -> str {
+    s.drawn.starts = []
+    s.folds = []
+    let (lines, painted): (Vec<str>, Vec<(u64, RenderLine)>) = ([], [])
+    s.append_reply(mut lines, mut painted, reply, 60)
+    std.text.join(lines.map { line => line.trim_end() }, "|")
+}
+
+fn thinking_chat(reply: serum.ai.AssistantMessage) -> ChatScreen {
+    let s = ChatScreen { look: dark_look(), editing: true }
+    reset_transcript(mut s, [.Assistant(reply.clone())])
+    s
+}
+
+test "thinking: replies look as in Pi, with it, with its label and without one" {
+    let call: serum.ai.AssistantContent = .ToolCall { id: "1", name: "read", arguments: .Null, arguments_error: .None }
+    // What Pi 1.12.0 draws of the same replies.
+    let cases: Vec<(Vec<serum.ai.AssistantContent>, serum.ai.StopReason, str, str, str)> = [
+        ([thought("first thought"), thought(""), thought("second thought"), said("answer")], .Stop, "first thought||second thought||answer", "Thinking...||answer", "answer"),
+        ([thought("reasoning"), call], .ToolUse, "reasoning", "Thinking...", ""),
+        ([thought(" \n"), said("answer")], .Stop, "answer", "answer", "answer"),
+        ([thought("one"), said("middle"), said("more"), thought("two"), said("end")], .Stop, "one||middle|more|two||end", "Thinking...||middle|more|Thinking...||end", "middle|more|end"),
+        ([thought("**Plan**\n\n- look\n- `do` it"), said("done")], .Stop, "Plan||- look|- do it||done", "Thinking...||done", "done"),
+        ([thought("cut")], .Length, "cut||Response was truncated before completion.", "Thinking...||Response was truncated before completion.", "Response was truncated before completion."),
+        ([thought("cut")], .Aborted, "cut||Operation aborted", "Thinking...||Operation aborted", "Operation aborted"),
+    ]
+    for (content, stop_reason, open, hidden, without) in cases {
+        let reply = serum.ai.AssistantMessage { content: content.clone(), stop_reason }
+        let s = ChatScreen { look: dark_look() }
+        std.test.assert_eq_str("open", drawn_reply(mut s, reply), open)
+        s.thinking.hidden = true
+        std.test.assert_eq_str("hidden", drawn_reply(mut s, reply), hidden)
+        s.extras.keep(.ThinkingLabel(.Some("")))
+        std.test.assert_eq_str("no label", drawn_reply(mut s, reply), without)
+        s.extras.keep(.ThinkingLabel(.None))
+        std.test.assert_eq_str("the usual label", drawn_reply(mut s, reply), hidden)
+    }
+}
+
+test "thinking: it's italic and has its own color, and the answer doesn't" {
+    let look = dark_look()
+    let line = look.markdown_lines("a thought", false, 60, false, Map.new<str, str>(), true)[0]
+    let wanted = look.style(.ThinkingText)
+    assert line.spans[0].style.italic && line.spans[0].style.foreground == wanted.foreground
+    assert look.markdown_lines("a thought", false, 60)[0].spans.all({ span => !span.style.italic })
+    // The same words are drawn again when they turn from a thought into the answer.
+    let s = ChatScreen { look: dark_look() }
+    drawn_reply(mut s, serum.ai.AssistantMessage { content: [thought("same")] })
+    drawn_reply(mut s, serum.ai.AssistantMessage { content: [said("same")] })
+    assert s.drawn.kept[0].lines[0].spans.all({ span => !span.style.italic })
+}
+
+test "thinking: a click hides one run, also while the reply comes in, and the key all of them" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let reply = serum.ai.AssistantMessage { content: [thought("first reasoning"), said("answer"), thought("second reasoning")] }
+        let s = thinking_chat(reply)
+        s.preferences.file = .Some("/settings.json")
+        let app = tui.TestApp.new<ChatEvent>(60, 30)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("first reasoning") && app.contains("second reasoning") && !app.contains("Thinking...")
+        assert s.toggle_fold(s.selection.lines.find_index({ line => line.contains("first reasoning") }) ?? 99)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert !app.contains("first reasoning") && app.contains("Thinking...") && app.contains("second reasoning")
+        assert !s.toggle_fold(s.selection.lines.find_index({ line => line.contains("answer") }) ?? 99)
+        s.toggle_thinking()
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert !app.contains("reasoning") && app.contains("answer") && s.copy_flash == "Thinking blocks: hidden"
+        assert settings_at("/settings.json").hide_thinking
+        assert s.toggle_fold(s.selection.lines.find_index({ line => line.contains("Thinking...") }) ?? 99)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("first reasoning") && !app.contains("second reasoning")
+        // Another conversation has nothing that was clicked.
+        reset_transcript(mut s, [.Assistant(reply.clone())])
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert !app.contains("reasoning")
+        s.toggle_thinking()
+        assert !settings_at("/settings.json").hide_thinking && s.copy_flash == "Thinking blocks: visible"
+        // What was clicked stays so when the reply is done.
+        let coming = ChatScreen { look: dark_look(), editing: true }
+        coming.thinking.click(0, 0)
+        coming.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: .Assistant(reply) })
+        app.draw { mut view => draw_chat(mut coming, mut view) }
+        assert !app.contains("first reasoning") && app.contains("second reasoning")
+    } }
+}
+
+// pi `test/suite/regressions/8611-thinking-toggle-pending-bash-output.test.ts` and `4167-thinking-toggle-pending-tool-render.test.ts`.
+test "thinking: hiding it leaves a tool that runs, and what it said so far" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let args = std.json.Value.parse(r#"{"command":"echo first; sleep 10"}"#)?
+        let s = ChatScreen { look: dark_look() }
+        s.preferences.file = .Some("/settings.json")
+        let reply = serum.ai.AssistantMessage { content: [thought("reasoning"), .ToolCall { id: "call", name: "bash", arguments: args.clone(), arguments_error: .None }], stop_reason: .ToolUse }
+        s.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: .Assistant(reply) })
+        s.transcript.apply(serum.agent.AgentEvent.ToolExecutionStart { tool_call_id: "call", tool_name: "bash", args: args.clone() })
+        s.transcript.apply(serum.agent.AgentEvent.ToolExecutionUpdate { tool_call_id: "call", tool_name: "bash", args, partial_result: serum.agent.AgentToolResult { content: [.Text { text: "partial words" }] } })
+        let app = tui.TestApp.new<ChatEvent>(60, 30)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("partial words") && app.contains("reasoning")
+        s.toggle_thinking()
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("partial words") && !app.contains("reasoning")
+        s.transcript.apply(serum.agent.AgentEvent.ToolExecutionEnd { tool_call_id: "call", tool_name: "bash", result: serum.agent.AgentToolResult { content: [.Text { text: "FINAL_RESULT" }] }, is_error: false, duration_ms: .None })
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert app.contains("FINAL_RESULT") && !app.contains("partial words")
+    } }
+}
+
+test "thinking: extensions rewrite it as text of its own kind" {
+    let s = ChatScreen { look: dark_look() }
+    s.rewrite([THINKING_KIND])
+    let reply = serum.ai.AssistantMessage { content: [thought("a thought"), said("answer")] }
+    drawn_reply(mut s, reply)
+    let asks = asked_texts(mut s)
+    assert asks.len() == 1 && asks[0].row.kind == "assistant-thinking" && asks[0].row.text == "a thought"
+    s.reword(asks[0].at, asks[0].number, "other words")
+    std.test.assert_eq_str("reworded", drawn_reply(mut s, reply), "other words||answer")
+    assert s.drawn.kept[0].lines[0].spans[0].style.italic
+}
+
+test "thinking: Ctrl+T is its key, and the setting is off unless given" {
+    assert EditorBindings.parse("", "{}").matches("app.thinking.toggle", pressed('t', terminal.MOD_CTRL))
+    assert !settings_in("{}", "").hide_thinking && settings_in(r#"{"hideThinkingBlock":true}"#, "").hide_thinking
+}
+
+test "thinking: the key works while the prompt has it and while the model answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+        let pastes = std.sync.Channel.unbounded<u64>()
+        let sink = prompts.sink()
+        let reply_sink = replies.sink()
+        let paste_sink = pastes.sink()
+        let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Shared.release_mutex(move mail)
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Channel.release(move replies)
+        defer std.sync.Channel.release(move pastes)
+        defer std.sync.Sink.release(move sink)
+        defer std.sync.Sink.release(move reply_sink)
+        defer std.sync.Sink.release(move paste_sink)
+        let folders = serum.sessions.Folders { agent: "/agent", cwd: "/work" }
+        for answering in [false, true] {
+            let screen = answering_chat("draft")
+            screen.preferences.file = .Some("/settings.json")
+            screen.queue.answering = answering
+            screen.transcript.running = answering
+            screen.editing = !answering
+            for hidden in [true, false] {
+                chat_input(mut screen, pressed('t', terminal.MOD_CTRL), [], reply_sink, sink, paste_sink, active, mail, folders)
+                assert screen.thinking.hidden == hidden && settings_at("/settings.json").hide_thinking == hidden
+            }
+            assert screen.prompt.text() == "draft" && prompts.try_recv().is_err()
+        }
+    } }
+}
+
+test "thinking: a link to a file in it can be opened" {
+    provide { std.sys.Host } { provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/notes.md", "")?
+        let s = thinking_chat(serum.ai.AssistantMessage { content: [thought("see [the notes](notes.md:3)")] })
+        s.look.hyperlinks = true
+        s.files.cwd = "/repo"
+        s.find_linked_files()
+        let app = tui.TestApp.new<ChatEvent>(80, 30)
+        app.draw { mut view => draw_chat(mut s, mut view) }
+        assert s.selection.links.map({ link => link.url.clone() }) == ["file:///repo/notes.md"]
+    } }
+}

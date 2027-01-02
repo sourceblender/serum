@@ -14,7 +14,7 @@ const RUNTIME: str = r##"(function (send) {
 	const running = new Set();
 	// Whether Serum answers a prompt or sums up, and the prompts of extensions that wait until it takes them. Those in
 	// `heard` were told to handlers, and aren't in the conversation yet.
-	let active = false;
+	let active = false, sumsUp = false;
 	const pending = [], heard = [];
 	// What extensions want of Serum while nothing is being answered. `wants` counts it, and `rested` is how much of it was
 	// over when nothing went on any more. Once a prompt is `asked`, those after it go into `later` until its run begins.
@@ -67,6 +67,7 @@ const RUNTIME: str = r##"(function (send) {
 	// A name we don't have says so when it's used, not as "undefined is not a function".
 	const module = (name, members) => new Proxy(members, {
 		get(target, key) {
+			if (key === "__esModule") return true;
 			if (key in target || typeof key === "symbol" || key === "default" || key === "then") return target[key];
 			throw new Error(`Serum doesn't have \`${key}\` from "${name}" yet`);
 		},
@@ -82,18 +83,38 @@ const RUNTIME: str = r##"(function (send) {
 		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum, ...__ai.all },
 		get "pi-ai/compat"() { return modules["pi-ai"]; },
 		"pi-ai/models": __ai.models,
+		// Only types in pi too.
+		"pi-ai/oauth": { __esModule: true },
 		get "pi-tui"() { return __tui().tui; },
+		get "pi-agent-core"() { return core().agent; },
 	};
+	const lazily = (make) => { let made; return () => made ??= make(); };
+	const core = () => __core.start(() => modules["pi-ai"].streamSimple);
+	// Pi's catalog of models has these besides what Serum has written itself.
+	for (const name of ["AI_TELEMETRY_SCHEMA", "ModelsError", "createModels", "createProvider", "mergeHeaders"]) Object.defineProperty(__ai.models, name, { enumerable: true, get: () => modules["pi-ai"][name] });
 	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "CustomEditor", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
 		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
-	const require = (name) => {
+	// What Serum has under a name. With `justAsk` only whether there is something, and with `late` what it lacks says so when
+	// it's used.
+	const builtin = (name, justAsk, late) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
+		const checks = /^(?:@sinclair\/)?typebox\/(value|compile)$/.exec(name)?.[1];
+		if (checks) return justAsk ? true : module(name, __core.values()[checks]);
 		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
-		if (own && Object.hasOwn(modules, own)) return module(name, modules[own]);
+		if (own && Object.hasOwn(modules, own)) return justAsk ? true : module(name, modules[own]);
+		if (own && /^pi-(?:ai|tui|agent-core|coding-agent)(?:\/|$)/.test(own)) { if (justAsk) return true; throw new Error(`Serum can't import "${name}" yet`); }
 		const node = __node(name);
 		if (node) return node;
-		throw new Error(`Serum can't import "${name}" yet`);
+		const plain = name.replace(/^node:/, "");
+		if (plain === "crypto") return module("node:crypto", { __esModule: true, default: __crypto, ...__crypto });
+		if (Object.hasOwn(shed.modules, plain)) return module(`node:${plain}`, shed.modules[plain]);
+		if (late) {
+			// It can be the function or the class that such a module is, too.
+			const absent = function () { throw new Error(`Serum can't import "${name}" yet`); };
+			return absent.default = module(name, absent);
+		}
 	};
+	const extensionOf = __modules(__node, builtin);
 
 	class AbortSignal {
 		constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this.heard = new Map(); }
@@ -192,6 +213,19 @@ const RUNTIME: str = r##"(function (send) {
 		waiting.set(++lastAsk, resolve);
 		asks.push(["ask", lastAsk, what, args]);
 	});
+	// A program that runs beside the extension. `onPart` hears what comes of it, and `ended` how it ended.
+	const program = {
+		start(options, onPart) {
+			const ended = new Promise((resolve) => {
+				const finish = (value) => resolve(value);
+				finish.partial = onPart;
+				waiting.set(++lastAsk, finish);
+				asks.push(["ask", lastAsk, "spawn", options]);
+			});
+			return { id: lastAsk, ended };
+		},
+		tell(id, what) { asks.push(["tell", id, what]); },
+	};
 	const exec = async (command, args = [], options = {}) => {
 		const { signal, timeout, cwd, maxBuffer } = options ?? {};
 		if (maxBuffer !== undefined && (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > 536870888))
@@ -269,7 +303,7 @@ const RUNTIME: str = r##"(function (send) {
 	const nothing = () => {};
 	const show = (...change) => { if (facts.mode === "tui") say("show", ...change); };
 	// A component that is open counts as something that waits, so its timers go on.
-	const stage = __stage({ show, complain: (error) => complain(error), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); }, shortcut: (key) => press([...shortcuts.keys()].find((one) => __tui().tui.matchesKey(key, one))) });
+	const stage = __stage({ show, complain: (error) => complain(error), command: (name) => named_commands().find(({ typed }) => typed === name), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); }, shortcut: (key) => press([...shortcuts.keys()].find((one) => __tui().tui.matchesKey(key, one))) });
 	delete globalThis.__stage;
 	const uiOf = (path, over, wait = waitFor) => module("ctx.ui", {
 		select: (title, options, more) => wait("select", title, async () => isRemote() ? askClient(over, "select", { title, options }, more, "value") : (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined),
@@ -320,7 +354,8 @@ const RUNTIME: str = r##"(function (send) {
 			show("theme", typeof wanted === "string" ? wanted : null, __tui.themes.change(wanted));
 			return isKnown ? { success: true } : { success: false, error: `Theme not found: ${wanted}` };
 		},
-		setHiddenThinkingLabel: nothing, addAutocompleteProvider(wrap) { if (facts.mode === "tui") stage.addProvider(wrap); },
+		setHiddenThinkingLabel(label) { show("thinking_label", label === undefined ? null : String(label)); },
+		addAutocompleteProvider(wrap) { if (facts.mode === "tui") stage.addProvider(wrap); },
 		setEditorComponent(make) { if (facts.mode === "tui") stage.setEditor(make); },
 		getEditorComponent: () => stage.editor(),
 		onTerminalInput: (handler) => facts.mode === "tui" ? stage.listen(handler) : nothing,
@@ -431,10 +466,27 @@ const RUNTIME: str = r##"(function (send) {
 		const id = ++lastAsk, stop = () => say("unmodel", id);
 		const finish = (value) => { for (const one of signals) one.removeEventListener("abort", stop); resolve(value ?? undefined); };
 		finish.partial = onPart;
+		finish.isOfSession = true;
 		waiting.set(id, finish);
 		say("model", id, what, args);
 		for (const one of signals) one.addEventListener("abort", stop, { once: true });
 	});
+	// A request of an extension's own. What comes of it is heard as it comes.
+	const sendRequest = (ask, hear) => {
+		const id = ++lastAsk;
+		const finish = (value) => hear(value ?? undefined);
+		finish.partial = hear;
+		waiting.set(id, finish);
+		say("web", id, ask);
+		return { stop() { if (waiting.delete(id)) say("unweb", id); }, took(bytes) { say("took", id, bytes); } };
+	};
+	Object.assign(globalThis, __web.all, { fetch: __web.fetchWith(sendRequest) });
+	delete globalThis.__web;
+	const shed = __toolshed(askSerum, program, __node, __exports, (error) => complain(error), (name, text) => {
+		if (facts.mode === "tui" && name === "stdout") return say("show", "raw", text);
+		if (facts.mode === "tui") logs.push(text.replace(/\n$/, "")); else logs.push({ text });
+	}, () => facts.mode === "tui" ? stage.size() : undefined);
+	Object.assign(__exports, shed.all);
 	// Never rejects, as in pi.
 	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
 		const failed = (why) => ({ api: model?.api, provider: model?.provider, model: model?.id, ...(type === "classifier" ? { answers: {} } : { output: [] }), stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: Date.now() });
@@ -469,9 +521,18 @@ const RUNTIME: str = r##"(function (send) {
 	// What someone who sends a request by hand also says, and what they want to see of it, by the number of the request.
 	const BY_HAND = ["apiKey", "headers"], HOOKS = ["onPayload", "onResponse", "onProviderStreamEvent"], relays = new Map();
 	let lastRelay = 0;
+	// An agent of pi's package hands on all of its own settings with each request.
+	const OF_AGENTS = ["model", "convertToLlm", "transformContext", "getApiKey", "finishTurn", "prepareRequest", "prepareNextTurn", "getSteeringMessages", "getFollowUpMessages", "toolExecution", "beforeToolCall", "afterToolCall", "missingToolError"];
+	const ofRequest = ({ identity, transport, ...options }) => {
+		for (const name of OF_AGENTS) delete options[name];
+		// Serum says who it is itself. Somebody else's name is refused further on, like all that it doesn't know.
+		const isPlain = identity?.client === "pi-agent-core" && identity.attribution === core().ai.PI_ATTRIBUTION && identity.userAgent === undefined && identity.version === undefined;
+		return { ...options, ...(!isPlain && { identity }), ...(!["auto", "sse"].includes(transport) && { transport }) };
+	};
 	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
 	// With `api` the model needn't be one of Serum's: it says where to send the request, and the options have the key.
-	const chat = (level, api) => (model, context, { signal, ...options } = {}) => {
+	const chat = (level, api) => (model, context, { signal, ...given } = {}) => {
+		const options = ofRequest(given);
 		const events = [], started = Date.now();
 		let wake = () => {}, over = false, partial, settle;
 		const result = new Promise((resolve) => { settle = resolve; });
@@ -509,13 +570,16 @@ const RUNTIME: str = r##"(function (send) {
 				return ask(to.model, { reasoning: to.thinkingLevel === "off" ? undefined : to.thinkingLevel, maxTokens: others.maxTokens && most > 0 ? Math.min(others.maxTokens, most) : others.maxTokens });
 			};
 			const byHand = () => {
+				const isAllowed = (headers) => Object.entries(headers ?? {}).some(([name, value]) => ["authorization", "cf-aig-authorization"].includes(name.toLowerCase()) && value?.trim());
+				if (api === "openai-completions" && !options.apiKey && !isAllowed(options.headers)) throw new Error(`No API key for provider: ${model.provider}`);
+				if (api === "openai-codex-responses" && level === "reasoning" && !options.apiKey) throw new Error(`No API key for provider: ${model.provider}`);
 				const relay = ++lastRelay, hooks = HOOKS.filter((name) => options[name]);
 				relays.set(relay, { model, ...Object.fromEntries(hooks.map((name) => [name, options[name]])) });
 				const own = { ...model, api, headers: Object.fromEntries(Object.entries({ ...model.headers, ...options.headers }).filter(([, value]) => value != null)) };
-				return askSerum("chat", { provider: model.provider, id: model.id, context, options: { ...others, reasoning }, own: { model: own, key: options.apiKey ?? "", relay, hooks } }, [signal], heard)
+				return askSerum("chat", { provider: model.provider, id: model.id, context, options: { ...others, reasoning, isExact: level === "reasoningEffort" }, own: { model: own, key: options.apiKey ?? "", relay, hooks } }, [signal], heard)
 					.finally(() => relays.delete(relay));
 			};
-			(api ? byHand() : model?.api === VIRTUAL ? routed() : ask(model))
+			(api ? new Promise((resolve) => resolve(byHand())) : model?.api === VIRTUAL ? routed() : ask(model))
 				.then((got) => got?.role ? end(named(got)) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
 		}
 		return {
@@ -535,22 +599,88 @@ const RUNTIME: str = r##"(function (send) {
 	const wired = {
 		anthropicMessagesApi: ["Anthropic", "anthropic-messages"], openAIResponsesApi: ["OpenAIResponses", "openai-responses"],
 		openAICompletionsApi: ["OpenAICompletions", "openai-completions"], azureOpenAIResponsesApi: ["AzureOpenAIResponses", "azure-openai-responses"],
+		openAICodexResponsesApi: ["OpenAICodexResponses", "openai-codex-responses"],
 		googleGenerativeAIApi: ["Google", "google-generative-ai"], googleVertexApi: ["GoogleVertex", "google-vertex"],
 		mistralConversationsApi: ["Mistral", "mistral-conversations"], bedrockConverseStreamApi: [undefined, "bedrock-converse-stream"],
+		piMessagesApi: [undefined, "pi-messages"],
 	};
 	for (const [name, [old, api]] of Object.entries(wired)) {
 		const streams = streamsOf(api);
 		modules["pi-ai"][name] = (settings) => {
 			if (settings !== undefined) throw new Error(`Serum can't take settings in ${name}() yet`);
-			return streams;
+			return name === "bedrockConverseStreamApi" && ownBedrock || streams;
 		};
 		if (old) Object.assign(modules["pi-ai"], { [`stream${old}`]: streams.stream, [`streamSimple${old}`]: streams.streamSimple });
 	}
-	const byModel = (how) => (model, ...rest) => streamsOf(model.api)[how](model, ...rest);
+	// An extension can bring its own for Amazon.
+	let ownBedrock;
+	const setBedrockProviderLoader = (load) => { ownBedrock = core().ai.lazyApi(load); };
+	Object.assign(modules["pi-ai"], { setBedrockProviderLoader, setBedrockProviderModule: (module) => setBedrockProviderLoader(async () => module) });
+	// Who speaks each API for `stream()` and the like (pi `compat.ts`). An extension can put its own there.
+	const speakers = new Map(), { getEnvApiKey, findEnvKeys } = __ai.all;
+	const registerApiProvider = ({ api, ...streams }, sourceId) => {
+		const only = (how) => (model, ...rest) => {
+			if (model.api !== api) throw new Error(`Mismatched api: ${model.api} expected ${api}`);
+			return streams[how](model, ...rest);
+		};
+		speakers.set(api, { provider: { api, stream: only("stream"), streamSimple: only("streamSimple") }, sourceId });
+	};
+	const registerBuiltInApiProviders = () => { for (const [name, [, api]] of Object.entries(wired)) if (!speakers.has(api)) registerApiProvider({ api, ...modules["pi-ai"][name]() }); };
+	registerBuiltInApiProviders();
+	const byModel = (how) => (model, context, options) => {
+		const transcript = __ai.all.normalizeContext(context), speaker = speakers.get(model.api)?.provider;
+		if (!speaker) throw new Error(`No API provider registered for api: ${model.api}`);
+		if (options?.apiKey?.trim()) return speaker[how](model, transcript, options);
+		const apiKey = getEnvApiKey(model.provider, options?.env);
+		if (!apiKey || apiKey === "<authenticated>") return speaker[how](model, transcript, options);
+		// An `env` that only brought the key has done its work.
+		const { env, ...others } = options ?? {}, keys = findEnvKeys(model.provider, env) ?? [];
+		const more = Object.keys(env ?? {}).some((name) => !keys.includes(name)) ? { env } : {};
+		return speaker[how](model, transcript, { ...others, ...more, apiKey });
+	};
+	// Images and decisions work the same way, with Serum's for the kinds of servers that pi knows.
+	const IMAGES = ["openrouter-chat-images", "openrouter-images", "pi-image"], DECISIONS = ["typesafe-system-one", "cloudflare-workers-ai-system-one", "llama-cpp-classify", "openai-decisions", "pi-decision"];
+	const drawn = (...args) => askMedia("image", ...args);
+	const makers = lazily(() => {
+		const { registerImagesApiProvider, registerClassifierApiProvider, getImagesApiProvider, getClassifierApiProvider } = core().ai;
+		const images = () => { for (const api of IMAGES) registerImagesApiProvider({ api, generateImages: drawn }); };
+		const decisions = () => { for (const api of DECISIONS) registerClassifierApiProvider({ api, classify: (...args) => askMedia("classifier", ...args) }); };
+		images();
+		decisions();
+		return { images, decisions, registerImagesApiProvider, registerClassifierApiProvider, getImagesApiProvider, getClassifierApiProvider };
+	});
+	// Serum has no list of models in the program. What it knows comes with `modelRegistry`, once all extensions are loaded.
+	const known = (name, type = "chat") => (provider) => {
+		if (models.text === "{}") throw new Error(`Serum knows its models once all extensions are loaded. Call ${name}() from a handler`);
+		return ofType(type, provider).filter((model) => Object.hasOwn(catalog().names, model.provider));
+	};
 	Object.assign(modules["pi-ai"], {
 		stream: byModel("stream"), streamSimple: byModel("streamSimple"),
-		complete: (...args) => byModel("stream")(...args).result(), completeSimple: (...args) => byModel("streamSimple")(...args).result(),
+		complete: async (...args) => byModel("stream")(...args).result(), completeSimple: async (...args) => byModel("streamSimple")(...args).result(),
+		registerApiProvider, registerBuiltInApiProviders,
+		...Object.fromEntries(["registerImagesApiProvider", "registerClassifierApiProvider", "getImagesApiProvider", "getClassifierApiProvider"].map((name) => [name, (...args) => makers()[name](...args)])),
+		generateImages: async (model, ...rest) => {
+			const maker = makers().getImagesApiProvider(model.api);
+			if (!maker) throw new Error(`No API provider registered for api: ${model.api}`);
+			return maker.generateImages(model, ...rest);
+		},
+		generateImagesOpenRouter: drawn, generateChatImagesOpenRouter: drawn,
+		registerBuiltInImagesApiProviders: () => makers().images(), registerBuiltInClassifierApiProviders: () => makers().decisions(),
+		getImageModel: (provider, id) => known("getImageModel", "image")(provider).find((model) => model.id === id), getImageModels: (provider) => known("getImageModels", "image")(provider ?? ""),
+		getImageProviders: () => [...new Set(known("getImageProviders", "image")().map((model) => model.provider))],
+		registerFauxProvider(options) {
+			const { api, models, getModel, state, setResponses, appendResponses, getPendingResponseCount, ...streams } = core().ai.createFauxCore(options), source = `faux-provider-${Math.random().toString(36).slice(2, 10)}`;
+			registerApiProvider({ api, stream: streams.stream, streamSimple: streams.streamSimple }, source);
+			return { api, models, getModel, state, setResponses, appendResponses, getPendingResponseCount, unregister: () => modules["pi-ai"].unregisterApiProviders(source) };
+		},
+		getApiProvider: (api) => speakers.get(api)?.provider, getApiProviders: () => [...speakers.values()].map(({ provider }) => provider),
+		unregisterApiProviders(sourceId) { for (const [api, one] of speakers) if (one.sourceId === sourceId) speakers.delete(api); },
+		resetApiProviders() { speakers.clear(); registerBuiltInApiProviders(); },
+		getModel: (provider, id) => known("getModel")(provider).find((model) => model.id === id), getModels: (provider) => known("getModels")(provider ?? ""),
+		getProviders: () => [...new Set(known("getProviders")().map((model) => model.provider))],
 	});
+	// The rest is pi's own.
+	for (const name of __core.names) if (!Object.hasOwn(modules["pi-ai"], name)) Object.defineProperty(modules["pi-ai"], name, { enumerable: true, configurable: true, get: () => core().ai[name] });
 	const relist = async (signal) => {
 		const turn = ++lists.asked, now = await askSerum("refresh", {}, [signal]);
 		// Answers may overtake each other, and a list from before a change is no use after it.
@@ -567,10 +697,11 @@ const RUNTIME: str = r##"(function (send) {
 		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
 		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
 		getProviderDisplayName: (provider) => (providers.get(provider)?.native ? rules?.file[provider]?.name : undefined) ?? providers.get(provider)?.config.name ?? rules?.file[provider]?.name ?? catalog().names[provider] ?? provider,
-		refresh: async ({ signal, allowNetwork, force, providers: only } = {}) => {
+		// `byChat` is the chat's own search at its start, which `/model` can wait for.
+		refresh: async ({ signal, allowNetwork, force, providers: only } = {}, byChat) => {
 			let errors = {};
 			if ([...providers.values()].some(({ name, refresh }) => refresh && (!only || only.includes(name)))) {
-				const found = await askSerum("find", { options: { allowNetwork, force, providers: only } }, [signal]);
+				const found = await askSerum("find", { options: { allowNetwork, force, providers: only, byChat } }, [signal]);
 				if (!found?.errors) return { aborted: true, errors: new Map() };
 				errors = found.errors;
 			}
@@ -593,7 +724,7 @@ const RUNTIME: str = r##"(function (send) {
 
 	const promptOptions = (options) => ({
 		customPrompt: undefined, forceSystemPrompt: undefined, ...options,
-		skills: options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) })),
+		skills: options.skills.map((skill) => ({ ...skill, baseDir: folderOf(skill.filePath) })),
 	});
 	const rebase = (isNew) => {
 		if (!basis.text) return;
@@ -692,7 +823,7 @@ const RUNTIME: str = r##"(function (send) {
 	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_before_settle", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "context_with_system", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
-		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash", "ui_prompt_start", "ui_prompt_end"];
+		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash", "ui_prompt_start", "ui_prompt_end", "cache_warming_decision"];
 
 	// The MCP servers that extensions brought, by name. Serum connects to them.
 	const served = new Map();
@@ -998,6 +1129,9 @@ const RUNTIME: str = r##"(function (send) {
 		});
 	};
 
+	// What Serum's menu says about them. It knows whom to ask for their arguments.
+	const listed_commands = () => named_commands().map(({ typed, description, path, getArgumentCompletions }) => ({ name: typed, about: String(description ?? ""), path, completes: !!getArgumentCompletions }));
+
 	const command_of = (text) => {
 		const space = text.indexOf(" "), name = space < 0 ? text.slice(1) : text.slice(1, space);
 		return { name, args: space < 0 ? "" : text.slice(space + 1), found: text.startsWith("/") ? named_commands().find(({ typed }) => typed === name) : undefined };
@@ -1127,12 +1261,13 @@ const RUNTIME: str = r##"(function (send) {
 				throw new Error(`Command registered by extension "${path}" must have a non-empty string name. Use pi.registerCommand("name", { description, handler }).`);
 			if (typeof options?.handler !== "function") throw new Error(`Command "/${name}" registered by extension "${path}" must define handler().`);
 			own.set(name, { name, path, ...options });
+			if (loaded.has(path)) show("commands", listed_commands());
 		},
 		getCommands() {
 			ready(path);
 			return [
-				...named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path, "cli") })),
-				...(facts.commands ?? []).map(({ name, description, source, path, from }) => ({ name, description, source, sourceInfo: sourceOf(path, from) })),
+				...named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path) })),
+				...structuredClone(facts.commands ?? []),
 			];
 		},
 		sendUserMessage: sendText,
@@ -1169,7 +1304,9 @@ const RUNTIME: str = r##"(function (send) {
 		},
 	});
 
-	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
+	const folderOf = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+	// Where an extension came from.
+	const sourceOf = (path) => ({ ...(facts.origins?.[path] ?? { path, source: "cli", scope: "temporary", origin: "top-level" }) });
 	// What each extension began, with its options for the command line, and the values of all these (pi `flagValues`).
 	const lives = new Map(), flagValues = new Map();
 	// What draws for extensions, in the order they were loaded, and what it keeps for each call of a tool.
@@ -1287,7 +1424,7 @@ const RUNTIME: str = r##"(function (send) {
 		name: tool.name, description: tool.description ?? "", parameters: tool.parameters, outputSchema: tool.outputSchema ?? undefined,
 		promptGuidelines: tool.promptGuidelines?.length ? tool.promptGuidelines : undefined,
 		exposure: ["direct", "model-only", "codemode", "deferred"].includes(tool.exposure ?? "direct") ? tool.exposure ?? "direct" : "hidden",
-		namespace: tool.namespace, annotations: tool.annotations, sourceInfo: sourceOf(path, "cli"),
+		namespace: tool.namespace, annotations: tool.annotations, sourceInfo: sourceOf(path),
 	}));
 	const BUILT_IN = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 	// `all`, with the tools of extensions as they are now: in place of Serum's own, or after these.
@@ -1338,9 +1475,10 @@ const RUNTIME: str = r##"(function (send) {
 
 	// While an extension loads, what it does to providers waits until it has loaded.
 	const change = (life, what) => life.changes ? void life.changes.push(what) : what();
-	const load = async (post, path, code) => {
+	// `file` has the code, and is in `path` if that's a folder.
+	const load = async (post, path, code, file = path) => {
 		const life = { failed: false, undo: [], changes: [], flags: new Map(), usual: new Map() };
-		try { await loadWith(life, post, path, code); }
+		try { await loadWith(life, post, path, code, file); }
 		catch (error) {
 			life.failed = true;
 			for (const undo of life.undo.reverse()) undo();
@@ -1348,13 +1486,11 @@ const RUNTIME: str = r##"(function (send) {
 		}
 		finally { life.undo = undefined; }
 	};
-	const loadWith = async (life, post, path, code) => {
-		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
-		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
-		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
-		new Function("require", "module", "exports", "__filename", "__dirname", "__meta", script + "\n//# sourceURL=" + path)(
-			require, holder, exports, path, folder, { url: __node("url").pathToFileURL(path).href, filename: path, dirname: folder });
-		const factory = holder.exports?.default ?? holder.exports;
+	const loadWith = async (life, post, path, code, file) => {
+		const found = new Map(), heard = [], own = new Map();
+		let at = file;
+		try { at = __node("node:fs").realpathSync(file); } catch {}
+		const exports = await extensionOf(at, code), factory = exports?.default ?? exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
 		await factory(ofNow(api(path, found, heard, own, life)));
 		// Only now, so nothing is left of one that failed halfway.
@@ -1371,7 +1507,7 @@ const RUNTIME: str = r##"(function (send) {
 		const changes = life.changes;
 		life.changes = undefined;
 		for (const now of changes) now();
-		post("done", { tools: added, commands: named_commands().map(({ typed }) => typed), events: heard.map((entry) => entry.event) });
+		post("done", { tools: added, commands: listed_commands(), events: heard.map((entry) => entry.event) });
 	};
 	// Runs another tool for the call `callId`. It never fails: what goes wrong is in the result.
 	const callTool = (post, callId, name, args, options) => new Promise((resolve) => {
@@ -1434,7 +1570,7 @@ const RUNTIME: str = r##"(function (send) {
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
 	const each = async (post, type, run, more) => {
 		// Between runs there is nothing to stop.
-		const signal = /^session_|^agent_(before_settle|settled)$|^input$|^before_agent_start$|^resources_discover$|_select$/.test(type) ? undefined : post.signal;
+		const signal = /^session_|^agent_(before_settle|settled)$|^input$|^before_agent_start$|^resources_discover$|_select$|^cache_warming_decision$/.test(type) ? undefined : post.signal;
 		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
 			const ctx = Object.assign(contextOf(path, post.signal, signal), more);
 			try { await run((event) => handler(event, ctx), path); }
@@ -1666,7 +1802,7 @@ const RUNTIME: str = r##"(function (send) {
 				for (const [kind, key] of [["skills", "skillPaths"], ["prompts", "promptPaths"], ["themes", "themePaths"]]) {
 					const paths = result?.[key] ?? [];
 					if (!Array.isArray(paths) || paths.some((one) => typeof one !== "string")) throw new Error(`\`${key}\` needs a list of paths`);
-					found[kind].push(...paths.map((one) => ({ path: one, source })));
+					found[kind].push(...paths.map((one) => ({ path: one, source, base: folderOf(path) })));
 				}
 			});
 			return found.skills.length + found.prompts.length + found.themes.length > 0 ? found : null;
@@ -1679,6 +1815,12 @@ const RUNTIME: str = r##"(function (send) {
 				if (result !== undefined) payload = result;
 			});
 			return JSON.stringify(payload) === before ? null : { payload: streams ? { ...payload, stream: true } : payload };
+		},
+		// The last that says something decides.
+		async cache_warming_decision(post, event) {
+			let action = null;
+			await each(post, event.type, async (ask) => { action = (await ask(event))?.action ?? action; });
+			return { action };
 		},
 		// The first that handles the input is the last to hear of it.
 		async input(post, { source, streamingBehavior, ...event }) {
@@ -1842,26 +1984,61 @@ const RUNTIME: str = r##"(function (send) {
 			post("done", { result });
 		} catch (error) { post("done", { why: about(error) }); }
 	};
+	// pi `displayUrl`: nothing in an address can steer the terminal.
+	const shownPage = (address) => {
+		const isWeb = /^https?:\/\//i.test(address);
+		return String(address).replace(/[\x00-\x1f\x7f-\x9f]/g, (one) => isWeb ? encodeURIComponent(one) : " ");
+	};
 	// Signing in with a provider that an extension brought (pi `adaptOAuth`). It asks like `ctx.ui`. What it only shows
 	// stays with the questions that follow, as in pi's dialog. `{ why }` is the answer when it fails.
 	const signIn = async (post, name) => {
-		const { oauth, path } = providers.get(name) ?? {}, { signal } = post, shown = [];
+		const { oauth, path } = providers.get(name) ?? {}, stop = new AbortController(), cancel = () => stop.abort();
+		let shown = [], code;
+		if (post.signal.aborted) cancel();
+		post.signal.addEventListener("abort", cancel, { once: true });
+		// A sign-in that doesn't listen to its signal isn't waited for.
+		const stopped = new Promise((_, fail) => {
+			if (stop.signal.aborted) fail(new Error("Login cancelled"));
+			stop.signal.addEventListener("abort", () => fail(new Error("Login cancelled")), { once: true });
+		});
+		stopped.catch(() => {});
 		const show = (...lines) => {
 			const text = lines.filter((line) => line !== undefined && line !== "").join("\n");
 			shown.push(text);
 			logs.push(text);
 		};
 		const ask = async (what) => {
-			const answer = await question(path, signal, { ...what, title: [...shown, what.title].join("\n") });
-			if (answer === null) throw new Error("Login cancelled");
+			code?.abort();
+			const answer = await question(path, stop.signal, { ...what, title: [...shown, what.title].join("\n") }, { blockedKind: "auth" });
+			if (answer === null) { cancel(); throw new Error("Login cancelled"); }
 			return answer;
 		};
-		const line = (title, placeholder) => ask({ kind: "line", title: String(title), placeholder: String(placeholder ?? "") });
+		const line = async (title, placeholder) => {
+			const answer = await ask({ kind: "line", title: String(title), placeholder: String(placeholder ?? "") });
+			shown.push(String(title), `> ${answer}`);
+			return answer;
+		};
+		// A page to open starts anew, as in pi's dialog.
+		const showPage = (...lines) => { code?.abort(); shown = []; show(...lines); };
+		// The code stays there while the extension asks its service. Only giving up answers it.
+		const showCode = ({ userCode, verificationUri, openBrowserOnConfirm: opens = true, copyCodeOnConfirm: copies = true }) => {
+			if (stop.signal.aborted) return;
+			const page = shownPage(verificationUri);
+			showPage(page, `Enter code: ${userCode}`);
+			if (!facts.dialogs) return;
+			const mine = code = new AbortController();
+			question(path, mine.signal, { kind: "code", title: shown.join("\n"), page, code: String(userCode), opens: !!opens, copies: !!copies }, { blockedKind: "auth" })
+				.then(() => { if (!mine.signal.aborted) cancel(); });
+		};
 		try {
 			if (!oauth) throw new Error(`There is no sign-in for ${name}`);
-			const credential = await oauth.login({
-				onAuth({ url, instructions }) { show(`Sign in at ${url}`, instructions); post("update", { page: String(url) }); },
-				onDeviceCode: ({ userCode, verificationUri }) => show(`Open ${verificationUri} and enter the code ${userCode}`),
+			const credential = await Promise.race([stopped, oauth.login({
+				onAuth({ url, instructions }) {
+					if (stop.signal.aborted) return;
+					showPage(`Sign in at ${url}`, instructions);
+					post("update", { page: String(url) });
+				},
+				onDeviceCode: showCode,
 				onInfo: (lines) => show(...lines),
 				onProgress: (text) => logs.push(String(text)),
 				onPrompt: ({ message, placeholder }) => line(message, placeholder),
@@ -1870,11 +2047,14 @@ const RUNTIME: str = r##"(function (send) {
 					const labels = options.map(({ label }) => String(label));
 					return options[labels.indexOf(await ask({ kind: "choose", title: String(message), options: labels }))]?.id;
 				},
-				signal,
-			});
-			if (signal.aborted) throw new Error("Login cancelled");
+				signal: stop.signal,
+			})]);
+			if (stop.signal.aborted) throw new Error("Login cancelled");
 			post("done", { credential: { ...credential, type: "oauth" } });
-		} catch (error) { post("done", { why: error?.message ?? String(error) }); }
+		} catch (error) { post("done", { why: error?.message ?? String(error) }); } finally {
+			code?.abort();
+			post.signal.removeEventListener("abort", cancel);
+		}
 	};
 	// The key for a request out of a login, with the login renewed first if Serum says it's time. A renewed one is told
 	// before anything else can fail: the old one may be used up.
@@ -2026,8 +2206,8 @@ const RUNTIME: str = r##"(function (send) {
 			return basis.options;
 		}, async navigateTree(id, options) {
 			if (!running.has(own)) throw new Error("Serum can only use `ctx.navigateTree` until the command is over");
-			if (active || asked) throw new Error("Wait for the current response to finish before navigating the session tree.");
-			if (moves.size > 0 || shortenings.size > 0) throw new Error("Wait for the current compaction or tree navigation to finish before navigating the session tree.");
+			if (active && !sumsUp || asked) throw new Error("Wait for the current response to finish before navigating the session tree.");
+			if (sumsUp || moves.size > 0 || shortenings.size > 0) throw new Error("Wait for the current compaction or tree navigation to finish before navigating the session tree.");
 			const { summarize, customInstructions, replaceInstructions, label } = options ?? {};
 			return new Promise((resolve, reject) => {
 				moves.set(++lastMove, { resolve, reject });
@@ -2158,7 +2338,7 @@ const RUNTIME: str = r##"(function (send) {
 		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
 		// What goes wrong beside a tool isn't part of its result.
 		const isTool = tool !== undefined || what === "prepare";
-		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler" };
+		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler", isLoad: what === "load" };
 		calls.set(id, call);
 		// What it says after its answer reaches nobody.
 		const post = (...message) => { said.push(message); };
@@ -2177,6 +2357,9 @@ const RUNTIME: str = r##"(function (send) {
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
 			// Serum does these beside a command. Anything else that waited for them would wait for ever.
+			// Nobody answers about models and tools before there's a conversation.
+			const isStuck = calls.get(id).isLoad && quiet !== 0 && waiting.size > 0 && ![...timers.values()].some((entry) => !entry.idle) && [...waiting.values()].every((one) => one.isOfSession);
+			if (isStuck) { calls.delete(id); return say("failed", "It waits for a model or one of Serum's tools, which aren't there before `session_start`"); }
 			const alive = waiting.size > 0 || running.size > 0 && (more || active || wants !== rested) || [...timers.values()].some((entry) => !entry.idle);
 			// Whoever listens for the end of this call still hears that.
 			const { signal } = calls.get(id).controller, listens = !signal.aborted && (signal.heard.size > 0 || !!signal.onabort);
@@ -2224,7 +2407,7 @@ const RUNTIME: str = r##"(function (send) {
 			age++;
 			book = emptyBook();
 			sessionManager = managerOf(book, readings);
-			active = asked = settling = false;
+			active = sumsUp = asked = settling = false;
 			wants = rested = told = 0;
 			for (const list of [pending, heard, later]) list.length = 0;
 			shortenings.clear();
@@ -2239,7 +2422,7 @@ const RUNTIME: str = r##"(function (send) {
 				...tool,
 				...(reaches ? { reachesTools: () => reaches === "all" ? "all" : [] } : {}),
 				...(tools.get(tool.name)?.tool.reachesTools ? { reachesTools: tools.get(tool.name).tool.reachesTools } : {}),
-				sourceInfo: tool.sourceInfo ?? { ...sourceOf(tools.get(tool.name)?.path ?? "", "cli"), baseDir: undefined },
+				sourceInfo: tool.sourceInfo ?? sourceOf(tools.get(tool.name)?.path ?? ""),
 			}));
 			if (loadout.grown) loadout.all = withOwn(loadout.all);
 			if (!loadout.changed) loadout.active = active;
@@ -2291,8 +2474,9 @@ const RUNTIME: str = r##"(function (send) {
 		// A run begins. What the conversation had and nobody registered by now isn't waited for any more.
 		begins() { loadout.pending.clear(); asked = false; },
 		// Whether Serum is at work from now on (pi `isIdle`).
-		active(now) {
+		active(now, sums = false) {
 			active = now;
+			sumsUp = sums;
 			if (now) for (const { text, images, how } of later.splice(0)) void queue(text, images, how);
 		},
 		// Serum has done all that extensions wanted when it was `seen` of them. Answers how much that is now, and whether
@@ -2329,7 +2513,7 @@ const RUNTIME: str = r##"(function (send) {
 		// Says whether extensions have the tool `name`.
 		has(name) { say("has", tools.has(name)); },
 		knows(text) { say("knows", !!command_of(text).found); },
-		commands() { say("commands", named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: { ...sourceOf(path, "cli"), baseDir: undefined } }))); },
+		commands() { say("commands", named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path) }))); },
 		// The tools an extension chose since the last time, and all of theirs when there are new ones.
 		chosen() {
 			if (loadout.changed) say("chosen", loadout.active, news());
@@ -2358,7 +2542,7 @@ const RUNTIME: str = r##"(function (send) {
 			painters.splice(0, painters.length, ...sorted(painters, ({ path }) => path));
 			for (const name of flagValues.keys()) if (![...lives.values()].some(({ flags }) => flags.has(name))) flagValues.delete(name);
 			recount();
-			say("arranged", [...tools.values()].map(({ tool }) => shown(tool)), named_commands().map(({ typed }) => typed));
+			say("arranged", [...tools.values()].map(({ tool }) => shown(tool)), listed_commands());
 		},
 		// The command line's options for extensions: `given` has the name of each, and its value or null. Says which there are
 		// (pi `applyExtensionFlagValues`).
@@ -2392,7 +2576,7 @@ const RUNTIME: str = r##"(function (send) {
 		// Has providers look up their models, in the background. Only `name`, and without the network, after a login or logout.
 		look(name) {
 			if (name === undefined ? [...providers.values()].some(({ refresh }) => refresh) : providers.get(name)?.refresh)
-				modelRegistry.refresh({ signal: AbortSignal.timeout(15_000), ...(name !== undefined && { providers: [name], allowNetwork: false }) });
+				modelRegistry.refresh({ signal: AbortSignal.timeout(15_000), ...(name !== undefined && { providers: [name], allowNetwork: false }) }, name === undefined || undefined);
 		},
 		// What `ctx.modelRegistry` finds.
 		models(text) { models = { text }; },
@@ -2408,7 +2592,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (id === 0 && value.shortcut !== undefined) return void press(value.shortcut);
 			if (id === 0) { try { stage.hear(value); } catch (error) { complain(error); } return; }
 			const resolve = waiting.get(id);
-			if (value?.partial && resolve?.partial) return resolve.partial(value.partial);
+			if (value?.partial) return resolve?.partial?.(value.partial);
 			waiting.delete(id);
 			resolve?.(value);
 		},

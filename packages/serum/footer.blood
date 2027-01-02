@@ -24,8 +24,10 @@ struct Footing {
     routed: Option<(str, str)> = .None,
     /// How many providers there are to choose a model from.
     providers: u64 = 1,
-    /// A plan pays for the model. The cost is what it would have been.
-    has_plan: bool = false,
+    /// How the selected model is billed, when known.
+    billing: str = "",
+    /// `SERUM_EXPERIMENTAL` is on.
+    experimental: bool = false,
 }
 
 /// How full the context is.
@@ -41,6 +43,8 @@ struct FootLine {
     before: str,
     context: str = "",
     fullness: Fullness = Fullness.Fine,
+    /// After the context, in colors of its own.
+    mark: str = "",
     after: str = "",
 }
 
@@ -107,8 +111,8 @@ fn Footing.used(f: Footing) -> Vec<str> {
     if t.cache_read > 0 { parts.push("R${short_count(t.cache_read)}") }
     if t.cache_write > 0 { parts.push("W${short_count(t.cache_write)}") }
     if t.cache_read + t.cache_write > 0 && t.last_cache_hit is .Some(rate) { parts.push("CH${fixed(rate, 1)}%") }
-    if t.cost > 0.0 || f.has_plan { parts.push("$$${fixed(t.cost, 3)}") }
-    if f.has_plan { parts.push("(sub)") }
+    if t.cost > 0.0 || !f.billing.is_empty() { parts.push("$$${fixed(t.cost, 3)}") }
+    if !f.billing.is_empty() { parts.push(f.billing.clone()) }
     parts
 }
 
@@ -140,9 +144,11 @@ fn Footing.line(f: Footing, width: u64) -> FootLine {
     let fullness = if number > 90.0 { Fullness.Critical } else if number > 70.0 { Fullness.High } else { Fullness.Fine }
     let used = std.text.join(f.used(), " ")
     let before = if used.is_empty() { "" } else { "$used " }
-    let left = cells(before) + cells(context)
+    let mark = if f.experimental { "xp" } else { "" }
+    let gap = if f.experimental { " • " } else { "" }
+    let left = cells(before) + cells(context) + cells(gap) + cells(mark)
     if left > width {
-        return FootLine { before: cut_to("$before$context", width, "...") }
+        return FootLine { before: cut_to("$before$context$gap$mark", width, "...") }
     }
     let model = if f.model.is_empty() { "no-model" } else { f.model.clone() }
     if f.level is .Some(level) { model.push(if level == "off" { " • thinking off" } else { " • $level" }) }
@@ -154,9 +160,9 @@ fn Footing.line(f: Footing, width: u64) -> FootLine {
     let named = terminal.sanitize("(${f.provider}) $model")
     let model = if f.providers > 1 && !f.model.is_empty() && left + 2 + cells(named) <= width { named } else { model }
     // Two cells between the two at least.
-    if left + 2 >= width { return FootLine { before, context, fullness } }
+    if left + 2 >= width { return FootLine { before, context, fullness, mark } }
     let model = cut_to(model, width - left - 2, "")
-    FootLine { before, context, fullness, after: "${" ".repeat(width - left - cells(model))}$model" }
+    FootLine { before, context, fullness, mark, after: "${" ".repeat(width - left - cells(model))}$model" }
 }
 
 /// Counts for a footer from now on. Without it nobody pays for the counting. What providers there are is read again,
@@ -171,9 +177,13 @@ fn Talk.watch(mut t: Talk) needs { Show, serum.ai.Fetch, std.sys.Clock, std.sys.
         for one in t.scope { if !names.contains(one.model.provider) { names.push(one.model.provider.clone()) } }
     }
     t.watched = .Some(names.len())
+    t.experimental = is_experimental()
     t.learn_prices()
     t.count()
 }
+
+/// Features that aren't finished are on (pi `areExperimentalFeaturesEnabled`).
+fn is_experimental() -> bool needs { std.sys.Env } { std.sys.Env.var("SERUM_EXPERIMENTAL") == .Some("1") }
 
 /// Tells the screen what there is now, when one is there.
 fn Talk.count(t: Talk) needs { Show } {
@@ -206,19 +216,19 @@ fn Talk.footing(t: Talk, providers: u64) -> Footing {
         totals: t.record.session.totals(),
         context: t.record.session.context_tokens(),
         window: limits.context_window ?? 0,
+        experimental: t.experimental,
         shortens: t.shortening.settings.compaction.automatic,
         provider: t.model.provider.clone(),
         model: t.model.id.clone(),
         level: if t.model.abilities.reasoning == .Some(true) { .Some(t.level_name()) } else { .None },
         routed: routed.map { move one => (one.0.id.clone(), one.1.clone()) },
         providers,
-        // Kimi's coding plan has keys, but it's a plan.
-        has_plan: t.config.api_key == CHATGPT_MARK || t.pays_by_plan() || t.model.provider == "kimi-coding",
+        billing: billing_label(t.pool, t.model, t.config.api_key == CHATGPT_MARK || t.pays_by_plan()),
     }
 }
 
 /// What `/session` says.
-fn Talk.about_session(t: Talk) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn Talk.about_session(t: Talk) -> str needs { Models, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let s = t.record.session
     let totals = s.totals()
     let out: Vec<str> = ["Session Info", ""]
@@ -236,6 +246,7 @@ fn Talk.about_session(t: Talk) -> str needs { serum.ai.Fetch, std.sys.Clock, std
     }
     out.push("Output: ${long_count(totals.output)}")
     out.push("Total: ${long_count(totals.tokens())}")
+    out.append_move(t.about_warmth())
     let prices = cache_prices(load_catalogs(t.base_config, Refresh.Never, .Some(models_file_of(t.base_config))))
     let misses = s.cache_misses({ provider, model => prices.lookup("$provider/$model") ?? 0.0 })
     if totals.cost > 0.0 || misses.tokens > 0 {
@@ -263,6 +274,10 @@ fn Footing.draw(f: Footing, width: u64, mut body: tui.View<ChatEvent>) {
     body.rich(.{}) { mut row =>
         row.span(line.before, .{ dim: true })
         row.span(line.context, style)
+        if !line.mark.is_empty() {
+            row.span(" • ", .{ dim: true })
+            row.span(line.mark, .{ bold: true, foreground: ui.tokens.PackedColor.ansi(3) })
+        }
         row.span(line.after, .{ dim: true })
     }
 }

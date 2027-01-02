@@ -15,10 +15,14 @@ struct ChatQueue {
     /// What it hasn't taken yet.
     sent: Vec<Typed> = [],
     tickets: u64 = 0,
+    /// What was sent while the conversation is summed up. See [[serum.ChatScreen.send_held]].
+    held: Vec<Typed> = [],
     /// To be put where the conversation looks for it. See [[serum.ChatQueue.hand_over]].
     leaving: Vec<Typed> = [],
     /// Somebody asked for the messages back, and hears how many there were.
     tells: bool = false,
+    /// The user has the conversation summed up, which Esc stops and nothing else.
+    sums_up: bool = false,
     /// What the chat says about the queue, until the next key.
     notice: str = "",
 }
@@ -27,6 +31,9 @@ struct ChatQueue {
 const QUEUE_ROWS: u64 = 6
 
 const NOTHING_QUEUED: str = "No queued messages to restore"
+
+/// Whether the model gets it.
+fn Typed.is_message(one: Typed) -> bool { one.how is .Steer || one.how is .FollowUp }
 
 fn ChatQueue.put(mut q: ChatQueue, how: TypedHow, text: str) {
     q.tickets += 1
@@ -42,7 +49,7 @@ fn ChatQueue.hand_over(mut q: ChatQueue, mail: view std.sync.Shared<std.sync.Mut
 }
 
 fn ChatQueue.is_empty(q: ChatQueue) -> bool {
-    q.steering.is_empty() && q.follow_ups.is_empty() && q.early.is_empty() && !q.sent.any({ one => !(one.how is .Clear) })
+    q.steering.is_empty() && q.follow_ups.is_empty() && q.early.is_empty() && q.held.is_empty() && !q.sent.any({ one => one.is_message() })
 }
 
 /// As pi shows them: what reaches the model first is on top, and the last line says how to get them back.
@@ -50,7 +57,9 @@ fn ChatQueue.lines(q: ChatQueue, key: str, room: u64) -> Vec<str> {
     if q.is_empty() || room == 0 { return [] }
     let steering = q.steering.clone()
     let follow_ups = q.follow_ups.clone()
-    for one in q.sent {
+    let sent = q.sent.clone()
+    sent.append_cloned(q.held)
+    for one in sent {
         if one.how is .Steer { steering.push(one.said.text.clone()) }
         if one.how is .FollowUp { follow_ups.push(one.said.text.clone()) }
     }
@@ -103,7 +112,6 @@ fn ChatScreen.forget_queue_notice(mut screen: ChatScreen) {
 
 /// Why `text` can't go along with an answer, if it can't: what the chat itself does, or an extension, needs the conversation.
 fn ChatScreen.has_to_wait(screen: ChatScreen, text: str) -> bool {
-    if typed_command(text) is .Some(_) { return true }
     if !text.starts_with("/") { return false }
     let word = text.replace("\n", " ").split(" ")[0].clone()
     screen.own_commands.any { name => word == "/$name" }
@@ -113,13 +121,21 @@ fn ChatScreen.has_to_wait(screen: ChatScreen, text: str) -> bool {
 fn ChatScreen.say_beside(mut screen: ChatScreen, follows: bool) {
     let text = screen.expanded_prompt().trim().clone()
     if text.is_empty() { return }
-    if screen.has_to_wait(text) {
+    if screen.has_to_wait(text) || (screen.queue.starting && typed_command(text).is_some()) {
         if screen.queue.starting { screen.say_of_queue("Startup is still in progress"); return }
         screen.say_of_queue("${text.split("\n")[0]} has to wait until the answer is done. Esc stops it")
         return
     }
-    if screen.queue.starting { screen.queue.early.push(text.clone()) }
-    else { screen.queue.put(if follows { TypedHow.FollowUp } else { TypedHow.Steer }, text) }
+    let how = if follows { TypedHow.FollowUp } else { TypedHow.Steer }
+    // As in pi, one that is to wait for the answer is a message like any other.
+    let shell = if follows || screen.queue.starting { Option<(str, bool)>.None } else { typed_command(text) }
+    if shell.is_some() && screen.refuses_shell() { return }
+    if shell is .Some((command, hidden)) { screen.start_beside(command, hidden) }
+    else if screen.queue.starting { screen.queue.early.push(text.clone()) }
+    else if screen.queue.sums_up {
+        screen.queue.held.push(Typed { ticket: 0, how, said: Said { text: text.clone() } })
+        screen.say_of_queue("Queued message for after compaction")
+    } else { screen.queue.put(how, text) }
     screen.stop_edit()
     screen.history.record(text)
     screen.undo = PromptUndo {}
@@ -152,6 +168,14 @@ fn ChatScreen.take_back(mut screen: ChatScreen, tells: bool, prompts: std.sync.S
         if tells { screen.say_of_queue(NOTHING_QUEUED) }
         return
     }
+    if !screen.queue.held.is_empty() {
+        let all = std.mem.take(mut screen.queue.held)
+        let first = all.filter { one => one.how is .Steer }
+        first.append_cloned(all.filter({ one => one.how is .FollowUp }))
+        screen.write_again(first.map { one => one.said.text.clone() })
+        if tells { screen.tell_restored(first.len()) }
+        return
+    }
     if !screen.queue.early.is_empty() {
         let back = std.mem.take(mut screen.queue.early)
         screen.write_again(back)
@@ -164,6 +188,8 @@ fn ChatScreen.take_back(mut screen: ChatScreen, tells: bool, prompts: std.sync.S
 }
 
 fn ChatScreen.queue_taken(mut screen: ChatScreen, ticket: u64, how: Taken) {
+    if how is .Tree { view, skips_question } { screen.choose_place(view, skips_question) }
+    if how is .Labeled { id, label } { screen.relabel(id, label) }
     let back = screen.queue.taken(ticket, how)
     if !(how is .Cleared { .. }) { return }
     screen.write_again(back)
@@ -181,10 +207,25 @@ fn ChatScreen.started(mut screen: ChatScreen) {
     screen.later.append_cloned(std.mem.take(mut screen.queue.early))
 }
 
+/// The conversation is summed up, or isn't after all. The first message that waited for that is a prompt of its own, and the
+/// others go along with it (pi `flushCompactionQueue`). Returns whether there was one.
+fn ChatScreen.send_held(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
+    if screen.queue.held.is_empty() || !screen.editing || screen.quits { return false }
+    let all = std.mem.take(mut screen.queue.held)
+    screen.after = .Some(.Prompt(all[0].said.text.clone()))
+    if !screen.go_after(prompts, active) { return false }
+    for one in all.slice(1, all.len()) { screen.queue.put(one.how, one.said.text) }
+    true
+}
+
 /// Sends what came too late for the answer as prompts of its own, unless the user wanted it back.
 fn ChatScreen.queue_over(mut screen: ChatScreen, left: Vec<Typed>, prompts: std.sync.Sink<ChatCommand>) {
-    let texts = left.filter({ one => !(one.how is .Clear) }).map { one => one.said.text.clone() }
-    if texts.len() == left.len() { screen.later.append_cloned(texts); return }
+    let texts = left.filter({ one => one.is_message() }).map { one => one.said.text.clone() }
+    for one in left {
+        if one.how is .Tree { screen.after = .Some(.OpenTree) }
+        if one.how is .Label { id, text } { screen.after = .Some(.Label { id: id.clone(), text: text.clone() }) }
+    }
+    if !left.any({ one => one.how is .Clear }) { screen.later.append_cloned(texts); return }
     screen.write_again(texts)
     // The conversation may have some too.
     let _ = prompts.try_send(ChatCommand.TakeBack)

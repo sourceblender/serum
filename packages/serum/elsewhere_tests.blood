@@ -1,0 +1,133 @@
+/// Extensions that rebuild Serum's tools with their own ways to reach files and to run commands, and that start programs.
+/// `elsewhere.ts` and `programs.ts` ran in real pi 1.12.0; `pi_elsewhere.txt` and `pi_programs.txt` have what came of each call.
+namespace serum
+
+/// What `calls` give, one line for each: whether it failed, its text and its details. `HOME` stands for the folder they're in, and
+/// long texts are shortened unless they're wanted `whole`.
+fn elsewhere_told(extension: str, calls: Vec<(str, str)>, whole: bool = false) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let home = std.r#test.TempDir.with_prefix("serum-far")?
+    defer { let _ = try home.close() }
+    let at = home.path().clone()
+    for folder in [".serum/agent", "near", "far/sub"] { std.sys.Fs.make_dir_all("$at/$folder")? }
+    std.sys.write_text("$at/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+    let long: Vec<str> = []
+    for n in 0..3000 { long.push("line $n\n") }
+    for (name, text) in [("far/a.txt", "one\ntwo\nthree\n"), ("far/long.txt", std.text.join(long, "")), ("far/sub/b.txt", "b\r\nc\r\n"), ("far/it’s.txt", "curly"), ("far/bom.txt", "\u{feff}hey\nyou\n"), ("near/x.txt", "needle\nhay\n"), ("far/.hid", "")] {
+        std.sys.write_text("$at/$name", text)?
+    }
+    let turns: Vec<Vec<str>> = []
+    for (tool, arguments) in calls { turns.push(calling([(tool.clone(), arguments.replace("HOME", at))])) }
+    turns.push(canned_text_turn())
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    let env = std.sys.EnvMap.from([("HOME", at.clone()), ("TMPDIR", at.clone()), ("PATH", std.sys.Env.var("PATH") ?? "/usr/bin:/bin")])?
+    let out = provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let _ = run(RunOptions { prompt: "go", mode: "json", no_mcp: true, overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$extension"] })?
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+    }
+    let told: Vec<str> = []
+    for line in out.lines() {
+        let event = std.json.Value.parse(line)?
+        if saved_text(event, "type") != "tool_execution_end" { continue }
+        let result = saved_field(event, "result") ?? std.json.Value.Null
+        let texts: Vec<str> = []
+        let content = saved_field(result, "content") ?? std.json.Value.Null
+        for n in 0..content.len() { texts.push(saved_text(content.at(n)?, "text")) }
+        let text = elsewhere_clean(std.text.join(texts, "|"), at)
+        let short = if whole || text.len() <= 400 { text } else { "${text[0..100]}…${text.len()}…${text[text.len() - 200..text.len()]}" }
+        // What was kept of a long text is in the text too.
+        let details = saved_field(result, "details") ?? std.json.Value.Null
+        let kept = saved_field(saved_field(details, "truncation") ?? std.json.Value.Null, "content") ?? std.json.Value.Null
+        let about = details.encode().replace("\"content\":${kept.encode()},", "")
+        told.push("[${(saved_field(event, "isError") ?? std.json.Value.Null).encode()},${json_string(short)},${elsewhere_clean(about, at)}]")
+    }
+    told
+}
+
+/// Without what differs from run to run: the folder, and where the whole output went.
+fn elsewhere_clean(text: str, home: str) -> str {
+    let parts = text.replace(home, "HOME").split("serum-bash-")
+    let whole = ""
+    for at in 0..parts.len() {
+        let part = parts[at].clone()
+        let begin = if at == 0 { 0 } else { (part.find(".log") catch { NotFound { .. } => 0 }) + 4 }
+        // The path before the name of the file.
+        let end = part.len()
+        while at + 1 < parts.len() && end > begin && part.byte(end - 1) != 0x20 && part.byte(end - 1) != 0x22 { end -= 1 }
+        whole.push(part[begin..end])
+        if at + 1 < parts.len() { whole.push("LOG") }
+    }
+    whole
+}
+
+test "tools elsewhere: each does with its own files and commands what it does in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let calls: Vec<(str, str)> = []
+        let want: Vec<str> = []
+        for line in std.sys.Fs.read_text("packages/extensions/fixtures/pi_elsewhere.txt")?.lines() {
+            let middle = line.find(" -> ")?
+            let call = std.json.Value.parse(line[0..middle])?
+            calls.push((call.at(0)?.as_str() ?? "", call.at(1)?.encode()))
+            want.push(line[middle + 4..line.len()].clone())
+        }
+        let told = elsewhere_told("elsewhere.ts", calls)?
+        assert told.len() == want.len() && want.len() == 40
+        for at in 0..want.len() { std.test.assert_eq_str("${calls[at].0} ${calls[at].1}", told[at], want[at]) }
+    }
+}
+
+test "starting programs: what comes in, goes out and goes wrong is as in Node" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = elsewhere_told("programs.ts", [("programs", "{}")], true)?
+        let (got, want) = (std.json.Value.parse(told[0])?.at(1)?.as_str() ?? "", std.sys.Fs.read_text("packages/extensions/fixtures/pi_programs.txt")?)
+        let (got, want) = (got.lines(), want.trim().lines())
+        for at in 0..std.num.min(got.len(), want.len()) { std.test.assert_eq_str("line ${at + 1}", got[at], want[at]) }
+        assert want.len() > 25 && told.len() == 1
+    }
+}
+
+test "tools elsewhere: the model is told the same of them as of Serum's own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let own: Vec<str> = []
+        for tool in serum.tools.all_tools() {
+            let output = match tool.output_schema { .Some(schema) => schema.encode(), .None => "null" }
+            let rules = tool.guidelines.map { rule => json_string(rule) }
+            own.push("[${json_string(tool.name)},${json_string(tool.label)},${json_string(tool.description)},${json_string(tool.snippet ?? "")},[${std.text.join(rules, ",")}],${tool.parameters.encode()},$output]")
+        }
+        let source = r#"import * as pi from "@earendil-works/pi-coding-agent";
+const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value;
+export default function () {
+    for (const own of OWN) {
+        const tool = pi[`create${own[0][0].toUpperCase()}${own[0].slice(1)}ToolDefinition`]("/");
+        const theirs = [tool.name, tool.label, tool.description, tool.promptSnippet ?? "", tool.promptGuidelines ?? [], tool.parameters, tool.outputSchema ?? null];
+        console.error(own[0], theirs.map((part, at) => JSON.stringify(sorted(part)) === JSON.stringify(sorted(own[at])) ? "same" : `${JSON.stringify(part)} is not ${JSON.stringify(own[at])}`).join());
+        // Of the short ones, only bash has lines for the system prompt.
+        const short = pi[`create${own[0][0].toUpperCase()}${own[0].slice(1)}Tool`]("/");
+        if (JSON.stringify(short.promptGuidelines) !== (own[0] === "bash" ? JSON.stringify(own[4]) : undefined)) console.error("but", short);
+    }
+}"#
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+            std.sys.write_text("same.ts", source.replace("OWN", "[${std.text.join(own, ",")}]"))?
+            std.test.assert_eq_str("problems", std.text.join(serum.extensions.load_extensions(["same.ts"]).problems, "\n"), "")
+            let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+            let want = ["read", "bash", "edit", "write", "grep", "find", "ls"].to_vec().map { name => "$name same,same,same,same,same,same,same" }
+            std.test.assert_eq_str("told", said.trim(), std.text.join(want, "\n"))
+        }
+    }
+}
+
+// Real pi 1.12.0 gave the same for `own/m` with `--thinking high`, by its own names.
+test "tools elsewhere: a shell knows its session before `spawnHook`, unless it's told not to" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, _) = extended("shell_env.ts", [], "/shells")
+        let told = err.lines().filter { line => line.contains("shell ") }
+        if told.len() != 3 { std.test.assert_eq_str("three shells", err, "") }
+        for (at, name) in [(0u64, "undefined"), (1, "true")] {
+            let line = told[at][told[at].find("shell ")?..told[at].len()].clone()
+            let parts = line.split(" | ")
+            assert parts[0].starts_with("shell $name: ID - ") && parts[0].contains(" test-model ") && !line.contains("inherited")
+            std.test.assert_eq_str(name, "shell $name: ${parts[1]}", "${parts[0]} yes")
+        }
+        assert told[2].ends_with("shell false: - - - - - | - - - - - yes")
+    }
+}

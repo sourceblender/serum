@@ -1,0 +1,136 @@
+/// What extensions can have done for them on this machine: Serum's own tools, for those that extensions rebuild, shell
+/// commands (pi `createLocalBashOperations`), and programs (Node's `child_process`).
+namespace serum
+
+/// Whether `what` is one of these.
+fn is_errand(what: str) -> bool { ["tool", "shell"].to_vec().contains(what) }
+
+/// The answer, or `{ why }`.
+fn errand_done(extensions: serum.extensions.Extensions, question: serum.extensions.ModelQuestion, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let asked = question.options.clone()
+    match question.what {
+        "shell" => shell_for(extensions, question.id, asked, stop),
+        _ => tool_for(extensions, question.id, asked, stop) catch { serum.agent.ToolError { message } => why_json(message) },
+    }
+}
+
+fn why_json(why: str) -> str { "{\"why\":${json_string(why)}}" }
+
+fn told_partly(extensions: serum.extensions.Extensions, id: u64, json: str) needs { serum.extensions.Engine } {
+    extensions.answer_tool(id, "{\"partial\":$json}")
+}
+
+/// The environment that the extension says.
+fn env_of(asked: std.json.Value) -> Vec<(str, str)> {
+    let env: Vec<(str, str)> = []
+    for (name, value) in serum.ai.members_of(saved_field(asked, "env") ?? std.json.Value.Null) { env.push((name.clone(), value.as_str() ?? "")) }
+    env
+}
+
+/// What the extension says about the place.
+fn shell_of(asked: std.json.Value) -> serum.tools.ShellOptions {
+    serum.tools.ShellOptions {
+        shell_path: serum.ai.field_text(asked, "shellPath"),
+        search_path: saved_text(asked, "searchPath"),
+        temp_folder: serum.ai.field_text(asked, "tempFolder") ?? "/tmp",
+        env: .Some(env_of(asked)),
+        keeps_env: true,
+    }
+}
+
+/// Runs a tool of Serum. With `given`, the file is what the extension got from somewhere else, and nothing here is touched.
+fn tool_for(extensions: serum.extensions.Extensions, id: u64, asked: std.json.Value, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let args = saved_field(asked, "args") ?? std.json.Value.Null
+    let place = serum.tools.Place { cwd: saved_text(asked, "cwd"), home: saved_text(asked, "home") }
+    let name = saved_text(asked, "tool")
+    if name == "order" {
+        let names = saved_items(args, "names").map { one => one.as_str() ?? "" }
+        let keyed = names.map { one => (serum.tools.sort_key(one), one.clone()) }
+        keyed.sort()
+        return "{\"names\":${json_array(keyed.map { one => json_string(one.1) })}}"
+    }
+    let given: Option<Vec<u8>> = .None
+    if serum.ai.field_text(asked, "given") is .Some(text) {
+        given = .Some(std.enc.base64_decode_vec(std.bytes.of_str(text), std.enc.Base64.Standard) catch { std.Malformed { .. } => fail serum.agent.ToolError { message: "The extension's file doesn't fit" } })
+    }
+    let result = match name {
+        "read" => {
+            let images = images_of(saved_field(asked, "images") ?? std.json.Value.Null)
+            if given is .Some(bytes) { serum.tools.read_given(args, place, images, bytes, saved_text(asked, "mime"))? } else { serum.tools.read_file(args, place, images, .Some(stop))? }
+        },
+        "write" => serum.tools.write_file(args, place)?,
+        "edit" => {
+            if given is .Some(bytes) {
+                let (result, edited) = serum.tools.edit_given(args, place, bytes)?
+                return with_member(tool_result_json(result), "edited", json_string(edited))
+            }
+            serum.tools.edit_file(args, place)?
+        },
+        "grep" => serum.tools.grep_files(args, place, saved_text(asked, "searchPath"), .Some(stop))?,
+        "find" => serum.tools.find_files(args, place, saved_text(asked, "searchPath"), .Some(stop))?,
+        "ls" => serum.tools.list_folder(args, place, .Some(stop))?,
+        "bash" => bash_for(extensions, id, args, place, shell_of(asked), stop)?,
+        other => fail serum.agent.ToolError { message: "Tool $other not found" },
+    }
+    let json = tool_result_json(result)
+    if result.is_error { with_member(json, "isError", "true") } else { json }
+}
+
+/// The object `json`, which isn't empty, with another member.
+fn with_member(json: str, name: str, value: str) -> str { "${json[0..json.len() - 1]},${json_string(name)}:$value}" }
+
+fn images_of(given: std.json.Value) -> serum.tools.ImageOptions {
+    let usual = serum.tools.ImageOptions {}
+    serum.tools.ImageOptions {
+        auto_resize: (saved_field(given, "autoResize") ?? std.json.Value.Null).as_bool() ?? true,
+        max_width: small(whole_option(given, "maxWidth", usual.max_width.to_u64())),
+        max_height: small(whole_option(given, "maxHeight", usual.max_height.to_u64())),
+        max_bytes: whole_option(given, "maxBytes", usual.max_bytes),
+        jpeg_quality: small(whole_option(given, "jpegQuality", usual.jpeg_quality.to_u64())),
+    }
+}
+
+fn whole_option(given: std.json.Value, name: str, otherwise: u64) -> u64 { (saved_field(given, name) ?? std.json.Value.Null).as_u64() ?? otherwise }
+
+fn small(n: u64) -> u32 { std.num.min(n, std.u32.MAX.to_u64()).to_u32() }
+
+/// `bash`, with what it printed so far handed over while it runs.
+fn bash_for(extensions: serum.extensions.Extensions, id: u64, args: std.json.Value, place: serum.tools.Place, options: serum.tools.ShellOptions, stop: std.tasks.CancelToken) -> serum.agent.AgentToolResult needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move events)
+    let sink = events.sink()
+    let call = serum.agent.ToolCall { id: "", name: "bash", arguments: args.clone(), arguments_error: .None }
+    let ran: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = scope {
+        let running = fork {
+            let updates = serum.agent.ToolUpdates.new(call, sink)
+            let ran: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try serum.tools.run_bash(args, place, options, .Some(stop), updates)
+            serum.agent.ToolUpdates.release(move updates)
+            // Ends the loop below.
+            std.sync.Sink.close(sink)
+            ran
+        }
+        loop {
+            let event = events.recv() catch { std.sync.ChannelClosed => break }
+            if event is .ToolExecutionUpdate { partial_result, .. } { told_partly(extensions, id, tool_result_json(partial_result)) }
+        }
+        running.join_ok()
+    }
+    std.sync.Sink.release(move sink)
+    ran?
+}
+
+/// Runs a shell command, and hands over what it prints as it comes. The extension makes the result of it.
+fn shell_for(extensions: serum.extensions.Extensions, id: u64, asked: std.json.Value, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let seconds = (saved_field(asked, "timeout") ?? std.json.Value.Null).as_f64()
+    let ended = serum.tools.run_command(saved_text(asked, "command"), saved_text(asked, "cwd"), shell_of(asked), seconds, stop) { data =>
+        told_partly(extensions, id, json_string(serum.tools.base64(data)))
+    } catch { serum.agent.ToolError { message } => return why_json(message) }
+    match ended {
+        .Exited { code } => "{\"exitCode\":$code}",
+        .Aborted => why_json("aborted"),
+        .TimedOut { shell } => {
+            let why = why_json("timeout:${serum.tools.number_text(seconds ?? 0.0)}")
+            if shell is .Some((code, ms)) { with_member(why, "shellExit", "{\"exitCode\":$code,\"afterSeconds\":${serum.tools.tenths_of_seconds(ms)}}") } else { why }
+        },
+    }
+}

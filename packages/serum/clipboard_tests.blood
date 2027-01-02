@@ -22,9 +22,15 @@ layer ClipboardPrograms.Scripted(answers: Vec<(str, Vec<u8>)>, picture: Vec<u8>,
     }
 }
 
+/// X11 without a program gives `text` and `picture`.
+layer X11Clipboard.Scripted(text: X11Found, picture: X11Found): X11Clipboard {
+    fn read(wants_picture: bool) -> X11Found { if wants_picture { picture.clone() } else { text.clone() } }
+}
+
 /// What is asked of the clipboard, and where.
 struct ClipboardTry {
     macos: bool = false,
+    windows: bool = false,
     /// `NAME=value`, with spaces between them.
     vars: str = "",
     answers: Vec<(str, Vec<u8>)> = [],
@@ -33,6 +39,8 @@ struct ClipboardTry {
     /// What `/proc/version` says.
     version: str = "Linux version 6.8.0-45-generic",
     picture: Vec<u8> = [],
+    x11: X11Found = .Unavailable,
+    x11_picture: X11Found = .Unavailable,
 }
 
 struct ClipboardRun {
@@ -60,8 +68,8 @@ fn ClipboardTry.go(one: ClipboardTry) -> ClipboardRun needs { std.sys.Fs } fails
         std.sys.Fs.make_dir_all("/proc")?
         std.sys.write_text("/proc/version", one.version)?
         let ran = std.sync.Shared.new_mutex<Vec<str>>([])
-        let said = provide { ClipboardPrograms.Scripted(one.answers.clone(), one.picture.clone(), ran.share()) } {
-            if one.text is .Some(text) { copy_on(one.macos, text) ?? "copied" } else { said_of(read_clipboard(one.macos)) }
+        let said = provide { ClipboardPrograms.Scripted(one.answers.clone(), one.picture.clone(), ran.share()), X11Clipboard.Scripted(one.x11.clone(), one.x11_picture.clone()) } {
+            if one.text is .Some(text) { copy_on(one.macos, text) ?? "copied" } else { said_of(read_clipboard(one.macos, one.windows)) }
         }
         let all = ran.with_mutex { lines => std.text.join(lines, "\n") }
         std.sync.Shared.release_mutex(move ran)
@@ -198,6 +206,22 @@ test "a picture is asked for by the best of the types there are" {
     }
 }
 
+test "X11 is read without a program when none is there" {
+    provide { std.sys.MemFs } {
+        let on = ClipboardTry { vars: "DISPLAY=:0", x11: .Found(program_answer("héllo")), x11_picture: .Found([]) }
+        let text = on.go()?
+        std.test.assert_eq_str("text", "${text.said}|${text.ran}", "text héllo|xclip -selection clipboard -t TARGETS -o (1000)\nxclip -selection clipboard -out (5000)\nxsel --clipboard --output (5000)")
+        std.test.assert_eq_str("picture", ClipboardTry { x11_picture: .Found(png_start()), ..on.clone() }.go()?.said, "image/png 89504e47")
+        std.test.assert_eq_str("BMP", ClipboardTry { x11_picture: .Found(red_bmp()), ..on.clone() }.go()?.said, "image/png 89504e47")
+        std.test.assert_eq_str("stuck", ClipboardTry { x11_picture: .Broken, ..on.clone() }.go()?.said, "failed Could not read X11 clipboard")
+        std.test.assert_eq_str("text stuck", ClipboardTry { x11: .Broken, ..on.clone() }.go()?.said, "text ")
+        std.test.assert_eq_str("no display", ClipboardTry { x11: .Unavailable, x11_picture: .Unavailable, ..on.clone() }.go()?.said, "text ")
+        // What a program said stays, also when that was nothing.
+        let asked = ClipboardTry { answers: [("xclip", program_answer(""))], x11_picture: .Found(png_start()), ..on.clone() }
+        std.test.assert_eq_str("asked", asked.go()?.said, "text ")
+    }
+}
+
 test "WSL gets the pictures of Windows through PowerShell" {
     provide { std.sys.MemFs } {
         let answers = [("wslpath", program_answer("C:\\Users\\O'Hare\\clip.png\n")), ("powershell.exe", program_answer("ok\n"))].to_vec()
@@ -270,5 +294,20 @@ test "programs of the clipboard run on their own, and not for too long" {
         assert shell("cat >/dev/null; sleep 20 & exit 0", .Some("text"), 5000) == .Some([])
         assert std.sys.Clock.now() - began < 15_000_000_000
         assert shell("head -c 60000000 /dev/zero", .None, 20000).is_none()
+    }
+}
+
+test "clipboard: Windows reads an image before Unicode text without asking WSL or X11" {
+    provide { std.sys.MemFs } {
+        let ways = "powershell.exe -NoProfile -NonInteractive -STA -Command"
+        let both = ClipboardTry { windows: true, vars: "DISPLAY=:0 WSL_INTEROP=yes", answers: [(ways.clone(), program_answer(r#"{"png":"iVBORw0KGgoAAAANSUhEUg==","text":"not pasted"}"#))] }.go()?
+        std.test.assert_eq_str("picture", both.said, "image/png 89504e47")
+        assert both.ran.starts_with(ways) && both.ran.ends_with("(15000)")
+        assert !both.ran.contains("wslpath") && !both.ran.contains("xclip")
+        let words = ClipboardTry { windows: true, answers: [(ways.clone(), program_answer(r#"{"text":"  café 🌊\r\nnext  "}"#))] }.go()?
+        std.test.assert_eq_str("text", words.said, "text   café 🌊\r\nnext  ")
+        assert ClipboardTry { windows: true }.go()?.said.starts_with("failed ")
+        assert ClipboardTry { windows: true, answers: [(ways.clone(), program_answer("error text"))] }.go()?.said.starts_with("failed ")
+        assert ClipboardTry { windows: true, answers: [(ways.clone(), program_answer(r#"{"text":""}"#))] }.go()?.said == "text "
     }
 }

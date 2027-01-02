@@ -17,6 +17,10 @@ fn leaving_words(screen: ChatScreen) -> Vec<str> {
         .FollowUp => "+${one.said.text}",
         .Clear => "<",
         .Ask { .. } => "?",
+        .Shell { command, hidden } => "${if hidden { "!!" } else { "!" }}$command",
+        .StopShell => "stop",
+        .Tree => "tree",
+        .Label { id, text } => "label $id ${text ?? "-"}",
     } }
 }
 
@@ -139,7 +143,7 @@ test "chat queue: what came too late for an answer is sent after it, unless it w
 }
 
 test "chat queue: commands of the chat wait for the answer, and stay in the prompt" {
-    for text in ["/model", "/compact the tests", "/proof", "!ls"] {
+    for text in ["/model", "/compact the tests", "/proof"] {
         let screen = answering_chat(text)
         screen.say_beside(false)
         assert screen.queue.sent.is_empty() && screen.prompt.text() == text && screen.notice.contains("has to wait")
@@ -245,6 +249,125 @@ test "chat queue: what is typed into a hidden field never gets there" {
             assert screen.prompt.is_empty() && !screen.queue.is_empty()
             let handed = mail.with_mutex { letters => std.mem.take(mut letters) }
             assert handed.len() == (if starting { 0 } else { 1 })
+        }
+    }
+}
+
+test "chat queue: Ctrl+C twice leaves the chat also when the answer ends in between, and when it's the interrupt key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // With `beside`, a command of the user outlasts the answer.
+        for (binding, first, draft, beside, leaves) in [
+            ("{}", pressed('c', terminal.MOD_CTRL), "", false, true),
+            ("{}", pressed('c', terminal.MOD_CTRL), "", true, true),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", false, true),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", true, true),
+            // It stops the answer and keeps the draft, so it's no first try to leave.
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "draft", false, false),
+            (r#"{"app.interrupt":"ctrl+g"}"#, pressed('g', terminal.MOD_CTRL), "", false, false),
+            ("{}", pressed(terminal.KEY_ESCAPE), "", false, false),
+            ("{}", pressed(terminal.KEY_ESCAPE), "", true, false),
+        ] {
+            let prompts = std.sync.Channel.unbounded<ChatCommand>()
+            let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+            let pastes = std.sync.Channel.unbounded<u64>()
+            let sink = prompts.sink()
+            let reply_sink = replies.sink()
+            let paste_sink = pastes.sink()
+            let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+            let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+            defer std.sync.Shared.release_mutex_with(move active, |move source| {
+                if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+            })
+            defer std.sync.Shared.release_mutex(move mail)
+            defer std.sync.Channel.release(move prompts)
+            defer std.sync.Channel.release(move replies)
+            defer std.sync.Channel.release(move pastes)
+            defer std.sync.Sink.release(move sink)
+            defer std.sync.Sink.release(move reply_sink)
+            defer std.sync.Sink.release(move paste_sink)
+            let folders = serum.sessions.Folders { agent: "/agent", cwd: "/work" }
+            let screen = answering_chat(if beside { "!ls" } else { draft })
+            if beside { screen.say_beside(false) }
+            screen.bindings = EditorBindings.parse("keys.json", binding)
+            assert chat_input(mut screen, first, [], reply_sink, sink, paste_sink, active, mail, folders) is .Redraw
+            assert active.with_mutex { slot => slot is .Some(source) && source.token().is_cancelled() }
+            show_chat(mut screen, TalkEvent.Settled { aborted: true }, 0, active)
+            assert screen.editing && !screen.writes_beside()
+            let second = chat_input(mut screen, pressed('c', terminal.MOD_CTRL), [], reply_sink, sink, paste_sink, active, mail, folders)
+            std.test.assert_msg(second is .Quit == leaves, "$binding $draft $beside $leaves")
+            // What stops the command alone counts just the same.
+            if beside && !leaves {
+                let third = chat_input(mut screen, pressed('c', terminal.MOD_CTRL), [], reply_sink, sink, paste_sink, active, mail, folders)
+                assert third is .Quit
+            }
+        }
+    }
+}
+
+test "chat queue: interrupt wins shared keys and only a second Ctrl+C forces exit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (binding, key, draft, settles) in [
+            (r#"{"app.interrupt":"alt+enter"}"#, pressed(terminal.KEY_ENTER, terminal.MOD_ALT), "draft", false),
+            (r#"{"app.interrupt":"ctrl+g"}"#, pressed('g', terminal.MOD_CTRL), "draft", false),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", false),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", true),
+        ] {
+            let prompts = std.sync.Channel.unbounded<ChatCommand>()
+            let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+            let pastes = std.sync.Channel.unbounded<u64>()
+            let sink = prompts.sink()
+            let reply_sink = replies.sink()
+            let paste_sink = pastes.sink()
+            let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+            let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+            defer std.sync.Shared.release_mutex_with(move active, |move source| {
+                if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+            })
+            defer std.sync.Shared.release_mutex(move mail)
+            defer std.sync.Channel.release(move prompts)
+            defer std.sync.Channel.release(move replies)
+            defer std.sync.Channel.release(move pastes)
+            defer std.sync.Sink.release(move sink)
+            defer std.sync.Sink.release(move reply_sink)
+            defer std.sync.Sink.release(move paste_sink)
+            let folders = serum.sessions.Folders { agent: "/agent", cwd: "/work" }
+            let screen = answering_chat(draft)
+            screen.bindings = EditorBindings.parse("keys.json", binding)
+            screen.menu = serum.completion.Menu { items: [serum.completion.Item { label: "drafted", value: "drafted" }] }
+            chat_input(mut screen, pressed(terminal.KEY_ESCAPE), [], reply_sink, sink, paste_sink, active, mail, folders)
+            assert screen.menu.items.is_empty()
+            assert active.with_mutex { slot => slot is .Some(source) && !source.token().is_cancelled() }
+            assert chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Redraw
+            assert active.with_mutex { slot => slot is .Some(source) && source.token().is_cancelled() }
+            assert !screen.left_early
+            // A quick provider may finish before the second press reaches the editor.
+            if settles {
+                let first = screen.last_editor_interrupt ?? fail std.NotFound {}
+                assert !screen.second_interrupt(first + 500_000_000)
+                show_chat(mut screen, TalkEvent.Settled { aborted: true }, 0, active)
+                assert screen.editing
+                assert chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Quit
+                continue
+            }
+            let again = chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders)
+            if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), key) {
+                assert again is .Quit && screen.left_early
+            } else {
+                assert again is .Redraw && !screen.left_early
+            }
+            assert screen.errand.is_none()
+            assert screen.prompt.text() == draft && screen.queue.is_empty()
+            assert mail.with_mutex { letters => letters.is_empty() }
+
+            // The same interrupt must still win if the shell outlasts the reply.
+            let beside = answering_chat("!ls")
+            beside.bindings = screen.bindings.clone()
+            beside.say_beside(false)
+            beside.queue.hand_over(mail)
+            show_chat(mut beside, TalkEvent.Settled { aborted: false }, 0, active)
+            assert chat_input(mut beside, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Redraw
+            assert beside.errand.is_none()
+            assert mail.with_mutex { letters => letters.len() == 2 && letters[0].how is .Shell { .. } && letters[1].how is .StopShell }
         }
     }
 }

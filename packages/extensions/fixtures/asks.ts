@@ -40,6 +40,7 @@ export default function (pi: any) {
 	});
 	command("prompt", (_: string, ctx: any) => {
 		ctx.ui.setTitle("my title");
+		process.stdout.write("\x1b]777;notify;a;b\x07");
 		ctx.ui.setWorkingMessage("Thinking hard");
 		ctx.ui.setEditorText("old");
 		ctx.ui.setEditorText("dear ");
@@ -49,6 +50,8 @@ export default function (pi: any) {
 		ctx.ui.setWorkingMessage("Thinking hard");
 		if (what === "hidden") ctx.ui.setWorkingVisible(false);
 		if (what === "default") ctx.ui.setWorkingMessage();
+		if (what === "label") ctx.ui.setHiddenThinkingLabel("Pondering");
+		if (what === "no label") { ctx.ui.setHiddenThinkingLabel("Pondering"); ctx.ui.setHiddenThinkingLabel(); }
 		if (what === "moving") ctx.ui.setWorkingIndicator({ frames: ["\x1b[31m●\x1b[39m", "○"], intervalMs: 100 });
 		if (what === "pi's") ctx.ui.setWorkingIndicator({ intervalMs: 0 });
 		if (what === "gone") { ctx.ui.setWorkingIndicator({}); ctx.ui.setWorkingIndicator({ frames: [] }); }

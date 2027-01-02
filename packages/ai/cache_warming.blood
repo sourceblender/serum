@@ -1,0 +1,66 @@
+/// serum.ai — when it pays to keep a provider's prompt cache warm (pi `packages/ai/src/cache-warming.ts`). A provider forgets a
+/// prompt after a while. The same request again, for a single token, makes it remember for as long once more.
+///
+/// This has the numbers. Who sends such a request, and when, is `serum/cache_warming.blood`.
+namespace serum.ai
+
+/// While a run goes on, its last request is kept warm for this long.
+pub const WARM_AGE_MS: i64 = 3_600_000
+/// And this long once it's over: later the guess whether somebody comes back is worth less.
+pub const WARM_IDLE_AGE_MS: i64 = 1_800_000
+/// Less than this many dollars isn't worth a request.
+pub const WARM_LEAST_SAVED: f64 = 0.05
+/// How likely the user is to go on before the provider forgets. Pi has it from its own use.
+pub const WARM_IDLE_CHANCE: f64 = 0.15
+
+/// Whether another request to keep it warm pays, and what goes into that.
+@derive(std.Eq, std.Copy)
+pub struct Warming {
+    /// The run is over, and nobody knows whether there will be another.
+    pub is_idle: bool = false,
+    /// What the request costs.
+    pub warm_cost: f64 = 0.0,
+    /// What the next real one costs more when the provider has forgotten.
+    pub miss_cost: f64 = 0.0,
+    pub chance: f64 = 0.0,
+    pub saved: f64 = 0.0,
+    /// False when nobody knows how long the prompt is, or what the model costs.
+    pub has_prices: bool = false,
+    pub pays: bool = false,
+}
+
+/// When to ask again so that the provider still remembers, counted from the last request.
+pub fn warming_delay_ms(life_ms: i64) -> Option<i64> {
+    if life_ms <= 10_000 { return Option.None }
+    .Some(std.num.max<i64>(1, std.num.min<i64>(life_ms * 9 / 10, life_ms - 10_000)))
+}
+
+/// For how long the provider keeps the prompt of a request, if that is known.
+pub fn prompt_life_ms(model: Model, options: RequestOptions) -> Option<i64> {
+    if options.one_off { return Option.None }
+    let seconds = (if options.long_cache { model.prompt_cache.long } else { model.prompt_cache.short }) ?? return Option.None
+    .Some((seconds * 1000.0).to_i64())
+}
+
+/// Whether the provider takes the same request for a single token for the same prompt. A Claude model that is given a budget to
+/// think doesn't: the budget depends on how long the reply may be, and it would think for thousands of tokens.
+pub fn can_be_warmed(model: Model, options: RequestOptions) -> bool {
+    model.api != "anthropic-messages" || model.messages_compat.adaptive_thinking || options.reasoning_effort.is_none()
+}
+
+/// That request. It doesn't take the place of the conversation's last one, which the next goes on from.
+pub fn warming_options(options: RequestOptions, move signal: std.tasks.CancelToken) -> RequestOptions {
+    RequestOptions { max_tokens: 1, thread: Option.None, marks: false, signal: Option.Some(signal), ..options.clone() }
+}
+
+/// Whether it pays for a prompt of `tokens`.
+pub fn weigh_warming(model: Model, tokens: u64, is_idle: bool) -> Warming {
+    let hit = calculate_cost(model, Usage { cache_read: tokens }).total
+    let writes = (model.cost.cache_write ?? 0.0) > 0.0
+    let miss = calculate_cost(model, if writes { Usage { cache_write: tokens } } else { Usage { input: tokens } }).total
+    let warm_cost = calculate_cost(model, Usage { cache_read: tokens, output: 1 }).total
+    let miss_cost = std.num.max<f64>(0.0, miss - hit)
+    let chance = if is_idle { WARM_IDLE_CHANCE } else { 1.0 }
+    let saved = chance * miss_cost - warm_cost
+    Warming { is_idle, warm_cost, miss_cost, chance, saved, has_prices: tokens > 0 && (hit > 0.0 || miss > 0.0), pays: saved >= WARM_LEAST_SAVED }
+}

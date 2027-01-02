@@ -183,7 +183,7 @@ link_serum() {
     ln -s "$root/bin/serum" "$chosen/serum"
   fi
   if on_path "$chosen"; then
-    say "Run it with: serum chat"
+    say "Run it with: serum"
   else
     say "$chosen isn't on your PATH. Add this line to your shell's profile, and open a new terminal:"
     say "  export PATH=\"$chosen:\$PATH\""

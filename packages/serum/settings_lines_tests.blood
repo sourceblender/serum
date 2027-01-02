@@ -1,0 +1,169 @@
+/// serum — the plain lines of `/settings` (pi `test/settings-selector.test.ts` and the order in `settings-selector.ts`).
+namespace serum
+
+/// `/settings` with `text` as the file, in a terminal that shows pictures if it `draws`.
+fn panel_with(text: str, draws: bool = true) -> ChatScreen needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/settings.json", text)?
+    let screen = ChatScreen { editing: true }
+    screen.preferences = EditorSettings { file: .Some("/settings.json"), lines: setting_lines(settings_at("/settings.json")) }
+    screen.own_cursor.wanted = settings_at("/settings.json").own_cursor == .Some(true)
+    if draws { screen.pictures.look.protocol = .Some(.Kitty) }
+    screen.open_preferences()
+    screen
+}
+
+fn ChatScreen.turn(mut s: ChatScreen, label: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    s.preferences.query.set_text(label.clone())
+    s.preferences.selected = 0
+    s.preferences_key(pressed(terminal.KEY_ENTER))
+    for line in s.preferences.lines { if line.label == label { return line.shown() } }
+    "no such line"
+}
+
+test "settings lines: each goes through pi's values and back, and the file means what is shown" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let turns = [
+            ("Auto-compact", "false true"),
+            ("Show images", "false true"),
+            ("Image width", "80 120 60"),
+            ("Auto-resize images", "false true"),
+            ("Block images", "true false"),
+            ("Show hardware cursor", "true false"),
+            ("Clear on shrink", "true false"),
+            ("Terminal progress", "true false"),
+            ("Steering mode", "all one-at-a-time"),
+            ("Follow-up mode", "all one-at-a-time"),
+            ("HTTP idle timeout", "disabled|30 sec|1 min|2 min|5 min"),
+            ("Hide thinking", "true false"),
+            ("Collapse changelog", "true false"),
+            ("Quiet startup", "true header false"),
+            ("Default project trust", "Always trust|Never trust|Ask"),
+            ("Double-escape action", "fork none tree"),
+            ("Tree filter mode", "no-tools user-only labeled-only all default"),
+        ]
+        let screen = panel_with(r#"{"theme":"dark","terminal":{"trueColor":true}}"#)?
+        assert screen.preferences.lines.map({ line => line.label.clone() }) == turns.to_vec().map({ one => one.0.clone() })
+        for (label, values) in turns {
+            for value in values.split(if values.contains("|") { "|" } else { " " }) {
+                std.test.assert_eq_str(label, screen.turn(label), value)
+                let saved = settings_at("/settings.json")
+                std.test.assert_msg(saved.problems.is_empty() && setting_lines(saved) == screen.preferences.lines, "$label: $value")
+            }
+        }
+        let text = std.sys.Fs.read_text("/settings.json")?
+        assert text.contains("dark") && text.contains("trueColor")
+    } }
+}
+
+test "settings lines: a number of the user's own is shown, and the next is pi's first" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let screen = panel_with(r#"{"httpIdleTimeoutMs":1500,"terminal":{"imageWidthCells":20}}"#)?
+        std.test.assert_eq_str("time", screen.preferences.lines[10].shown(), "1.5 sec")
+        std.test.assert_eq_str("width", screen.preferences.lines[2].shown(), "20")
+        assert screen.turn("HTTP idle timeout") == "30 sec" && screen.turn("Image width") == "60"
+    } }
+}
+
+test "settings lines: those for pictures need a terminal that shows them" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let labels = panel_with("{}", false)?.preferences.lines.map { line => line.label.clone() }
+        assert !labels.contains("Show images") && !labels.contains("Image width") && labels.contains("Block images")
+    } }
+}
+
+test "settings lines: the screen goes by them at once" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let screen = panel_with("{}")?
+        for label in ["Show images", "Image width", "Show hardware cursor", "Clear on shrink", "Terminal progress", "Hide thinking", "Double-escape action"] { let _ = screen.turn(label) }
+        assert !screen.pictures.look.shows && screen.pictures.look.columns == 80 && screen.own_cursor.wanted && screen.signs.shows_progress
+        assert screen.double_escape is .Fork && screen.thinking.hidden && screen.regular.main.clear_on_shrink
+        // What Ctrl+T did meanwhile is in the panel when it opens again.
+        screen.toggle_thinking()
+        screen.open_preferences()
+        assert screen.turn("Hide thinking") == "true" && screen.thinking.hidden && settings_at("/settings.json").hide_thinking
+        // One that can't be saved stays as it is.
+        screen.preferences.file = .None
+        assert screen.turn("Terminal progress") == "true" && screen.signs.shows_progress && !screen.preferences.error.is_empty()
+    } }
+}
+
+test "settings lines: PI_CLEAR_ON_SHRINK shows until the setting says otherwise" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let screen = panel_with("{}")?
+        // As the chat starts with the variable.
+        screen.regular.main.clear_on_shrink = true
+        screen.open_preferences()
+        assert screen.turn("Clear on shrink") == "false" && !screen.regular.main.clear_on_shrink
+        assert settings_at("/settings.json").terminal.clear_on_shrink == .Some(false)
+    } }
+}
+
+test "settings lines: the conversation hears of them once the panel is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let asked = std.sync.Channel.unbounded<ChatCommand>()
+        defer std.sync.Channel.release(move asked)
+        let prompts = asked.sink()
+        defer std.sync.Sink.release(move prompts)
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer { std.sync.Shared.release_mutex_with(move active) { move left => if move left is .Some(open) { std.tasks.CancelSource.close(move open) } } }
+        let screen = panel_with("{}")?
+        let _ = screen.turn("Steering mode")
+        screen.tell_notices(prompts, active)
+        assert asked.try_recv().is_err()
+        screen.preferences_key(pressed(terminal.KEY_ESCAPE))
+        screen.tell_notices(prompts, active)
+        let heard = match asked.try_recv() { .Ok(.FollowSettings) => true, _ => false }
+        assert heard && !screen.editing && !screen.preferences.open
+        let _ = show_tree_event(mut screen, ChatEvent.Stays(""), active)
+        screen.tell_notices(prompts, active)
+        assert screen.editing && asked.try_recv().is_err()
+    } }
+}
+
+test "settings lines: what was changed counts from the next prompt on, unless a trusted project says otherwise" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings("{}")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, overrides: LiteLLMConfig { model: "own/thinker" } })?
+        assert setting_lines(talk.shortening.settings) == setting_lines(Settings {}) && talk.footing(1).shortens
+        with_settings(r#"{"compaction":{"enabled":false},"images":{"blockImages":true},"steeringMode":"all","httpIdleTimeoutMs":0,"treeFilterMode":"all","theme":"dark"}"#)?
+        put(project_settings_file(talk.place.cwd), r#"{"images":{"blockImages":false}}"#)?
+        for trusted in [false, true] {
+            talk.trusted = trusted
+            talk.renew_notices()
+            let now = talk.shortening.settings
+            assert !talk.footing(1).shortens && now.images.block != trusted && now.queues.all_steering && now.patience.idle_ms == 0
+            assert now.tree_filter == serum.sessions.TreeFilter.All && now.theme.is_none()
+        }
+    } } }
+}
+
+test "settings lines: the panel saves global choices but follows trusted project overrides" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings("{}")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, overrides: LiteLLMConfig { model: "own/thinker" } })?
+        let path = project_settings_file(talk.place.cwd)
+        let local = r#"{"doubleEscapeAction":"fork","terminal":{"showTerminalProgress":true}}"#
+        put(path, local)?
+        for trusted in [true, false] {
+            with_settings("{}")?
+            talk.trusted = trusted
+            talk.renew_notices()
+            let screen = ChatScreen { preferences: EditorSettings.from_talk(talk), double_escape: talk.shortening.settings.double_escape }
+            screen.signs.shows_progress = talk.shortening.settings.terminal.show_progress
+            screen.open_preferences()
+            let action = screen.turn("Double-escape action")
+            let progress = screen.turn("Terminal progress")
+            screen.preferences_key(pressed(terminal.KEY_ESCAPE))
+            let saved = read_settings()
+            assert saved.double_escape == if trusted { DoubleEscape.Nothing } else { DoubleEscape.Fork }
+            assert saved.terminal.show_progress != trusted
+            assert std.sys.Fs.read_text(path)? == local
+            talk.renew_notices()
+            assert action == "fork" && progress == "true"
+            assert screen.double_escape is .Fork && talk.shortening.settings.double_escape is .Fork
+            assert screen.signs.shows_progress && talk.shortening.settings.terminal.show_progress
+        }
+    } } }
+}

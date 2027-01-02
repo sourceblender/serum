@@ -20,7 +20,10 @@ fn hears_requests(extensions: serum.extensions.Extensions) -> bool {
 layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>, chosen: std.sync.Shared<std.sync.Mutex<RunChoices>>, no_images: bool): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
         if !hears_requests(extensions) {
-            return serum.ai.Wire.send(request, stop, on_head, on_event)
+            return serum.ai.Wire.send(request, stop, |head: serum.ai.WireHead| {
+                chosen.with_mutex { choices => report_pool(asks, choices.sent.model, head) }
+                on_head(head)
+            }, on_event)
         }
         let model = chosen.with_mutex { choices => choices.sent.model.clone() }
         // They hear of the message before they hear of its request.
@@ -30,20 +33,12 @@ layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSo
             let _ = asks.try_send(LoopAsk.Failed { failure: message.clone() })
         }
         if extensions.hears("before_provider_request") {
-            let heard = extensions.emit("before_provider_request", "{\"type\":\"before_provider_request\",\"payload\":${sent.body},\"streams\":${model.api == CLAUDE_API}}", .Some(run.token()))
-            for message in troubles(heard, "before_provider_request") {
+            let (body, wrong, failure) = with_their_payload(extensions, sent.body, model, no_images, .Some(run.token()))
+            for message in wrong {
                 let _ = asks.try_send(LoopAsk.Failed { failure: message.clone() })
             }
-            if heard.value.get_view("payload") is .Some(payload) {
-                if !(payload is std.json.Value.Object { .. }) {
-                    return serum.ai.WireOutcome { failure: .Some("An extension's before_provider_request handler returned a payload that isn't an object") }
-                }
-                sent.body = value_json(if no_images { without_pictures(payload) } else { payload.to_owned() })
-                // What a computer shows has to be a picture, so there is nothing to put in its place.
-                if no_images && shows_screen(payload) {
-                    return serum.ai.WireOutcome { failure: .Some("An extension put a screenshot into the request, and images.blockImages in settings.json is on") }
-                }
-            }
+            if failure.is_some() { return serum.ai.WireOutcome { failure } }
+            sent.body = body
         }
         // One of them may have stopped the run, and then nothing is sent.
         catch_up(asks, answers)
@@ -51,13 +46,9 @@ layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSo
             return serum.ai.WireOutcome {}
         }
         serum.ai.Wire.send(sent, stop, |head: serum.ai.WireHead| {
+            report_pool(asks, model, head)
             if extensions.hears("after_provider_response") {
-                let event = Obj {}
-                event.set("type", json_string("after_provider_response"))
-                event.set("status", "${head.status}")
-                // In lowercase, as `fetch` has them.
-                event.set("headers", headers_json(head.headers.map { header => (std.text.lower(header.0), header.1.clone()) }))
-                hear(extensions, run, asks, "after_provider_response", event)
+                hear(extensions, run, asks, "after_provider_response", response_event(head))
                 // Nothing of the reply is read when one of them stopped the run.
                 catch_up(asks, answers)
             }
@@ -66,19 +57,77 @@ layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSo
         }, |event: http.SseEvent| -> bool {
             if extensions.hears("provider_stream_event") && is_told(model.api, event) {
                 catch_up(asks, answers)
-                let told = Obj {}
-                told.set("type", json_string("provider_stream_event"))
-                told.set("provider", json_string(model.provider))
-                told.set("api", json_string(model.api))
-                told.set("model", json_string(model.id))
-                told.set("data", event.data)
-                hear(extensions, run, asks, "provider_stream_event", told)
+                hear(extensions, run, asks, "provider_stream_event", stream_event(model, event.data))
             }
             let goes_on = on_event(event)
             if request.marked { wait_until_passed(run, chosen) }
             goes_on
         })
     }
+}
+
+/// `body` as handlers made it, what went wrong in them, and why it can't be sent like that.
+fn with_their_payload(extensions: serum.extensions.Extensions, body: str, model: serum.ai.Model, no_images: bool, signal: Option<std.tasks.CancelToken>) -> (str, Vec<serum.extensions.Failure>, Option<str>) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let heard = extensions.emit("before_provider_request", "{\"type\":\"before_provider_request\",\"payload\":$body,\"streams\":${model.api == CLAUDE_API}}", signal)
+    let wrong = troubles(heard, "before_provider_request")
+    let .Some(payload) = heard.value.get_view("payload") else { return (body.clone(), wrong, .None) }
+    if !(payload is std.json.Value.Object { .. }) {
+        return ("", wrong, .Some("An extension's before_provider_request handler returned a payload that isn't an object"))
+    }
+    // What a computer shows has to be a picture, so there is nothing to put in its place.
+    if no_images && shows_screen(payload) {
+        return ("", wrong, .Some("An extension put a screenshot into the request, and images.blockImages in settings.json is on"))
+    }
+    (value_json(if no_images { without_pictures(payload) } else { payload.to_owned() }), wrong, .None)
+}
+
+/// For a request that only keeps the cache warm. Extensions see and change it like the one it repeats. What goes wrong in them is in
+/// [[Warmth.wrong]].
+layer Wire.Resent(extensions: serum.extensions.Extensions, model: serum.ai.Model, no_images: bool, stop: std.tasks.CancelSource, warmth: std.sync.Shared<std.sync.Mutex<Warmth>>): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, ends: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        if !hears_requests(extensions) { return serum.ai.Wire.send(request, ends, on_head, on_event) }
+        let (sent, wrong, _) = with_their_headers(extensions, request, .Some(stop.token()))
+        warmth.with_mutex { mut w => w.wrong.append_cloned(wrong) }
+        if extensions.hears("before_provider_request") {
+            let (body, wrong, failure) = with_their_payload(extensions, sent.body, model, no_images, .Some(stop.token()))
+            warmth.with_mutex { mut w => w.wrong.append_cloned(wrong) }
+            if failure.is_some() { return serum.ai.WireOutcome { failure } }
+            sent.body = body
+        }
+        if stop.is_cancelled() { return serum.ai.WireOutcome {} }
+        serum.ai.Wire.send(sent, ends, |head: serum.ai.WireHead| {
+            if extensions.hears("after_provider_response") {
+                let wrong = troubles(extensions.emit("after_provider_response", response_event(head), .Some(stop.token())), "after_provider_response")
+                warmth.with_mutex { mut w => w.wrong.append_cloned(wrong) }
+            }
+            on_head(head)
+        }, |event: http.SseEvent| -> bool {
+            if extensions.hears("provider_stream_event") && is_told(model.api, event) {
+                let wrong = troubles(extensions.emit("provider_stream_event", stream_event(model, event.data), .Some(stop.token())), "provider_stream_event")
+                warmth.with_mutex { mut w => w.wrong.append_cloned(wrong) }
+            }
+            on_event(event)
+        })
+    }
+}
+
+fn response_event(head: serum.ai.WireHead) -> str {
+    let event = Obj {}
+    event.set("type", json_string("after_provider_response"))
+    event.set("status", "${head.status}")
+    // In lowercase, as `fetch` has them.
+    event.set("headers", headers_json(head.headers.map { header => (std.text.lower(header.0), header.1.clone()) }))
+    event.text()
+}
+
+fn stream_event(model: serum.ai.Model, data: str) -> str {
+    let told = Obj {}
+    told.set("type", json_string("provider_stream_event"))
+    told.set("provider", json_string(model.provider))
+    told.set("api", json_string(model.api))
+    told.set("model", json_string(model.id))
+    told.set("data", data)
+    told.text()
 }
 
 /// Waits until the loop has passed on all that came of one more piece of the answer. `catch_up` only sees what is past that,
@@ -275,8 +324,8 @@ fn is_json(text: str) -> bool {
     try { std.json.Value.parse(text)?; true } catch { std.json.Bad { .. } => false }
 }
 
-fn hear(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, name: str, event: Obj) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let heard = extensions.emit(name, event.text(), .Some(run.token()))
+fn hear(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, name: str, event: str) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let heard = extensions.emit(name, event, .Some(run.token()))
     for message in troubles(heard, name) {
         let _ = asks.try_send(LoopAsk.Failed { failure: message.clone() })
     }

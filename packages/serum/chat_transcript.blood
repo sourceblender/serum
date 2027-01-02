@@ -14,6 +14,8 @@ pub enum TranscriptRow {
     Warning(str),
     /// Markdown from Serum itself, which the model doesn't see either.
     News(str),
+    /// One of the screen's `armins`, by its number.
+    Armin(u64),
 }
 
 pub struct TranscriptTool {
@@ -30,6 +32,14 @@ pub struct TranscriptTool {
     pub duration_ms: Option<u64> = .None,
     /// Set by the terminal host; the shared transcript itself has no clock dependency.
     pub began_ns: Option<u64> = .None,
+    /// The arguments are still coming in.
+    pub coming: bool = false,
+    /// What an edit would change.
+    pub preview: Option<EditPreview> = .None,
+    /// Whether all of it is shown, where the user chose that for this one.
+    pub expanded: Option<bool> = .None,
+    /// Counts the changes, so that what was drawn before is drawn again.
+    pub revision: u64 = 0,
 }
 
 pub struct ChatTranscript {
@@ -38,10 +48,14 @@ pub struct ChatTranscript {
     tool_rows: Map<str, u64> = Map.new<str, u64>(),
     /// The ID and the time of the entries that rows come from, when the session was opened again.
     entries: Map<u64, (str, str)> = Map.new<u64, (str, str)>(),
+    /// What the last row says that keeping the cache warm cost: where it is, how much, and the note.
+    warmed: Option<(u64, f64, Option<str>)> = .None,
     /// About the last reply. They get their rows when the turn ends.
     warnings: Vec<str> = [],
     /// Where the last command of the user is.
     shell_row: u64 = 0,
+    /// Commands that the user ran beside the answer. They stay below it until it's done.
+    beside: Vec<TranscriptShell> = [],
     assistant: serum.ai.AssistantFold = serum.ai.AssistantFold {},
     assistant_open: bool = false,
 }
@@ -78,9 +92,13 @@ pub fn ChatTranscript.apply(mut chat: ChatTranscript, move event: serum.agent.Ag
         },
         serum.agent.AgentEvent.MessageEnd { message } => {
             match message {
-                serum.ai.Message.Assistant(_) => {
+                serum.ai.Message.Assistant(reply) => {
                     chat.assistant_open = false
                     chat.assistant = serum.ai.AssistantFold {}
+                    let calls = written_calls(reply)
+                    chat.rows.push(TranscriptRow.Message(message.clone()))
+                    for call in calls { chat.add_tool(call) }
+                    return
                 },
                 serum.ai.Message.System(_) => return,
                 serum.ai.Message.ToolResult(result) => {
@@ -92,22 +110,9 @@ pub fn ChatTranscript.apply(mut chat: ChatTranscript, move event: serum.agent.Ag
             chat.rows.push(TranscriptRow.Message(message))
         },
         serum.agent.AgentEvent.ToolExecutionStart { tool_call_id, tool_name, args } => {
-            chat.tool_rows.insert(tool_call_id.clone(), chat.rows.len())
-            let key = match tool_name {
-                "bash" => "command",
-                "read" | "write" | "edit" => "path",
-                _ => "",
-            }
-            let target = if key.is_empty() {
-                ""
-            } else {
-                match args.get_view(key) {
-                    .Some(value) => value.as_str() ?? "",
-                    .None => "",
-                }
-            }
-            let script = if tool_name == "codemode" && args.get_view("code") is .Some(value) { value.as_str() ?? "" } else { "" }
-            chat.rows.push(TranscriptRow.Tool(TranscriptTool { id: tool_call_id, name: tool_name, args, target, script }))
+            // Its row has been there since the model wrote it, unless nobody heard that.
+            if chat.tool_rows.get_cloned(tool_call_id) is .Some(index) && chat.change_tool(index, { tool => tool.args = args.clone() }) { return }
+            chat.add_tool(TranscriptTool.called(tool_call_id, tool_name, args))
         },
         serum.agent.AgentEvent.ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
             chat.update_tool(tool_call_id, partial_result, true, false, .None)
@@ -123,6 +128,17 @@ pub fn ChatTranscript.apply(mut chat: ChatTranscript, move event: serum.agent.Ag
 fn ChatTranscript.warn(mut chat: ChatTranscript) {
     for text in chat.warnings { chat.rows.push(TranscriptRow.Warning(text.clone())) }
     chat.warnings.clear()
+}
+
+/// Says what keeping the cache warm cost. One right after another is added to its line.
+fn ChatTranscript.add_warmed(mut chat: ChatTranscript, cost: f64, note: Option<str>) {
+    let total = cost
+    if chat.warmed is .Some((row, so_far, last)) && row + 1 == chat.rows.len() && last == note {
+        total += so_far
+        let _ = chat.rows.try_remove(row)
+    }
+    chat.warmed = .Some((chat.rows.len(), total, note.clone()))
+    chat.rows.push(TranscriptRow.Note(warmed_notice(total, note)))
 }
 
 /// Rebuilds tool rows from the assistant calls and results in a saved conversation.
@@ -149,16 +165,6 @@ pub fn ChatTranscript.from_history(messages: Vec<serum.ai.Message>) -> ChatTrans
         }
         chat.apply(serum.agent.AgentEvent.MessageEnd { message: message.clone() })
         match message {
-            .Assistant(assistant) => {
-                chat.tool_rows = Map.new<str, u64>()
-                for block in assistant.content {
-                    if block is .ToolCall { id, name, arguments, .. } {
-                        chat.apply(serum.agent.AgentEvent.ToolExecutionStart {
-                            tool_call_id: id.clone(), tool_name: name.clone(), args: arguments.clone(),
-                        })
-                    }
-                }
-            },
             .ToolResult(result) => chat.update_tool(result.tool_call_id, serum.agent.AgentToolResult {
                 content: result.content.clone(), details: result.details.clone(), is_error: result.is_error,
             }, false, result.is_error, result.duration_ms),
@@ -166,6 +172,54 @@ pub fn ChatTranscript.from_history(messages: Vec<serum.ai.Message>) -> ChatTrans
         }
     }
     chat
+}
+
+/// A call as the model wrote it.
+fn TranscriptTool.called(id: str, name: str, args: std.json.Value) -> TranscriptTool {
+    let target = match name {
+        "bash" => saved_text(args, "command"),
+        "read" | "write" | "edit" => saved_text(args, "path"),
+        _ => "",
+    }
+    TranscriptTool { id: id.clone(), name: name.clone(), args: args.clone(), target, script: if name == "codemode" { saved_text(args, "code") } else { "" } }
+}
+
+/// The calls in a reply. Those of one that broke off never run, and say why.
+fn written_calls(reply: serum.ai.AssistantMessage) -> Vec<TranscriptTool> {
+    let error = reply.error_message ?? ""
+    let broke = match reply.stop_reason {
+        .Aborted => if error.is_empty() || error == "Request was aborted" { "Operation aborted" } else { error.clone() },
+        .Error => if error.is_empty() { "Error" } else { error.clone() },
+        _ => "",
+    }
+    let out: Vec<TranscriptTool> = []
+    for block in reply.content {
+        let .ToolCall { id, name, arguments, .. } = block else { continue }
+        let tool = TranscriptTool.called(id, name, arguments)
+        if !broke.is_empty() {
+            tool.running = false
+            tool.is_error = true
+            tool.result = .Some(serum.agent.error_tool_result(broke))
+        }
+        out.push(tool)
+    }
+    out
+}
+
+fn ChatTranscript.add_tool(mut chat: ChatTranscript, tool: TranscriptTool) {
+    chat.tool_rows.insert(tool.id.clone(), chat.rows.len())
+    chat.rows.push(TranscriptRow.Tool(tool.clone()))
+}
+
+/// Changes the tool in the row `index`. False when there is none.
+fn ChatTranscript.change_tool(mut chat: ChatTranscript, index: u64, change: |mut TranscriptTool| -> ()) -> bool {
+    let .Some(row) = chat.rows.get_view(index) else { return false }
+    let TranscriptRow.Tool(tool) = row else { return false }
+    let next = tool.clone()
+    change(mut next)
+    next.revision += 1
+    let _ = chat.rows.replace(index, TranscriptRow.Tool(next)) ?? return false
+    true
 }
 
 priv fn ChatTranscript.update_tool(
@@ -177,32 +231,23 @@ priv fn ChatTranscript.update_tool(
     duration_ms: Option<u64>,
 ) {
     let .Some(index) = chat.tool_rows.get_cloned(id) else { return }
-    let .Some(row) = chat.rows.get_view(index) else { return }
-    let TranscriptRow.Tool(tool) = row else { return }
-    if !tool.running { return }
-    let next = TranscriptRow.Tool(TranscriptTool {
-        id: tool.id.clone(),
-        name: tool.name.clone(),
-        args: tool.args.clone(),
-        target: tool.target.clone(),
-        script: tool.script.clone(),
-        result: .Some(result),
-        running,
-        is_error,
-        duration_ms,
-        began_ns: tool.began_ns,
-    })
-    let _ = chat.rows.replace(index, next) ?? return
+    let _ = chat.change_tool(index) { tool =>
+        if tool.running {
+            tool.result = .Some(result.clone())
+            tool.running = running
+            tool.is_error = is_error
+            tool.duration_ms = duration_ms
+        }
+    }
 }
 
 pub fn ChatTranscript.mark_tool_start(mut chat: ChatTranscript, id: str, at_ns: u64) {
     let .Some(index) = chat.tool_rows.get_cloned(id) else { return }
-    let .Some(row) = chat.rows.get_view(index) else { return }
-    let TranscriptRow.Tool(tool) = row else { return }
-    let next = TranscriptRow.Tool(TranscriptTool {
-        id: tool.id.clone(), name: tool.name.clone(), args: tool.args.clone(), target: tool.target.clone(), script: tool.script.clone(),
-        result: tool.result.clone(), running: tool.running, is_error: tool.is_error,
-        duration_ms: tool.duration_ms, began_ns: .Some(at_ns),
-    })
-    let _ = chat.rows.replace(index, next) ?? return
+    let _ = chat.change_tool(index) { tool => tool.began_ns = .Some(at_ns) }
+}
+
+/// What an edit would change, before it has.
+fn ChatTranscript.preview_edit(mut chat: ChatTranscript, id: str, preview: EditPreview) {
+    let .Some(index) = chat.tool_rows.get_cloned(id) else { return }
+    let _ = chat.change_tool(index) { tool => if tool.running { tool.preview = .Some(preview.clone()) } }
 }

@@ -8,7 +8,7 @@ file search needs fd. Screens never agree word for word, so compare those by eye
 """
 
 import argparse, traceback
-import http.server, json, os, subprocess, tempfile, threading, time, re, signal
+import http.server, json, os, queue, subprocess, tempfile, threading, time, re, signal
 from pathlib import Path
 
 PI = SERUM = ""
@@ -890,10 +890,10 @@ for l in sys.stdin:
     return r
 
 
-def rpc(L, steps, env=None, args=()):
-    """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',)"""
+def rpc(L, steps, env=None, args=(), model=True, strict=False):
+    """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',). Strict: an 'until' that never comes is an error."""
     p = subprocess.Popen(
-        [L.bin, "--model", "fx/m", "--mode", "rpc", *args],
+        [L.bin, *(["--model", "fx/m"] if model else []), "--mode", "rpc", *args],
         cwd=L.cwd,
         env={**L.env, **(env or {})},
         stdin=subprocess.PIPE,
@@ -920,6 +920,9 @@ def rpc(L, steps, env=None, args=()):
             t = time.time()
             while time.time() - t < s[2] and not any(s[1](e) for e in list(got)):
                 time.sleep(0.03)
+            if strict and not any(s[1](e) for e in list(got)):
+                p.kill()
+                raise AssertionError("step %d never came, got %r" % (steps.index(s), [e.get("type") for e in got]))
         elif s[0] == "sleep":
             time.sleep(s[1])
         elif s[0] == "sig":
@@ -938,6 +941,96 @@ def rpc(L, steps, env=None, args=()):
 
 
 is_ = lambda **kw: (lambda e: all(e.get(a) == b for a, b in kw.items()))
+
+
+@sc
+def c058_rpc_run(k):
+    """From the first command to the end: the kinds of lines in their order, the replies, and how it ends."""
+    L = Lab(
+        k,
+        lambda b, i: [(tool("read", {"path": "a.txt"}), None), ({}, "tool_calls")] if i == 0 else text("done"),
+        files={"a.txt": "hello"},
+    )
+    steps = [("send", {"id": "1", "type": "get_state"}), ("until", is_(id="1"), 15)]
+    steps += [("send", {"id": "2", "type": "prompt", "message": "read it"}), ("until", is_(type="agent_settled"), 15)]
+    steps += [("send", {"id": "3", "type": "get_last_assistant_text"}), ("until", is_(id="3"), 15), ("eof",)]
+    code, _, got, err = rpc(L, steps, strict=True)
+    kinds = [e["type"] + (" " + e["command"] if "command" in e else "") for e in got]
+    kinds = [one for i, one in enumerate(kinds) if i == 0 or one != kinds[i - 1]]
+    answers = [(e["id"], e["success"], e["data"] if e["id"] == "3" else None) for e in got if e["type"] == "response"]
+    saved = len(L.sessions())
+    L.close()
+    called = [(e["toolName"], e["isError"]) for e in got if e["type"] == "tool_execution_end"]
+    # Two programs that say nothing are the same too.
+    assert code == 0 and [(id, ok) for id, ok, _ in answers] == [("1", True), ("2", True), ("3", True)], answers
+    assert called == [("read", False)] and answers[2][2] == {"text": "done"}, (called, answers)
+    return code, kinds, answers, called, err, saved
+
+
+@sc
+def c237_rpc_streams(k):
+    """Warnings at the start, with a new session and with an old one; then a client that doesn't read for a while."""
+    r = []
+
+    def told(L, steps, about):
+        code, _, got, err = rpc(L, steps, args=("--no-session",), model=False, strict=True)
+        L.close()
+        assert code == 0 and all(e["success"] for e in got if e["type"] == "response"), got
+        return code, err.count(about), any(about in json.dumps(e) for e in got), all(e["type"] != "NOTJSON" for e in got)
+
+    def spoil(m):
+        m["providers"]["bad"] = {**m["providers"]["fx"], "models": [{"id": "b", "contextWindow": "32000"}]}
+
+    r.append(("models.json", told(Lab(k, lambda b, i: text("a"), models=spoil), [("send", {"id": "1", "type": "get_state"}), ("until", is_(id="1"), 15), ("eof",)], "models.json error")))
+
+    settings = {"defaultProvider": "fx", "defaultModel": "m"}
+    L = Lab(k, lambda b, i: text("a"), settings={**settings, "enabledModels": ["fx/m"]})
+
+    def change(got):
+        (L.agent / "settings.json").write_text(json.dumps({**settings, "enabledModels": ["fx/m", "fx/missing"]}))
+        return {"id": "2", "type": "new_session"}
+
+    steps = [("send", {"id": "1", "type": "new_session"}), ("until", is_(id="1"), 15), ("send", change), ("until", is_(id="2"), 15)]
+    steps += [("send", {"id": "3", "type": "new_session"}), ("until", is_(id="3"), 15), ("eof",)]
+    r.append(("new session", told(L, steps, "No models match pattern")))
+
+    L = Lab(k, lambda b, i: text("a"), settings=settings)
+    when = "2026-01-01T00:00:00.000Z"
+    usage = {"input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2, "cost": dict.fromkeys(("input", "output", "cacheRead", "cacheWrite", "total"), 0)}
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "hi"}], "api": "openai-completions", "provider": "gone", "model": "missing", "usage": usage, "stopReason": "stop", "timestamp": 2}
+    lines = [{"type": "session", "version": 3, "id": "01987f2a-0000-7000-8000-000000000002", "timestamp": when, "cwd": str(L.cwd)}]
+    lines += [{"type": "message", "id": "aaaaaaaa", "parentId": None, "timestamp": when, "message": {"role": "user", "content": "hello", "timestamp": 1}}]
+    lines += [{"type": "message", "id": "bbbbbbbb", "parentId": "aaaaaaaa", "timestamp": when, "message": answer}]
+    (L.root / "old.jsonl").write_text("".join(json.dumps(one) + "\n" for one in lines))
+    steps = [("send", {"id": "1", "type": "switch_session", "sessionPath": str(L.root / "old.jsonl")}), ("until", is_(id="1"), 15), ("eof",)]
+    r.append(("old session", told(L, steps, "Could not restore model gone/missing")))
+
+    L = Lab(k, lambda b, i: text("a"))
+    p = subprocess.Popen([L.bin, "--mode", "rpc", "--no-session"], cwd=L.cwd, env=L.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    ask = lambda id, **more: (json.dumps({"id": id, **more}) + "\n").encode()
+    p.stdin.write(ask("first", type="get_state") + ask("run", type="bash", command="seq 1 200000; touch ran"))
+    p.stdin.flush()
+    time.sleep(4)
+    held = not (L.cwd / "ran").exists()
+    p.stdin.write(b"".join(ask(str(i), type="get_state") for i in range(200)))
+    p.stdin.flush()
+    rows = []
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in p.stdout], daemon=True).start()
+    deadline = time.time() + 60
+    # The end of stdin would stop a command that still runs.
+    while sum(e["type"] == "response" for e in rows) < 202:
+        try:
+            rows.append(json.loads(lines.get(timeout=max(0, deadline - time.time()))))
+        except queue.Empty:
+            p.kill()
+            raise AssertionError("%d of 202 replies came" % sum(e["type"] == "response" for e in rows))
+    p.stdin.close()
+    said = "".join(e["delta"] for e in rows if e["type"] == "bash_execution_update")
+    ids = [e["id"] for e in rows if e.get("command") == "get_state"]
+    r.append(("slow reader", p.wait(15), "command held back" if held else "command ran on", said == "".join(f"{i}\n" for i in range(1, 200001)), ids == ["first", *map(str, range(200))], p.stderr.read().decode()))
+    L.close()
+    return r
 
 
 @sc
@@ -1840,52 +1933,113 @@ def c123_stdout(k):
 
 
 @sc
-def c132_question(k):
-    """A question of `auth login` on a terminal: answered, ended and interrupted. Is the terminal as it was?
-
-    A shell stays on the terminal, since macOS takes a terminal away with the last program on it."""
-    import pty, select, shlex
+def c123_stalled_terminal(k):
+    """Measure interactive exit timing and cursor-show output under three PTY read schedules."""
+    import errno, fcntl, pty, select, struct, termios
 
     r = []
-    for name, typed in (("answer", b"secret\r"), ("end of input", b"\x04"), ("Ctrl+C", b"\x03")):
-        L = Lab(k, lambda b, i: text("F"))
-        line = (
-            "trap : INT; stty -g > before || : > before; "
-            f"{shlex.quote(L.bin)} auth login groq; echo $? > code; "
-            "stty -g > after || : > after"
-        )
-        pid, here = pty.fork()
-        if pid == 0:
-            os.chdir(L.cwd)
-            os.execve("/bin/sh", ["sh", "-c", line], L.env)
-        said, t, sent = b"", time.time(), False
-        while time.time() - t < 15 and not (L.cwd / "after").exists():
-            if select.select([here], [], [], 0.2)[0]:
-                try:
-                    said += os.read(here, 4096)
-                except OSError:
-                    break
-            elif said and not sent and time.time() - t > 2.5:
-                os.write(here, typed)
-                sent = True
-        time.sleep(0.3)
-        kept = [(L.cwd / f).read_text().strip() if (L.cwd / f).exists() else None for f in ("before", "after", "code")]
-        before, after, code = kept
-        if not code:
-            left = "not known: still waiting"
-        elif not before or not after:
-            left = "not known: missing terminal settings"
-        else:
-            left = "as before" if before == after else "changed"
-        r.append((name, code, left, said.decode(errors="replace")))
-        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+    ways = {"Ctrl+D": ((), b"\x04"), "SIGTERM": ((), None), "picker, Esc": (("-r",), b"\x1b")}
+    schedules = {"continuous reads": 0, "0.5 s read pause": 0.5, "12 s read pause": 12}
+    for way, (args, key) in ways.items():
+        for name, delay in schedules.items():
+            answer = "C123 fixture response"
+            L = Lab(k, lambda b, i: text(answer + " word" * 400), settings={"quietStartup": True})
+            pid, here, reaped = 0, None, False
             try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(pid, 0)
-        os.close(here)
-        L.close()
+                if args:
+                    for i in range(3):
+                        if L.run("-p", f"saved {i}")[0] != 0:
+                            raise RuntimeError("Could not create a session for the picker")
+                pid, here = pty.fork()
+                if pid == 0:
+                    try:
+                        os.chdir(L.cwd)
+                        os.execve(L.bin, [L.bin, *(args or ("--model", "fx/m"))], L.env)
+                    finally:
+                        os._exit(127)
+
+                def size(rows, cols):
+                    fcntl.ioctl(here, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+                def read(seconds):
+                    chunks = bytearray()
+                    deadline = time.monotonic() + seconds
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if not select.select([here], [], [], remaining)[0]:
+                            break
+                        try:
+                            chunk = os.read(here, 65536)
+                        except OSError as exc:
+                            if exc.errno != errno.EIO:  # The PTY slave closed.
+                                raise
+                            break
+                        if not chunk:
+                            break
+                        chunks.extend(chunk)
+                    return chunks
+
+                size(50, 160)
+                ready = read(5)
+                if args:
+                    if b"saved 0" not in ready:
+                        raise RuntimeError("Session picker did not display the saved sessions")
+                else:
+                    os.write(here, b"go\r")
+                    if answer.encode() not in read(3):
+                        raise RuntimeError("Chat did not display the fixture response")
+
+                # Request redraws while reads are paused to put pressure on the PTY.
+                for at in range(60 if delay else 0):
+                    size(50 + at % 2, 160 - at % 7)
+                    time.sleep(0.05)
+
+                tail = bytearray()
+                first_read = None
+                started = time.monotonic()
+                if key is None:
+                    os.kill(pid, signal.SIGTERM)
+                else:
+                    os.write(here, key)
+
+                while True:
+                    # Observe exit before starting or resuming reads.
+                    done, status = os.waitpid(pid, os.WNOHANG)
+                    elapsed = time.monotonic() - started
+                    if done:
+                        reaped = True
+                        outcome = "exited before reads" if first_read is None else "exited after reads started"
+                        exit_code = os.waitstatus_to_exitcode(status)
+                        tail.extend(read(0.5))
+                        break
+                    if elapsed >= 24:
+                        outcome = "timed out and killed"
+                        exit_code = None
+                        break
+                    if elapsed >= delay:
+                        if first_read is None:
+                            first_read = round(elapsed, 2)
+                        tail.extend(read(0.05))
+                    else:
+                        time.sleep(min(0.02, delay - elapsed))
+
+                r.append(
+                    {
+                        "way": way,
+                        "terminal": name,
+                        "outcome": outcome,
+                        "observed after seconds": round(elapsed, 2),
+                        "first read after seconds": first_read,
+                        "exit code": exit_code,
+                        "cursor-show sequence observed": b"\x1b[?25h" in tail,
+                    }
+                )
+            finally:
+                if pid and not reaped:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                if here is not None:
+                    os.close(here)
+                L.close()
     return r
 
 
@@ -2326,4 +2480,5 @@ if __name__ == "__main__":
             (out / f"{f.__name__}.{k}.json").write_text(s)
             said.append(plain(s))
         subprocess.run(["tmux", "-L", "audit%d" % os.getpid(), "kill-server"], capture_output=True)
-        print(f.__name__, "same" if said[0] == said[1] else "look at both files", flush=True)
+        verdict = "failed" if any("EXC " in one for one in said) else "same" if said[0] == said[1] else "look at both files"
+        print(f.__name__, verdict, flush=True)

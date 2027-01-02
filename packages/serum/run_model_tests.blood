@@ -146,6 +146,8 @@ test "run model: an error says what to do, and why a list is missing" {
 test "run: each provider gets the prompt at its own address, with its own key" {
     for provider in serum.ai.providers().filter({ one => !one.api.is_empty() }) {
         provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), (provider.key_vars[0].clone(), "key-for-${provider.id}"), ("CLOUDFLARE_ACCOUNT_ID", "acc"), ("CLOUDFLARE_GATEWAY_ID", "gate"), ("AZURE_OPENAI_RESOURCE_NAME", "acc"), ("AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "b=mine")])?) } {
+            // These tasks run one after the other, so nothing may wait beside the run.
+            with_settings(r#"{"cacheWarming":"off"}"#)?
             // OpenCode's list says where each model is and what it speaks.
             let named = provider.id.starts_with("opencode")
             let api = if named { "openai-responses" } else { provider.api.clone() }
@@ -158,12 +160,13 @@ test "run: each provider gets the prompt at its own address, with its own key" {
                 "google-generative-ai" | "google-vertex" => canned_gemini_turn(),
                 "mistral-conversations" => canned_mistral_turn(),
                 "bedrock-converse-stream" => canned_bedrock_turn(),
+                "pi-messages" => canned_pi_turn(),
                 _ => canned_text_turn(),
             })
             let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
             // Vertex only offers Gemini here.
             let vertex = provider.id == "google-vertex"
-            let lists = if vertex { [serum.ai.Fetched { status: 200, body: ANY_LIST.replace("\"b\"", "\"gemini-b\"") }].to_vec() } else { any_list() }
+            let lists = if vertex { [serum.ai.Fetched { status: 200, body: ANY_LIST.replace("\"b\"", "\"gemini-b\"") }].to_vec() } else if provider.id == serum.ai.RADIUS { [gateway_offers(["b"])].to_vec() } else { any_list() }
             let model = if vertex { "gemini-b" } else if provider.id == "deepseek" || provider.id.starts_with("qwen-token-plan-individual") { usual_model(provider.id) } else if gateway { "workers-ai/b" } else { "b" }
             let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(lists, asked.share()), serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(own_gateway("b")), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
                 run(RunOptions { prompt: "say hi", provider: provider.id.clone(), overrides: LiteLLMConfig { model: model.clone(), allow_private_ips: true } }) catch { std.sys.IoError { .. } => 99u8 }
@@ -192,6 +195,8 @@ test "run: each provider gets the prompt at its own address, with its own key" {
                 // `key_vars[0]` is Anthropic's token, not a key.
                 let own = provider.id == "anthropic"
                 assert sent[0].headers.contains(if own { ("authorization", "Bearer key-for-anthropic") } else { ("x-api-key", "key-for-${provider.id}") })
+            } else if api == serum.ai.PI_MESSAGES {
+                assert sent[0].url == "$base/messages" && sent[0].api_key == "key-for-radius"
             } else if api == "bedrock-converse-stream" {
                 assert sent[0].url == "${base}/model/b/converse-stream"
                 // A key isn't signed with.
@@ -214,6 +219,18 @@ fn canned_mistral_turn() -> Vec<str> {
         r#"{"id":"r","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"thinking "}]}]},"finish_reason":null}]}"#,
         r#"{"id":"r","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}"#,
         "[DONE]",
+    ].to_vec().map { line => "data: $line\n\n" }
+}
+
+fn canned_pi_turn() -> Vec<str> {
+    [
+        r#"{"type":"thinking_start","contentIndex":0}"#,
+        r#"{"type":"thinking_delta","contentIndex":0,"delta":"thinking "}"#,
+        r#"{"type":"thinking_end","contentIndex":0,"content":"thinking "}"#,
+        r#"{"type":"text_start","contentIndex":1}"#,
+        r#"{"type":"text_delta","contentIndex":1,"delta":"hi"}"#,
+        r#"{"type":"text_end","contentIndex":1,"content":"hi"}"#,
+        r#"{"type":"done","reason":"stop","usage":{"input":3,"output":5,"totalTokens":8}}"#,
     ].to_vec().map { line => "data: $line\n\n" }
 }
 
@@ -301,6 +318,20 @@ test "keys: Google Cloud takes an API key, or a login with a project and a locat
     }
 }
 
+const WORKLOAD_VARS: Vec<(str, str)> = [
+    ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl"), ("ANTHROPIC_ORGANIZATION_ID", "org"), ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/id.jwt"),
+]
+
+test "workload identity: it belongs to Anthropic only, and is called that" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(WORKLOAD_VARS)?), std.sys.MemFs } {
+        for provider in serum.ai.providers() {
+            let found = key_of(provider).key
+            assert (found == serum.ai.WORKLOAD_LOGIN) == (provider.id == "anthropic")
+            if provider.id == "anthropic" { assert key_source(provider, found) == "workload identity federation" }
+        }
+    }
+}
+
 test "keys: Anthropic's token comes first, and a Claude plan's token only when there is nothing else" {
     let cases: Vec<(Vec<(str, str)>, str, bool)> = [
         ([("ANTHROPIC_API_KEY", "k")], "k", false),
@@ -309,6 +340,12 @@ test "keys: Anthropic's token comes first, and a Claude plan's token only when t
         ([("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x"), ("ANTHROPIC_API_KEY", "k")], "k", false),
         ([("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x")], "sk-ant-oat01-x", false),
         ([], "", false),
+        (WORKLOAD_VARS.clone(), serum.ai.WORKLOAD_LOGIN, false),
+        ([WORKLOAD_VARS[0].clone(), WORKLOAD_VARS[1].clone()], "", false),
+        ([WORKLOAD_VARS[0].clone(), WORKLOAD_VARS[2].clone()], "", false),
+        ([WORKLOAD_VARS[1].clone(), WORKLOAD_VARS[2].clone()], "", false),
+        ([WORKLOAD_VARS[0].clone(), WORKLOAD_VARS[1].clone(), WORKLOAD_VARS[2].clone(), ("ANTHROPIC_API_KEY", "k")], "k", false),
+        ([WORKLOAD_VARS[0].clone(), WORKLOAD_VARS[1].clone(), WORKLOAD_VARS[2].clone(), ("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x")], serum.ai.WORKLOAD_LOGIN, false),
     ]
     for (vars, key, is_token) in cases {
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.MemFs } {

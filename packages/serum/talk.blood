@@ -79,8 +79,12 @@ struct Talk {
     skips_retry: bool = false,
     /// Somebody looks at a footer. This many providers have models to choose.
     watched: Option<u64> = .None,
+    pool: Option<RadiusPool> = .None,
+    /// The footer says so.
+    experimental: bool = false,
+    /// What [[Talk.learn_warmth]] last told.
+    warmth_told: str = "",
     /// What a token from the cache of each model costs, for the notices about it. Empty when they're off.
-    cache_prices: Map<str, f64> = Map.new(),
     /// Extensions may ask the network for their models while it runs.
     looks_online: bool = false,
 }
@@ -210,12 +214,23 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     let lacks_model: Option<str> = .None
     let (config, chosen) = try {
         let has_list = (options.models.is_some() || !settings.model_patterns.is_empty()) && record.session.context().messages.is_empty()
-        let first = with_providers(LiteLLMConfig { no_llama: !built_in.llama, ..run_config(options.overrides, asked, has_list)? }, loaded.extensions)
+        // A chat looks for newer lists once it's on the screen, as in pi.
+        let first = with_providers(LiteLLMConfig { no_llama: !built_in.llama, old_lists_do: options.mode == "tui", ..run_config(options.overrides, asked, has_list)? }, loaded.extensions)
         scope = named_scope(first, options.models, settings.model_patterns)
+        if first.old_lists_do && !scope.warnings.is_empty() {
+            // What was asked for may be newer than the lists.
+            first.old_lists_do = false
+            scope = named_scope(first, options.models, settings.model_patterns)
+        }
         if !first.run_key.key.is_empty() && asked.model.is_empty() && scope.models.is_empty() {
             fail NoSuchModel { message: KEY_NEEDS_MODEL }
         }
         let found = try { settled_key(first, choose_session_model(first, asked, record.session, settings.start_model, scope)?)? }
+        let is_sure = if found is .Ok((_, one)) { one.warning.is_none() } else { false }
+        if first.old_lists_do && !is_sure {
+            first.old_lists_do = false
+            found = try { settled_key(first, choose_session_model(first, asked, record.session, settings.start_model, scope)?)? }
+        }
         if options.may_lack_model && found is .Err(NoSuchModel { message }) {
             lacks_model = .Some(why_no_model(if options.mode == "tui" { ways_to_a_model(message) } else { message }, loaded.extensions, asked, has_run_key))
             without_model(first)
@@ -225,6 +240,8 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     } catch {
         NoSuchModel { message } => fail NoTalk { message: why_no_model(message, loaded.extensions, asked, has_run_key), code: 2 },
     }
+    config.old_lists_do = false
+    chosen.config.old_lists_do = false
     let warnings = settings.problems.clone()
     if lacks_model is .Some(why) { warnings.push(why[7..].clone()) }
     if trust.problem is .Some(problem) { warnings.push(problem.clone()) }
@@ -349,6 +366,7 @@ fn Talk.start(mut t: Talk) needs { serum.extensions.Engine, Models, Show, std.sy
     show_models(t.extensions)
     t.extensions.show_settings(t.shortening.settings.written)
     t.show_tools()
+    t.learn_warmth()
 }
 
 fn Talk.level_name(t: Talk) -> str {
@@ -373,9 +391,16 @@ fn own_levels(levels: LevelSettings) -> str {
     "$usual\"own\":${own.text()},"
 }
 
+/// Where the file of each extension came from, by its path.
+fn Talk.extension_origins(t: Talk) -> str {
+    let all = Obj {}
+    for path in t.extension_files { all.set(path, source_json(t.resources.origins.info(path))) }
+    all.text()
+}
+
 /// Tells the extensions where they are, what can be typed and which model answers.
 fn Talk.introduce(t: Talk) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"levels\":${levels_json(t.model)},${own_levels(t.shortening.settings.levels)}\"scoped\":${json_array(t.scope.map { one => scoped_json(one) })},\"dialogs\":${t.dialogs},\"trusted\":${t.trusted},\"commands\":${other_commands(t.resources)}}")
+    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"levels\":${levels_json(t.model)},${own_levels(t.shortening.settings.levels)}\"scoped\":${json_array(t.scope.map { one => scoped_json(one) })},\"dialogs\":${t.dialogs},\"trusted\":${t.trusted},\"commands\":${other_commands(t.resources)},\"origins\":${t.extension_origins()}}")
 }
 
 /// Tells the extensions that something happened, outside of the loop.
@@ -474,7 +499,7 @@ fn Talk.say_done(t: Talk, answer: Answer, mut interrupt: Interrupt) -> Option<Rp
 fn Talk.shorten(mut t: Talk, focus: Option<str>, mut interrupt: Interrupt) -> Shortened needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let keys = std.sync.Shared.new_mutex(t.said_keys.clone())
     let went = provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
-        t.extensions.at_work(true)
+        t.extensions.at_work(true, true)
         t.lend(mut interrupt)
         let went = t.shortening.on_demand(mut t.record, focus, mut interrupt)
         t.reclaim(mut interrupt)
@@ -667,10 +692,12 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
     }
     provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
         let before = t.record.session.leaf.clone()
-        t.extensions.at_work(true)
-        errdefer t.extensions.at_work(false)
+        t.extensions.at_work(true, true)
+        Show.show(TalkEvent.Leaves { over: false })
+        t.lend(mut interrupt)
+        errdefer t.left(mut interrupt)
         let moved = t.shortening.go_to(mut t.record, id, leaving, mut interrupt)?
-        t.extensions.at_work(false)
+        t.left(mut interrupt)
         // What an extension chose before was for the other branch.
         let _ = t.take_choice()
         if tools_of_branch(t.record, t.tools, t.known_tools, []) is .Some(left) {
@@ -681,6 +708,13 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
         if !moved.stays { t.shortening.tell_moved(mut t.record, before, moved, mut interrupt) }
         moved
     }
+}
+
+/// The conversation has gone to another place in its tree, or stays after all.
+fn Talk.left(mut t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show } {
+    t.reclaim(mut interrupt)
+    Show.show(TalkEvent.Leaves { over: true })
+    t.extensions.at_work(false)
 }
 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
@@ -939,7 +973,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                     serum.ai.Wire.Patient(patience, cancel.share()),
                     serum.ai.Wire.Threaded,
                     Wire.Told(extensions, cancel, ask_sink, answers, chosen, no_images),
-                    Stream.Chosen(extensions, patience, ask_sink, answers, chosen, keys),
+                    Stream.Chosen(extensions, patience, ask_sink, answers, chosen, keys, no_images),
                     serum.tools.Tools.Builtin(place, images, shell),
                     serum.tools.McpOutputFiles(files),
                     Tools.Served(served),
@@ -992,6 +1026,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 t.record.stop_if_asked(t.extensions, mut interrupt)
                 interrupt.look()
                 if asked_first { t.take_typed(mut interrupt) }
+                if received is .Err(_) { t.save_warmed() }
                 if received is .Err(_) && asked.is_some() {
                     match std.mem.take(mut asked) ?? LoopAsk.CaughtUp {
                         LoopAsk.BetweenTurns => {
@@ -1062,6 +1097,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                                 }
                             }
                         }
+                        LoopAsk.Billing { pool } => t.billing(pool),
                         LoopAsk.Failed { failure } => Show.show(TalkEvent.Failed { failure: failure.clone() }),
                     }
                     continue
@@ -1105,7 +1141,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                         }
                         finished.push(event.clone())
                         t.count()
-                        if message is serum.ai.Message.Assistant(reply) { t.notice_reply(reply) }
+                        if message is serum.ai.Message.Assistant(reply) {
+                            t.notice_reply(reply)
+                            t.learn_warmth()
+                        }
                     }
                     if event is serum.agent.AgentEvent.TurnEnd { .. } {
                         for message in t.record.put_waiting() {
@@ -1208,6 +1247,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
     t.record.waiting.running = false
     t.record.waiting.settling = true
     t.extensions.at_work(false)
+    t.settle_warmth()
     t.tell("agent_settled", agent_settled_line(aborted), mut interrupt)
     t.record.waiting.settling = false
     Show.show(TalkEvent.Settled { aborted, goes_on: t.record.goes_on() })

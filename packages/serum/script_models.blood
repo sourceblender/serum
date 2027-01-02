@@ -33,6 +33,10 @@ service Models {
     fn sign(config: LiteLLMConfig, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig;
     /// Has the providers of extensions look for their models. Gives back who failed, and why.
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)>;
+    /// Looks at or changes what is kept warm. A request that isn't wanted after that ends.
+    fn warmth(act: |mut Warmth| -> ());
+    /// Sends the request of the run `id` again, for one token.
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage;
 }
 
 struct OwnKey {
@@ -56,6 +60,8 @@ struct ChatAsk {
     patience: serum.ai.Patience = serum.ai.Patience {},
     /// An extension sends it by hand.
     own: Option<ByHand> = .None,
+    /// The level goes out as it was asked for, also one the model doesn't list (pi `stream`, unlike `streamSimple`).
+    is_exact: bool = false,
 }
 
 fn no_answer(ask: ChatAsk, why: str) -> serum.ai.AssistantMessage {
@@ -77,6 +83,11 @@ layer Models.None: Models {
     fn renew(model: serum.ai.Model, run: std.tasks.CancelToken) -> RunModel { RunModel { model: model.clone(), config: LiteLLMConfig {}, thinking: "" } }
     fn sign(config: LiteLLMConfig, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig { config.clone() }
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)> { [] }
+    fn warmth(act: |mut Warmth| -> ()) {
+        let none = Warmth {}
+        act(mut none)
+    }
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage { not_warmed(sent) }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
@@ -87,6 +98,13 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
     defer forget_keys(move keys)
     let known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> = no_tokens()
     defer forget_tokens(move known)
+    // So that the chat's own look for models and that of `/model` are one.
+    let searches: std.sync.Shared<std.sync.Mutex<serum.ai.SharedWork>> = serum.ai.no_work()
+    defer serum.ai.forget_work(move searches)
+    let warmth: std.sync.Shared<std.sync.Mutex<Warmth>> = std.sync.Shared.new_mutex(Warmth {})
+    defer forget_warmth(move warmth)
+    let warming: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>> = nothing_warming()
+    defer end_warming(move warming)
 
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
         let config = with_providers(given, extensions)
@@ -120,7 +138,7 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
             file = file.with_their_word(extensions, model.provider, environment, run) catch {
                 NoToken { why } => return serum.ai.MediaResult { stop: if run.is_cancelled() { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error }, error: .Some(why) }
             }
-            let now = file.media(if model.provider == LLAMA { [model.clone()] } else { [] }).filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
+            let now = file.media(if model.provider == LLAMA { [model.clone()] } else if file.gateway_of(model.provider) is .Some(gateway) { file.look_at_gateway(gateway, .Never).list.media } else { [] }).filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
             if now.is_empty() {
                 return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.provider}/${model.id} isn't in models.json any more") }
             }
@@ -160,7 +178,48 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
     fn sign(config: LiteLLMConfig, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig { signed(config, extensions, environment, stop) }
 
     fn find(search: ModelSearch, run: std.tasks.CancelToken) -> Vec<(str, str)> {
-        provide { std.sys.Env.Fixed(environment.clone()) } { find_models(given, extensions, search, keys, run) }
+        provide { std.sys.Env.Fixed(environment.clone()) } {
+            if !search.by_chat { return find_models(given, extensions, search, keys, run) }
+            let key = serum.ai.WorkName.Search(search.work_key(with_providers(given, extensions).brought))
+            match serum.ai.wait_for_turn(searches, key, run) {
+                .Done(result) => result.failed.clone(),
+                .Stopped => [],
+                .Work => {
+                    let failed = find_models(given, extensions, search, keys, run)
+                    serum.ai.finish_work(searches, key, if run.is_cancelled() { .None } else { .Some(serum.ai.WorkResult { failed: failed.clone() }) })
+                    failed
+                },
+            }
+        }
+    }
+
+    fn warmth(act: |mut Warmth| -> ()) {
+        let is_over = warmth.with_mutex { mut now =>
+            let before = now.going()
+            act(mut now)
+            before.is_some() && now.going() != before
+        }
+        if !is_over { return }
+        warming.with_mutex { slot => if slot is .Some(source) { source.cancel() } }
+    }
+
+    fn warm(id: u64, sent: WarmRequest) -> serum.ai.AssistantMessage {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let before = warming.with_mutex { slot => std.mem.replace(mut slot, .Some(stop.share())) }
+        if move before is .Some(open) { std.tasks.CancelSource.close(move open) }
+        defer release_chat(warming)
+        // It may have been over before anybody could stop it.
+        if warmth.with_mutex({ now => now.going() != .Some(id) }) { return not_warmed(sent) }
+        let config = signed(sent.config, extensions, environment, .Some(stop.token()))
+        let unheard: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move unheard)
+        let events = unheard.sink()
+        defer std.sync.Sink.release(move events)
+        let patience = serum.ai.Patience {}
+        provide { serum.ai.Wire.Patient(patience, stop.share()), Wire.Resent(extensions, sent.model, sent.no_images, stop, warmth) } {
+            ask_model(extensions, OwnSeen.All, patience, config, keys, sent.model, sent.context, serum.ai.warming_options(sent.options(), stop.token()), events).message
+        }
     }
 
     fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
@@ -175,7 +234,11 @@ layer Models.Live(given: LiteLLMConfig, extensions: serum.extensions.Extensions,
 
 /// `long_cache` is the user's setting, for when the asker says nothing of it.
 fn talk_request(ask: ChatAsk, model: serum.ai.Model, long_cache: bool, move run: std.tasks.CancelToken) -> serum.ai.RequestOptions {
-    let effort = if ask.request.reasoning_effort is .Some(level) { serum.ai.clamp_thinking_level(model, level) } else { "off" }
+    let effort = if ask.request.reasoning_effort is .Some(level) {
+        if ask.is_exact { level.clone() } else { serum.ai.clamp_thinking_level(model, level) }
+    } else {
+        "off"
+    }
     serum.ai.RequestOptions { reasoning_effort: if effort == "off" { .None } else { .Some(effort) }, long_cache: if ask.request.cache_word is .Some(word) { word == "long" } else { long_cache }, signal: .Some(run), ..ask.request.clone() }
 }
 
@@ -218,9 +281,8 @@ fn OwnKey.with_token(own: OwnKey, run: std.tasks.CancelToken) -> OwnKey needs { 
 }
 
 fn own_key(filled: FilledSettings, address: str) -> OwnKey {
-    // These two only say how requests are signed.
-    let is_signed = filled.key == serum.ai.AWS_LOGIN || filled.key == serum.ai.GOOGLE_LOGIN
-    OwnKey { key: if is_signed { "" } else { filled.key.clone() }, headers: filled.headers.clone(), address: address.clone() }
+    // A mark only says how requests are signed.
+    OwnKey { key: if serum.ai.is_login_mark(filled.key) { "" } else { filled.key.clone() }, headers: filled.headers.clone(), address: address.clone() }
 }
 
 /// The model of this name with what it takes to reach it. The user may have picked one that isn't in the lists: that's
@@ -241,6 +303,23 @@ fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {
     std.sync.Shared.release_mutex(move keys)
 }
 
+fn forget_warmth(move warmth: std.sync.Shared<std.sync.Mutex<Warmth>>) {
+    std.sync.Shared.release_mutex(move warmth)
+}
+
+fn nothing_warming() -> std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>> { std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None) }
+
+fn end_warming(move warming: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    release_chat(warming)
+    std.sync.Shared.release_mutex_with(move warming, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+}
+
+fn not_warmed(sent: WarmRequest) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { provider: sent.model.provider.clone(), model: sent.model.id.clone(), stop_reason: serum.ai.StopReason.Aborted }
+}
+
 fn no_tokens() -> std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> {
     std.sync.Shared.new_mutex(std.Map.new())
 }
@@ -250,7 +329,9 @@ fn forget_tokens(move known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.Fet
 }
 
 fn media_ready(file: ModelsFile, ready: bool) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    let all = file.media(llama_judges(Refresh.WhenOld, file))
+    let found = llama_judges(Refresh.WhenOld, file)
+    found.append_cloned(gateway_media(.WhenOld, file))
+    let all = file.media(found)
     if !ready {
         return all
     }

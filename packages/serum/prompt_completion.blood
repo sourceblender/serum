@@ -1,25 +1,110 @@
 namespace serum
 
+/// The chat's own commands, and what they do (pi `BUILTIN_SLASH_COMMANDS`).
+const OWN_COMMANDS: str = "settings=Open settings menu
+model=<provider/model> — Select model (opens selector UI)
+scoped-models=Enable/disable models for Ctrl+P cycling
+thinking=<level> — Set thinking level
+trust=Save project trust decision for future sessions
+tree=Navigate session tree (switch branches)
+session=Show session info and stats
+new=Start a new session
+name=Set session display name
+fork=Create a new fork from a previous user message
+clone=Duplicate the current session at the current position
+import=Import a JSONL session, preserving its ID and working directory
+login=<provider> — Configure provider authentication
+logout=Remove provider authentication
+mcp=Show MCP servers, and connect them
+resume=Resume another session
+compact=Manually compact the session context
+reload=Reload keybindings, extensions, skills, prompts, themes, and context files
+copy=Copy last agent message to clipboard
+export=Export session (HTML default, or specify path: .html/.jsonl)
+changelog=Show changelog entries
+hotkeys=Show all keyboard shortcuts
+bug=<description> — Make a report of a bug in Serum
+quit=Quit Serum"
+
+fn own_command_names() -> Vec<str> { OWN_COMMANDS.lines().map { line => line.split("=")[0].clone() } }
+
 /// What the chat does itself, and what extensions do. Prompt templates and skills are for the model.
 fn chat_commands(talk: Talk) -> Vec<str> {
-    let names: Vec<str> = ["settings", "model", "scoped-models", "thinking", "trust", "tree", "session", "new", "name", "fork", "clone", "import", "login", "logout", "mcp", "resume", "compact", "reload", "copy", "export", "changelog", "bug", "quit"]
+    let names = own_command_names()
     if talk.has_llama() { names.push("llama") }
-    for name in talk.extensions.command_names { if !names.contains(name) { names.push(name.clone()) } }
+    for name in talk.extensions.command_names() { if !names.contains(name) { names.push(name.clone()) } }
     names
 }
 
-fn chat_completions(talk: Talk) -> serum.completion.Provider {
-    let names = chat_commands(talk)
-    for prompt in talk.resources.prompts.prompts { if !names.contains(prompt.name) { names.push(prompt.name.clone()) } }
-    if talk.shortening.settings.offer_skills { for skill in talk.resources.skills.skills { names.push("skill:${skill.name}") } }
-    serum.completion.Provider { base: talk.place.cwd.clone(), home: talk.place.home.clone(), commands: names }
+/// All that `talk` has after a `/`. `found` tells who brought what.
+fn chat_completions(talk: Talk, found: Vec<serum.resources.Found>) -> serum.completion.Provider {
+    let all = serum.completion.Provider { base: talk.place.cwd.clone(), home: talk.place.home.clone() }
+    for line in OWN_COMMANDS.lines() {
+        let at = line.find("=") ?? continue
+        let (name, about) = (line[..at].clone(), line[at + 1..].clone())
+        all.offer(name, about)
+    }
+    if talk.has_llama() { all.offer("llama", "Manage llama.cpp router models") }
+    all.offer_theirs(talk.extensions.commands, found)
+    for one in talk.resources.prompts.prompts {
+        all.offer(one.name, with_hint(one.hint ?? "", with_source(source_among(one.path, found, one.from.source), one.description)))
+    }
+    if talk.shortening.settings.offer_skills {
+        for one in talk.resources.skills.skills {
+            all.offer("skill:${one.name}", with_source(source_among(one.path, found, one.from.source), one.description))
+        }
+    }
+    all
+}
+
+/// The first of a name counts.
+fn serum.completion.Provider.offer(mut p: serum.completion.Provider, name: str, about: str) {
+    if p.commands.contains(name) { return }
+    p.commands.push(name.clone())
+    p.about.insert(name.clone(), about.clone())
+}
+
+fn serum.completion.Provider.offer_theirs(mut p: serum.completion.Provider, commands: Vec<serum.extensions.Command>, found: Vec<serum.resources.Found>) {
+    for one in commands {
+        if p.commands.contains(one.name) { continue }
+        p.offer(one.name, with_source(source_among(one.path, found, "local"), one.about))
+        if one.completes { p.completes.push(one.name.clone()) }
+    }
+}
+
+/// An extension registered a command after the start.
+fn ChatScreen.offer_commands(mut s: ChatScreen, commands: Vec<serum.extensions.Command>) {
+    s.provider.offer_theirs(commands, s.found)
+    for one in commands { if !s.own_commands.contains(one.name) { s.own_commands.push(one.name.clone()) } }
+}
+
+/// What the menu says with who brought it in front (pi `prefixAutocompleteDescription`).
+fn with_source(from: StartSource, about: str) -> str {
+    let who = match from.group {
+        "user" => "u",
+        "project" => "p",
+        _ => "t",
+    }
+    let source = match serum.packages.read_source(from.source) {
+        .Npm(_) => ":${from.source}",
+        .Git(git) => ":git:${git.host}/${git.path}${if git.ref is .Some(ref) { "@$ref" } else { "" }}",
+        .Local(_) => "",
+    }
+    if about.is_empty() { "[$who$source]" } else { "[$who$source] $about" }
+}
+
+/// What a menu says about a command that takes something after its name.
+fn with_hint(hint: str, about: str) -> str {
+    if hint.is_empty() { about.clone() } else if about.is_empty() { hint.clone() } else { "$hint — $about" }
 }
 
 fn ChatScreen.suggest(mut s: ChatScreen, force: bool) needs { std.sys.Fs } {
     let text = s.prompt.text()
     let before = text[0..s.prompt.caret()]
     let filtering = s.menu.paths && !s.menu.items.is_empty()
-    if s.extras.stage.scene.suggests { s.ask_extensions(force || filtering); return }
+    if s.extras.stage.scene.suggests || !force && !filtering && s.provider.asks_for(before) { s.ask_extensions(force || filtering); return }
+    // An answer that is still to come is for what was there before.
+    s.extras.stage.asked += 1
     s.menu = s.own_menu(before, force || filtering)
 }
 
@@ -28,9 +113,17 @@ fn ChatScreen.own_menu(s: ChatScreen, before: str, force: bool) -> serum.complet
     if !force && !before.contains("\n") {
         let command = before.trim_start()
         if command.starts_with("/model ") { return s.arguments.model_menu(command[7..].clone()) }
+        if command.starts_with("/thinking ") { return s.arguments.level_menu(command[10..].clone()) }
         if command.starts_with("/login ") { return s.arguments.login_menu(command[7..].clone()) }
     }
     s.provider.suggest(before, force)
+}
+
+/// Whether `before` goes on after a command whose extension suggests what may follow.
+fn serum.completion.Provider.asks_for(p: serum.completion.Provider, before: str) -> bool {
+    let command = before.trim_start()
+    let end = command.find(" ") ?? return false
+    command.starts_with("/") && !before.contains("\n") && p.completes.contains(command[1..end])
 }
 
 fn ChatScreen.accept_completion(mut s: ChatScreen) needs { std.sys.Fs } {
@@ -38,7 +131,10 @@ fn ChatScreen.accept_completion(mut s: ChatScreen) needs { std.sys.Fs } {
     if menu.selected >= menu.items.len() { return }
     if menu.theirs {
         let (text, at) = (s.prompt.text(), s.prompt.caret())
-        s.extras.stage.news.push(serum.extensions.taking_news(menu.selected, text[0..at], text[at..]))
+        // One after the other with the requests, so that only the answer to the latest of both counts.
+        s.extras.stage.asked += 1
+        s.extras.stage.asked_at = .Some((text.clone(), at))
+        s.extras.stage.news.push(serum.extensions.taking_news(s.extras.stage.asked, menu.number, menu.selected, text[0..at], text[at..]))
         return
     }
     let item = menu.items[menu.selected]
@@ -70,6 +166,7 @@ fn ChatScreen.completion_key(mut s: ChatScreen, event: terminal.Event) -> bool n
     if count > 0 {
         if s.bindings.matches("tui.select.cancel", event) {
             s.menu = serum.completion.Menu {}
+            s.extras.stage.asked_at = .None
             return true
         }
         let up = s.bindings.matches("tui.select.up", event)
@@ -89,16 +186,22 @@ fn ChatScreen.completion_key(mut s: ChatScreen, event: terminal.Event) -> bool n
 fn ChatScreen.ask_extensions(mut s: ChatScreen, force: bool) {
     let (text, at) = (s.prompt.text(), s.prompt.caret())
     s.extras.stage.asked += 1
+    s.extras.stage.asked_at = .Some((text.clone(), at))
     s.extras.stage.news.push(serum.extensions.completion_news(s.extras.stage.asked, text[0..at], text[at..], force, !s.menu.items.is_empty()))
+}
+
+/// Whether the prompt is as it was when extensions were asked. It may have been cleared, sent or replaced since.
+fn ChatScreen.still_asks(s: ChatScreen) -> bool {
+    s.extras.stage.asked_at is .Some((text, at)) && s.prompt.caret() == at && s.prompt.text() == text
 }
 
 /// Shows what extensions suggest, unless the prompt changed since they were asked.
 fn ChatScreen.suggested(mut s: ChatScreen, number: u64, prefix: str, items: Vec<serum.extensions.Suggestion>, force: bool) {
-    if number != s.extras.stage.asked { return }
+    if number != s.extras.stage.asked || !s.still_asks() { return }
     // Commands work as they do without extensions.
     let slash = prefix.starts_with("/") && s.prompt.text()[0..s.prompt.caret()].trim_start() == prefix && !prefix[1..].contains("/")
     s.menu = serum.completion.Menu {
-        prefix: prefix.clone(), slash, paths: force, theirs: !slash,
+        prefix: prefix.clone(), slash, paths: force, theirs: !slash, number,
         items: items.map { one =>
             let label = if slash && !one.label.starts_with("/") { "/${one.label}" } else { one.label.clone() }
             serum.completion.Item { label, value: one.value.clone(), about: one.about.clone() }
@@ -108,7 +211,9 @@ fn ChatScreen.suggested(mut s: ChatScreen, number: u64, prefix: str, items: Vec<
 
 /// Puts a suggestion that an extension filled in into the prompt, where `before` and `after` are its text now.
 /// Only what differs is replaced, so that pasted blocks elsewhere stay.
-fn ChatScreen.completed(mut s: ChatScreen, before: str, after: str, goes_on: bool) {
+fn ChatScreen.completed(mut s: ChatScreen, number: u64, before: str, after: str, goes_on: bool) {
+    if number != s.extras.stage.asked || !s.still_asks() { return }
+    s.extras.stage.asked_at = .None
     let (old, new) = (s.prompt.text(), "$before$after")
     let start: u64 = 0
     while start < old.len() && start < before.len() && old.byte(start) == before.byte(start) { start += 1 }

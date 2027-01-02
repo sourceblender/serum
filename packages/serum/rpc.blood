@@ -63,6 +63,7 @@ layer Show.Settling(desk: std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: std.sy
         }
         // As in pi, who hears that it's over can go on.
         if event is .ShorteningEnd { .. } { desk.with_mutex { d => d.is_compacting = false } }
+        if event is .Leaves { over } { desk.with_mutex { d => d.leaves(over) } }
         let aborts: Vec<RpcRequest> = []
         if event is .Settled { goes_on: false, .. } {
             rpc_tell_started(desk, gate, lost)
@@ -455,6 +456,8 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, 
                 let going = fork { extensions.keep_going(gone) }
                 let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
                 let judging = fork { answer_extensions(theirs, no_images, gone) }
+                let warmed = talk.extensions.clone()
+                let warming = fork { keep_cache_warm(warmed, gone) { } }
                 let failing = talk.extensions.clone()
                 let watching = fork { rpc_watch_news(failing, gate, lost, gone) }
                 let outcome = try {
@@ -466,9 +469,11 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, 
                         error => fail error,
                     }
                 }
+                Models.warmth { mut w => w.stop("inactive") }
                 leaving.cancel()
                 going.join_ok()
                 judging.join_ok()
+                warming.join_ok()
                 watching.join_ok()
                 rpc_tell_news(talk.extensions, gate, lost)
                 connecting.join_ok()
@@ -513,6 +518,8 @@ struct RpcDesk {
     aborts: Vec<RpcRequest> = [],
     /// The client has the conversation summed up.
     is_compacting: bool = false,
+    /// It goes to another place in the session's tree.
+    is_leaving: bool = false,
     /// Changes to another session that extensions are about to be asked about.
     moves: Vec<RpcRequest> = [],
     /// Whether the client gets another session isn't known yet.
@@ -557,14 +564,14 @@ fn RpcDesk.take_prompt(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.
         d.held.push(request.clone())
         return .None
     }
-    if d.is_answering && !d.is_wanted {
+    if d.is_answering && !d.is_wanted && !d.is_leaving {
         if (serum.ai.field_text(request.value, "streamingBehavior") ?? "").is_empty() {
             return .Some(rpc_error(request.id, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."))
         }
         d.take_typed(request, mail)
         return .None
     }
-    if d.is_compacting || d.wants_compact() {
+    if d.is_compacting || d.is_leaving || d.wants_compact() {
         return .Some(rpc_error(request.id, "prompt", "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."))
     }
     d.is_answering = true
@@ -637,6 +644,13 @@ fn RpcDesk.begin(mut d: RpcDesk) {
     d.is_answering = true
     d.is_wanted = false
     d.is_settled = false
+}
+
+/// The conversation goes to another place in its tree, or is there. That can come right behind an answer, when nothing seems to
+/// go on any more, and the client can still ask for things and stop it. What's left of it is settled like an answer.
+fn RpcDesk.leaves(mut d: RpcDesk, over: bool) {
+    if !over { d.begin() }
+    d.is_leaving = !over
 }
 
 /// An answer is over. Returns who waited for that.
@@ -909,8 +923,10 @@ fn rpc_goodbye(mut input: RpcLines, mut talk: Talk, mut change: RpcMove, mut int
 fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, leaving: std.tasks.CancelToken) -> Talk needs { serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let t = talk.clone()
     loop {
+        t.learn_warmth()
+        let asked = take_asked()
         let (looks, over) = desk.with_mutex { d =>
-            let looks = d.has_news || d.commands > 0
+            let looks = d.has_news || d.commands > 0 || asked
             d.has_news = false
             d.is_busy = looks
             (looks, std.mem.take(mut d.over))
@@ -935,6 +951,7 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
             if wanted { rpc_answer(mut t, .None, desk, mail, active, gate, lost) } else { t.rest(mut quiet) }
             let _ = quiet.close() catch { std.sys.IoError { .. } => .None }
         }
+        t.save_warmed()
         let (next, aborts, is_closed, wait) = desk.with_mutex { d =>
             // When the client stopped the one that was next.
             let aborts: Vec<RpcRequest> = if d.is_answering && !d.has_prompt() { d.settle(mail) } else { [] }
@@ -1100,7 +1117,7 @@ fn rpc_typed(request: RpcRequest, ticket: u64) -> Typed {
 fn rpc_taken(request: RpcRequest, how: Taken) -> str {
     match how {
         Taken.Answered { reply } => reply.clone(),
-        Taken.Planned { .. } => "",
+        Taken.Planned { .. } | Taken.Tree { .. } | Taken.Labeled { .. } => "",
         Taken.Queued => rpc_disposed(request.id, "queued", request.command),
         Taken.Handled => rpc_disposed(request.id, "handled", request.command),
         Taken.Cleared { steering, follow_ups } => {

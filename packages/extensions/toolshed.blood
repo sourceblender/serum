@@ -1,0 +1,736 @@
+/// The built-in tools for extensions to rebuild, with their own ways to reach files and run commands, and Node's
+/// `child_process`: `__toolshed`. Written after pi's `core/tools/`. What needs no replaced part runs in Serum itself, so
+/// that there is one `edit` and one `read` (`serum/extension_tools.blood`).
+namespace serum.extensions
+
+const TOOLSHED: str = r##"globalThis.__toolshed = (ask, program, node, own, trouble, out, screen) => {
+	"use strict";
+	const { Buffer } = node("node:buffer"), fs = node("node:fs"), os = node("node:os"), path = node("node:path"), process = node("node:process"), url = node("node:url");
+
+	// --- What the model is told of each. `serum.tools` has the same, and a test compares them.
+	const text = (description) => ({ type: "string", description }), number = (description) => ({ type: "number", description }), flag = (description) => ({ type: "boolean", description });
+	const object = (required, properties) => ({ type: "object", ...(required.length && { required }), properties });
+	const prefer = { constrainedSampling: { type: "json_schema", strict: "prefer" } };
+	const declared = {
+		read: {
+			description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+			promptSnippet: "Read file contents", promptGuidelines: ["Use read to examine files instead of cat or sed."],
+			parameters: object(["path"], { path: text("Path to the file to read (relative or absolute)"), offset: number("Line number to start reading from (1-indexed)"), limit: number("Maximum number of lines to read") }),
+			outputSchema: { anyOf: [{ type: "string" }, object(["type", "data", "mimeType", "note"], { type: { type: "string", const: "image" }, data: { type: "string" }, mimeType: { type: "string" }, note: { type: "string" } })] },
+			...prefer,
+		},
+		bash: {
+			description: "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+			promptSnippet: "Execute bash commands (ls, grep, find, etc.)", promptGuidelines: ["You can inspect SERUM_* environment variables for current model and session details."],
+			parameters: object(["command"], { command: text("Shell command to execute"), timeout: number("Timeout in seconds (optional, no default timeout)") }),
+			outputSchema: object(["output", "truncated", "exit_code", "wall_time_seconds"], {
+				output: text("Combined stdout and stderr, possibly truncated"), truncated: { type: "boolean" }, full_output_path: text("Full output, when truncated"),
+				full_output_error: text("Why the full output could not be saved, when truncated and saving failed"), exit_code: { type: "number" }, wall_time_seconds: { type: "number" },
+			}),
+			...prefer,
+		},
+		edit: {
+			description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+			promptSnippet: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+			promptGuidelines: [
+				"Use edit for targeted changes. Batch changes to one file in a single call.",
+				"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+			],
+			parameters: object(["path", "edits"], {
+				path: text("Path to the file to edit (relative or absolute)"),
+				edits: {
+					type: "array",
+					items: object(["oldText", "newText"], {
+						oldText: text("Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."),
+						newText: text("Replacement text for this targeted edit."),
+					}),
+					description: "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+				},
+			}),
+			...prefer, renderShell: "self",
+		},
+		write: {
+			description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+			promptSnippet: "Create or overwrite files", promptGuidelines: ["Use write only for new files or complete rewrites."],
+			parameters: object(["path", "content"], { path: text("Path to the file to write (relative or absolute)"), content: text("Content to write to the file") }),
+			...prefer,
+		},
+		grep: {
+			description: "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
+			promptSnippet: "Search file contents for patterns (respects .gitignore)",
+			parameters: object(["pattern"], {
+				pattern: text("Search pattern (regex or literal string)"), path: text("Directory or file to search (default: current directory)"),
+				glob: text("Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"),
+				ignoreCase: flag("Case-insensitive search (default: false)"), literal: flag("Treat pattern as literal string instead of regex (default: false)"),
+				context: number("Number of lines to show before and after each match (default: 0)"), limit: number("Maximum number of matches to return (default: 100)"),
+			}),
+		},
+		find: {
+			description: "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
+			promptSnippet: "Find files by glob pattern (respects .gitignore)",
+			parameters: object(["pattern"], {
+				pattern: text("Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"),
+				path: text("Directory to search in (default: current directory)"), limit: number("Maximum number of results (default: 1000)"),
+			}),
+		},
+		ls: {
+			description: "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
+			promptSnippet: "List directory contents",
+			parameters: object([], { path: text("Directory to list (default: current directory)"), limit: number("Maximum number of entries to return (default: 500)") }),
+		},
+	};
+
+	// --- Serum's part
+	const stopped = (signal, why = "Operation aborted") => { if (signal?.aborted) throw new Error(why); };
+	const here = () => ({ home: os.homedir(), searchPath: process.env.PATH ?? "", tempFolder: os.tmpdir() });
+	// A result as the tool gives it. `given` is a file that Serum can't reach itself.
+	const inSerum = async (tool, args, cwd, signal, more, onUpdate) => {
+		const answer = await ask("tool", { options: { tool, args, cwd, ...here(), ...more } }, [signal], onUpdate);
+		if (answer?.why !== undefined) throw new Error(answer.why);
+		if (!answer) throw new Error("Its result doesn't fit");
+		return answer;
+	};
+	const given = (data) => ({ given: Buffer.from(data).toString("base64") });
+
+	// --- Paths (pi `core/tools/path-utils.ts`)
+	const place = (spelling, cwd) => {
+		const at = spelling === "~" ? os.homedir() : spelling.startsWith("~/") ? path.join(os.homedir(), spelling.slice(2)) : spelling.startsWith("file://") ? url.fileURLToPath(spelling) : spelling;
+		return path.resolve(cwd, at);
+	};
+	const variants = (name) => {
+		const decomposed = name.normalize("NFD");
+		return [name, name.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed, name.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
+	};
+	const forms = (name) => [...variants(name), ...variants(name.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "))];
+	const candidates = (written, cwd) => {
+		const found = new Map(), isUrl = written.startsWith("file://");
+		const add = (spelling) => { const absolute = place(spelling, cwd); if (!found.has(absolute)) found.set(absolute, { spelling, absolute }); };
+		add(written);
+		for (const form of forms(isUrl ? place(written, cwd) : written)) add(isUrl ? url.pathToFileURL(form).href : form);
+		return [...found.values()];
+	};
+	const isAbsence = (error) => typeof error === "object" && error !== null && error.code === "ENOENT";
+	// The first of `all` that `probe` knows: `{ one, answer }`, `{ one, missing }` or `{ one, error }`. With one spelling only,
+	// nobody is asked.
+	const lookup = async (all, probe, signal) => {
+		if (all.length === 1) return { one: all[0], unchecked: true };
+		let absence;
+		for (const one of all) {
+			stopped(signal);
+			let answer;
+			try { answer = await probe(one.absolute); }
+			catch (error) { stopped(signal); if (!isAbsence(error)) return { one, error, failed: true }; absence ??= error; }
+			stopped(signal);
+			if (answer !== undefined) return { one, answer };
+		}
+		return { one: all[0], missing: true, error: absence };
+	};
+	const fileAt = async (all, access, signal) => {
+		const found = await lookup(all, async (at) => { await access(at); return true; }, signal);
+		stopped(signal);
+		if (!found.unchecked) return found;
+		try { await access(found.one.absolute); return found; } catch (error) { return { ...found, error, failed: true }; }
+	};
+	const uncheckable = ({ one, error }) => new Error(`Could not check ${one.absolute}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+
+	// --- One change of a file at a time (pi `core/tools/file-mutation-queue.ts`)
+	const changes = new Map();
+	const keyOf = (file) => { const at = path.resolve(file); try { return fs.realpathSync(at); } catch { return at; } };
+	const inTurn = async (files, run) => {
+		const keys = [...new Set(files.map(keyOf))], before = Promise.all(keys.map((key) => changes.get(key)));
+		let release;
+		const mine = before.then(() => new Promise((resolve) => { release = resolve; }));
+		for (const key of keys) changes.set(key, mine);
+		await before;
+		// `mine` begins to wait one turn later.
+		await undefined;
+		try { return await run(); }
+		finally { release(); for (const key of keys) if (changes.get(key) === mine) changes.delete(key); }
+	};
+	const withFileMutationQueue = async (file, run) => inTurn([file], run);
+
+	// --- The tools
+	const plain = (content, details) => ({ content: [{ type: "text", text: content }], details });
+	const notices = (content, said, details) => plain(said.length ? `${content}\n\n[${said.join(". ")}]` : content, said.length ? details : undefined);
+	const execute = {
+		read: ({ operations: ops, autoResizeImages = true, resizeOptions } = {}) => async (args, cwd, signal, _onUpdate, ctx) => {
+			stopped(signal);
+			const images = { autoResize: autoResizeImages, ...(ctx?.model?.inputLimits?.images?.resize ?? resizeOptions) };
+			const noted = (result) => result.content.some((block) => block.type === "image") && ctx?.model && !ctx.model.input.includes("image") ? { ...result, details: { imageUnsupportedByModel: ctx.model.id } } : result;
+			if (!ops) return noted(await inSerum("read", args, cwd, signal, { images }));
+			const found = await fileAt(candidates(args.path, cwd), (at) => ops.access(at), signal);
+			if (found.failed || found.missing) throw found.error;
+			const { spelling, absolute } = found.one, mime = await ops.detectImageMimeType?.(absolute);
+			stopped(signal);
+			let data;
+			if (!mime && ops.createReadStream) {
+				const parts = [];
+				for await (const part of ops.createReadStream(absolute, { signal })) { stopped(signal); parts.push(Buffer.from(part)); }
+				data = Buffer.concat(parts);
+			} else data = await ops.readFile(absolute);
+			stopped(signal);
+			return noted(await inSerum("read", { ...args, path: spelling }, cwd, signal, { images, mime: mime || "", ...given(data) }));
+		},
+		write: ({ operations: ops } = {}) => async (args, cwd, signal) => {
+			const at = place(args.path, cwd);
+			return inTurn([at], async () => {
+				stopped(signal);
+				if (!ops) return inSerum("write", args, cwd, undefined);
+				await ops.mkdir(path.dirname(at));
+				stopped(signal);
+				await ops.writeFile(at, args.content);
+				stopped(signal);
+				return plain(`Successfully wrote to ${args.path}`);
+			});
+		},
+		edit: ({ operations: ops } = {}) => async (args, cwd, signal) => {
+			if (!Array.isArray(args.edits) || args.edits.length === 0) throw new Error("Edit tool input is invalid. edits must contain at least one replacement.");
+			const all = candidates(args.path, cwd);
+			return inTurn(all.map((one) => one.absolute), async () => {
+				stopped(signal);
+				if (!ops) return inSerum("edit", args, cwd, undefined);
+				const found = await fileAt(all, (at) => ops.access(at), signal), { spelling, absolute } = found.one;
+				if (found.failed || found.missing)
+					throw new Error(`Could not edit file: ${spelling}. ${found.error instanceof Error && "code" in found.error ? `Error code: ${found.error.code}` : String(found.error)}.`);
+				const data = await ops.readFile(absolute);
+				stopped(signal);
+				const { edited, ...result } = await inSerum("edit", { ...args, path: spelling }, cwd, undefined, given(data));
+				stopped(signal);
+				await ops.writeFile(absolute, edited);
+				stopped(signal);
+				return result;
+			});
+		},
+		// Only the look at the path can be replaced: `rg` runs here.
+		grep: ({ operations: ops } = {}) => async (args, cwd, signal) => {
+			stopped(signal);
+			if (!ops) return inSerum("grep", args, cwd, signal);
+			const found = await lookup(candidates(args.path || ".", cwd), (at) => ops.isDirectory(at), signal), at = found.one.absolute;
+			if (found.missing) throw new Error(`Path not found: ${at}`);
+			if (found.failed) throw uncheckable(found);
+			if (found.unchecked) {
+				try { await ops.isDirectory(at); }
+				catch (error) { throw isAbsence(error) ? new Error(`Path not found: ${at}`) : uncheckable({ ...found, error }); }
+			}
+			stopped(signal);
+			return inSerum("grep", { ...args, path: at }, cwd, signal);
+		},
+		find: ({ operations: ops } = {}) => async (args, cwd, signal) => {
+			stopped(signal);
+			if (!ops) return inSerum("find", args, cwd, signal);
+			const found = await lookup(candidates(args.path || ".", cwd), async (at) => (await ops.exists(at)) || undefined, signal), at = found.one.absolute;
+			if (found.failed) throw uncheckable(found);
+			if (!ops.glob) return inSerum("find", { ...args, path: at }, cwd, signal);
+			if (found.missing || (found.unchecked && !(await ops.exists(at)))) throw new Error(`Path not found: ${at}`);
+			stopped(signal);
+			const limit = Math.max(1, Math.floor(args.limit ?? 1000));
+			const all = await ops.glob(args.pattern, at, { ignore: ["**/node_modules/**", "**/.git/**"], limit: limit + 1 });
+			stopped(signal);
+			if (all.length === 0) return plain("No files found matching pattern");
+			const shown = all.slice(0, limit).map((one) => {
+				const relative = path.isAbsolute(one) ? path.relative(at, one) : one;
+				return one.endsWith("/") && !relative.endsWith("/") ? `${relative}/` : relative;
+			});
+			const cut = own.truncateHead(shown.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }), said = [], details = {};
+			if (all.length > limit) { said.push(`${limit} results limit reached`); details.resultLimitReached = limit; }
+			if (cut.truncated) { said.push("50.0KB limit reached"); details.truncation = cut; }
+			return notices(cut.content, said, details);
+		},
+		ls: ({ operations: ops } = {}) => async (args, cwd, signal) => {
+			stopped(signal);
+			if (!ops) return inSerum("ls", args, cwd, signal);
+			const found = await lookup(candidates(args.path || ".", cwd), async (at) => (await ops.exists(at)) || undefined, signal), at = found.one.absolute;
+			if (found.failed) throw uncheckable(found);
+			if (found.missing || (found.unchecked && !(await ops.exists(at)))) throw new Error(`Path not found: ${at}`);
+			stopped(signal);
+			if (!(await ops.stat(at)).isDirectory()) throw new Error(`Not a directory: ${at}`);
+			let names;
+			try { names = await ops.readdir(at); } catch (error) { throw new Error(`Cannot read directory: ${error.message}`); }
+			const limit = Math.max(1, Math.floor(args.limit ?? 500)), listed = [];
+			let more = false;
+			for (const name of (await inSerum("order", { names }, cwd, signal)).names) {
+				stopped(signal);
+				if (listed.length >= limit) { more = true; break; }
+				try { listed.push((await ops.stat(path.join(at, name))).isDirectory() ? `${name}/` : name); } catch {}
+			}
+			if (listed.length === 0) return plain("(empty directory)");
+			const cut = own.truncateHead(listed.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }), said = [], details = {};
+			if (more) { said.push(`${limit} entries limit reached. Use limit=${limit * 2} for more`); details.entryLimitReached = limit; }
+			if (cut.truncated) { said.push("50.0KB limit reached"); details.truncation = cut; }
+			return notices(cut.content, said, details);
+		},
+		bash: ({ operations: ops, commandPrefix, shellPath, exposeSessionEnvironment = true, spawnHook } = {}) => async ({ command, timeout }, cwd, signal, onUpdate, ctx) => {
+			const env = { ...process.env };
+			for (const name of ["SESSION_ID", "SESSION_FILE", "PROVIDER", "MODEL", "REASONING_LEVEL"]) delete env[`SERUM_${name}`];
+			if (exposeSessionEnvironment && ctx) {
+				env.SERUM_SESSION_ID = ctx.sessionManager.getSessionId();
+				const file = ctx.sessionManager.getSessionFile();
+				if (file) env.SERUM_SESSION_FILE = file;
+				if (ctx.model) { env.SERUM_PROVIDER = ctx.model.provider; env.SERUM_MODEL = ctx.model.id; }
+				if (ctx.thinkingLevel) env.SERUM_REASONING_LEVEL = ctx.thinkingLevel;
+			}
+			let run = { command: commandPrefix ? `${commandPrefix}\n${command}` : command, cwd, env };
+			if (spawnHook) run = spawnHook(run);
+			if (!ops) return inSerum("bash", { command: run.command, timeout }, run.cwd, signal, { env: run.env, shellPath }, onUpdate);
+			return byOthers(ops, run, timeout, signal, onUpdate);
+		},
+	};
+
+	// --- A command that an extension runs: what it printed so far (pi `core/tools/output-accumulator.ts`)
+	const MOST = 50 * 1024, LINES = 2000, KEPT = MOST * 2, WHOLE = 1024 * 1024;
+	const size = (value) => Buffer.byteLength(value, "utf-8");
+	const isInside = (byte) => (byte & 0xc0) === 0x80;
+	// How many of `bytes` come before a character that is cut off at the end.
+	const complete = (bytes) => {
+		for (let back = 1; back <= Math.min(3, bytes.length); back++) {
+			const byte = bytes[bytes.length - back];
+			if (byte >= 0xc0) return (byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : 2) > back ? bytes.length - back : bytes.length;
+			if (byte < 0x80) break;
+		}
+		return bytes.length;
+	};
+	const collected = () => {
+		let raw = [], rawBytes = 0, pending = Buffer.alloc(0), tail = "", tailBytes = 0, isWhole = true, bytes = 0, ended = 0, open = 0, file;
+		const lines = () => ended + (open > 0 ? 1 : 0);
+		const isLong = () => rawBytes > MOST || bytes > MOST || lines() > LINES;
+		const save = (data) => {
+			if (file?.error) return;
+			try {
+				if (!file) { file = { path: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "serum-bash-")), "output.log") }; fs.writeFileSync(file.path, Buffer.concat(raw), { mode: 0o600 }); raw = []; }
+				if (data) fs.appendFileSync(file.path, data);
+			} catch (error) { file = { error: error.message }; }
+		};
+		const addText = (added) => {
+			if (!added) return;
+			bytes += size(added);
+			tail += added;
+			tailBytes += size(added);
+			if (tailBytes > KEPT * 2) {
+				const all = Buffer.from(tail);
+				let start = all.length - KEPT;
+				while (start < all.length && isInside(all[start])) start++;
+				isWhole = all[start - 1] === 10;
+				tail = all.subarray(start).toString();
+				tailBytes = size(tail);
+			}
+			const last = added.lastIndexOf("\n");
+			ended += added.split("\n").length - 1;
+			open = last < 0 ? open + size(added) : size(added.slice(last + 1));
+		};
+		const kept = () => { const first = isWhole ? "" : tail.slice(tail.indexOf("\n") + 1); return isWhole || !first.trim() ? tail : first; };
+		return {
+			add(data) {
+				data = Buffer.from(data);
+				rawBytes += data.length;
+				const all = Buffer.concat([pending, data]), whole = complete(all);
+				pending = all.subarray(whole);
+				addText(all.subarray(0, whole).toString());
+				if (file || isLong()) save(data); else raw.push(data);
+				if (file && raw.length) raw = [];
+			},
+			end() { addText(pending.toString()); pending = Buffer.alloc(0); if (isLong() && !file) save(); },
+			look() {
+				const cut = own.truncateTail(kept()), truncated = lines() > LINES || bytes > MOST;
+				if (truncated && !file) save();
+				return { text: cut.content, file, cut: { ...cut, truncated, truncatedBy: truncated ? cut.truncatedBy ?? (bytes > MOST ? "bytes" : "lines") : null, totalLines: lines(), totalBytes: bytes } };
+			},
+			openLine: () => open,
+			// All of it for a script, or both ends.
+			all() {
+				if (!file) return { output: Buffer.concat(raw).toString(), truncated: false };
+				if (file.error) { const left = kept(), missing = bytes - size(left); return missing ? { output: `[... ${missing} bytes omitted ...]\n\n${left}`, truncated: true } : { output: left, truncated: false }; }
+				const data = fs.readFileSync(file.path);
+				if (data.length <= WHOLE) return { output: data.toString(), truncated: false };
+				const half = WHOLE / 2, head = data.subarray(0, half);
+				let start = data.length - half;
+				while (isInside(data[start])) start++;
+				return { output: `${head.subarray(0, complete(head)).toString()}\n\n[... ${data.length - WHOLE} bytes omitted ...]\n\n${data.subarray(start).toString()}`, truncated: true };
+			},
+		};
+	};
+	const fileDetails = (file) => file?.error ? { fullOutputError: file.error } : file ? { fullOutputPath: file.path } : {};
+	const withStatus = (output, status) => `${output ? `${output}\n\n` : ""}${status}`;
+	const byOthers = async (ops, run, timeout, signal, onUpdate) => {
+		const output = collected(), began = Date.now();
+		let over = false, isNew = false, last = 0, later;
+		const tell = () => {
+			clearTimeout(later);
+			later = undefined;
+			if (!onUpdate || !isNew) return;
+			isNew = false;
+			last = Date.now();
+			const { text: content, cut, file } = output.look();
+			onUpdate({ content: [{ type: "text", text: content }], details: { truncation: cut.truncated ? cut : undefined, ...(cut.truncated && fileDetails(file)) } });
+		};
+		const onData = (data) => {
+			if (over) return;
+			output.add(data);
+			if (!onUpdate) return;
+			isNew = true;
+			const left = 100 - (Date.now() - last);
+			if (left <= 0) tell(); else later ??= setTimeout(tell, left);
+		};
+		const finish = (empty) => {
+			over = true;
+			output.end();
+			tell();
+			const { text: content, cut, file } = output.look();
+			if (!cut.truncated) return { shown: content || empty, file };
+			const first = cut.totalLines - cut.outputLines + 1, rest = file.error ? `Could not save the full output: ${file.error}` : `Full output: ${file.path}`;
+			const what = cut.lastLinePartial ? `Showing last ${own.formatSize(cut.outputBytes)} of line ${first} (line is ${own.formatSize(output.openLine())})`
+				: `Showing lines ${first}-${cut.totalLines} of ${cut.totalLines}${cut.truncatedBy === "lines" ? "" : " (50.0KB limit)"}`;
+			return { shown: `${content || empty}\n\n[${what}. ${rest}]`, file, details: { truncation: cut, ...fileDetails(file) } };
+		};
+		onUpdate?.({ content: [], details: undefined });
+		let exitCode;
+		try { ({ exitCode } = await ops.exec(run.command, run.cwd, { onData, signal, timeout, env: run.env })); }
+		catch (error) {
+			const { shown } = finish("");
+			if (error instanceof Error && error.message === "aborted") throw new Error(withStatus(shown, "Command aborted"));
+			if (error instanceof Error && error.message.startsWith("timeout:")) {
+				const { shellExit } = error;
+				throw new Error(withStatus(shown, `Command timed out after ${error.message.split(":")[1]} seconds${shellExit ? `. The shell exited with code ${shellExit.exitCode} after ${shellExit.afterSeconds} seconds, but background processes it started kept writing output until the timeout.` : ""}`));
+			}
+			throw error;
+		}
+		const { shown, details, file } = finish("(no output)");
+		if (exitCode === null) throw new Error(withStatus(shown, "Command terminated without an exit code"));
+		const all = output.all(), { fullOutputPath, fullOutputError } = all.truncated ? fileDetails(file) : {};
+		const structuredContent = {
+			...all, ...(fullOutputPath && { full_output_path: fullOutputPath }), ...(fullOutputError && { full_output_error: fullOutputError }),
+			exit_code: exitCode, wall_time_seconds: Math.round((Date.now() - began) / 100) / 10,
+		};
+		if (exitCode === 0) return { ...plain(shown, details), structuredContent };
+		return { ...plain(withStatus(shown, `Command exited with code ${exitCode}`), details), structuredContent, isError: true };
+	};
+
+	const createLocalBashOperations = ({ shellPath } = {}) => ({
+		async exec(command, cwd, { onData, signal, timeout, env }) {
+			if (signal?.aborted) throw new Error("aborted");
+			const answer = await ask("shell", { options: { command, cwd, timeout, ...here(), env: env ?? { ...process.env }, shellPath } }, [signal], (data) => onData(Buffer.from(data, "base64")));
+			if (answer?.why !== undefined || !answer) throw Object.assign(new Error(signal?.aborted ? "aborted" : answer?.why ?? "Its result doesn't fit"), answer?.shellExit && { shellExit: answer.shellExit });
+			return { exitCode: answer.exitCode };
+		},
+	});
+
+	// Some models send the edits as text, or a single one without a list.
+	const isEdit = (value) => typeof value === "object" && value !== null && typeof value.oldText === "string" && typeof value.newText === "string";
+	const prepareEdit = (input) => {
+		if (!input || typeof input !== "object") return input;
+		const args = { ...input };
+		if (typeof args.edits === "string") { try { const parsed = JSON.parse(args.edits); if (Array.isArray(parsed) || isEdit(parsed)) args.edits = parsed; } catch {} }
+		if (isEdit(args.edits)) args.edits = [args.edits];
+		if (!isEdit(args)) return args;
+		const { oldText, newText, ...rest } = args;
+		return { ...rest, edits: [...(Array.isArray(rest.edits) ? rest.edits : []), { oldText, newText }] };
+	};
+	const definition = (name) => (cwd, options) => {
+		const run = execute[name](options ?? {}), { promptGuidelines, ...told } = structuredClone(declared[name]);
+		return {
+			name, label: name, ...told, promptGuidelines: name === "bash" && options?.exposeSessionEnvironment === false ? undefined : promptGuidelines,
+			...(name === "edit" && { prepareArguments: prepareEdit }),
+			execute: async (_id, args, signal, onUpdate, ctx) => run(args, ctx?.cwd || cwd, signal, onUpdate, ctx),
+		};
+	};
+	const all = {}, made = {};
+	for (const name of Object.keys(declared)) {
+		const Name = name[0].toUpperCase() + name.slice(1), define = made[name] = definition(name);
+		all[`create${Name}ToolDefinition`] = define;
+		all[`create${Name}Tool`] = (cwd, options) => {
+			const { label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute, promptSnippet, promptGuidelines } = define(cwd, options);
+			// In pi, too, only this one brings its lines for the system prompt.
+			return { name, label, description, parameters, outputSchema, constrainedSampling, prepareArguments, executionMode, execute, ...(name === "bash" && { promptSnippet, promptGuidelines }) };
+		};
+	}
+	const several = (names) => (cwd, options) => names.map((name) => all[`create${name[0].toUpperCase()}${name.slice(1)}Tool`](cwd, options?.[name]));
+	Object.assign(all, { createCodingTools: several(["read", "bash", "edit", "write"]), createReadOnlyTools: several(["read", "grep", "find", "ls"]), createLocalBashOperations, withFileMutationQueue });
+
+	// --- node:events and node:child_process
+	class EventEmitter {
+		#heard = new Map();
+		on(name, run) { this.#heard.set(name, [...(this.#heard.get(name) ?? []), { run }]); return this; }
+		once(name, run) { this.#heard.set(name, [...(this.#heard.get(name) ?? []), { run, once: true }]); return this; }
+		off(name, run) {
+			const left = this.#heard.get(name) ?? [], at = left.findLastIndex((one) => one.run === run);
+			if (at >= 0) this.#heard.set(name, left.toSpliced(at, 1));
+			return this;
+		}
+		addListener(name, run) { return this.on(name, run); }
+		removeListener(name, run) { return this.off(name, run); }
+		removeAllListeners(name) { if (name === undefined) this.#heard.clear(); else this.#heard.delete(name); return this; }
+		listenerCount(name) { return (this.#heard.get(name) ?? []).length; }
+		setMaxListeners() { return this; }
+		emit(name, ...args) {
+			const all = this.#heard.get(name) ?? [];
+			if (name === "error" && all.length === 0) throw args[0];
+			for (const one of all) { if (one.once) this.#heard.set(name, this.#heard.get(name).filter((other) => other !== one)); one.run.apply(this, args); }
+			return all.length > 0;
+		}
+	}
+	// What one throws that hears of something is told like anything else that goes wrong beside a call.
+	const tell = (what, ...rest) => { try { what.emit(...rest); } catch (error) { trouble(error); } };
+	class Output extends EventEmitter {
+		#early = [];
+		#encoding;
+		#left = Buffer.alloc(0);
+		#isOver = false;
+		on(name, run) { super.on(name, run); if (name === "data") queueMicrotask(() => { for (const data of this.#early.splice(0)) tell(this, "data", data); }); return this; }
+		setEncoding(encoding) { this.#encoding = encoding; return this; }
+		resume() { return this; }
+		destroy() { this.removeAllListeners(); return this; }
+		give(data) {
+			let out = data;
+			if (this.#encoding) {
+				const all = Buffer.concat([this.#left, data]), whole = /^utf-?8$/i.test(this.#encoding) ? complete(all) : all.length;
+				this.#left = all.subarray(whole);
+				out = all.subarray(0, whole).toString(this.#encoding);
+			}
+			if (out.length === 0) return;
+			if (this.listenerCount("data") > 0 && this.#early.length === 0) tell(this, "data", out); else this.#early.push(out);
+		}
+		end() {
+			if (this.#left.length && this.#encoding) this.#early.push(this.#left.toString(this.#encoding));
+			if (this.listenerCount("data") > 0) for (const data of this.#early.splice(0)) tell(this, "data", data);
+			this.#isOver = true;
+			tell(this, "end");
+			tell(this, "close");
+		}
+		async *[Symbol.asyncIterator]() {
+			for (;;) {
+				while (this.#early.length) yield this.#early.shift();
+				if (this.#isOver) return;
+				await new Promise((resolve) => { const look = setInterval(() => { if (this.#early.length || this.#isOver) { clearInterval(look); resolve(); } }, 5); });
+			}
+		}
+	}
+	const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGABRT: 6, SIGKILL: 9, SIGUSR1: platformIs("darwin") ? 30 : 10, SIGUSR2: platformIs("darwin") ? 31 : 12, SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15 };
+	function platformIs(name) { return process.platform === name; }
+	const signalName = (code) => Object.keys(SIGNALS).find((name) => SIGNALS[name] === code) ?? `SIG${code}`;
+	class ChildProcess extends EventEmitter {
+		exitCode = null;
+		signalCode = null;
+		killed = false;
+		stdout = null;
+		stderr = null;
+		stdin = null;
+		kill(signal = "SIGTERM") {
+			const number = typeof signal === "number" ? signal : SIGNALS[signal];
+			if (number === undefined) throw Object.assign(new TypeError(`Unknown signal: ${signal}`), { code: "ERR_UNKNOWN_SIGNAL" });
+			if (this.exitCode !== null || this.signalCode !== null) return false;
+			if (number !== 0) this.killed = true;
+			this.sends(number);
+			return true;
+		}
+		ref() {}
+		unref() {}
+	}
+	const spawn = (command, args, options) => {
+		if (!Array.isArray(args)) { options = args ?? options; args = []; }
+		const { cwd, env, stdio = "pipe", shell, detached = false, signal, timeout, killSignal = "SIGTERM" } = options ?? {};
+		const [input, out, err] = typeof stdio === "string" ? [stdio, stdio, stdio] : [stdio[0] ?? "pipe", stdio[1] ?? "pipe", stdio[2] ?? "pipe"];
+		for (const way of [input, out, err]) if (!["pipe", "ignore", "inherit"].includes(way)) throw new Error("Serum can't connect a program to a file or another stream yet");
+		const child = new ChildProcess(), typed = [], later = [];
+		child.spawnfile = command;
+		child.spawnargs = [command, ...args];
+		if (out === "pipe") child.stdout = new Output();
+		if (err === "pipe") child.stderr = new Output();
+		let id, isClosed = input !== "pipe", isRunning = false, isStopped = !!signal?.aborted;
+		const send = (what) => { if (isRunning) program.tell(id, what); else later.push(what); };
+		child.sends = (number) => send({ signal: number });
+		if (input === "pipe") {
+			child.stdin = Object.assign(new EventEmitter(), {
+				write(data, encoding, done) { send({ write: Buffer.from(data, typeof encoding === "string" ? encoding : undefined).toString("base64") }); (typeof encoding === "function" ? encoding : done)?.(); return true; },
+				end(data, encoding) { if (isClosed) return this; if (data !== undefined && typeof data !== "function") this.write(data, encoding); isClosed = true; send({ close: true }); queueMicrotask(() => tell(this, "finish")); return this; },
+				destroy() { return this.end(); },
+			});
+		}
+		const begin = async () => {
+			const line = shell ? [command, ...args].join(" ") : undefined;
+			const started = program.start({
+				command: shell ? (typeof shell === "string" ? shell : "/bin/sh") : command, args: shell ? ["-c", line] : args.map(String), cwd: cwd === undefined ? process.cwd() : place(typeof cwd === "string" ? cwd : url.fileURLToPath(cwd), process.cwd()),
+				env: Object.entries(env ?? { ...process.env }).filter(([, value]) => value !== undefined).map(([name, value]) => `${name}=${value}`), input: input === "pipe", detached,
+			}, (partial) => {
+				if (partial.id !== undefined) {
+					id = partial.id;
+					child.pid = partial.pid;
+					isRunning = true;
+					tell(child, "spawn");
+					for (const what of later.splice(0)) send(what);
+					if (isStopped) stop();
+				}
+				if (partial.out) child.stdout?.give(Buffer.from(partial.out, "base64"));
+				if (partial.err) child.stderr?.give(Buffer.from(partial.err, "base64"));
+				if (partial.exit) finish(partial.exit);
+			});
+			const ended = await started.ended;
+			clearTimeout(limit);
+			signal?.removeEventListener("abort", stop);
+			if (ended?.why !== undefined || !ended) {
+				const code = ended?.code ?? "UNKNOWN";
+				tell(child, "error", Object.assign(new Error(ended?.why ?? "Its output doesn't fit"), { code, errno: code, syscall: `spawn ${command}`, path: command, spawnargs: args }));
+				return;
+			}
+			child.stdout?.end();
+			child.stderr?.end();
+			tell(child, "close", child.exitCode, child.signalCode);
+		};
+		const finish = ({ code, signal: number }) => {
+			if (number) child.signalCode = signalName(number); else child.exitCode = code;
+			tell(child, "exit", child.exitCode, child.signalCode);
+		};
+		// A program is there before it's stopped, as in Node.
+		const stop = () => { if (!isRunning) { isStopped = true; return; } child.kill(killSignal); tell(child, "error", Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" })); };
+		signal?.addEventListener("abort", stop, { once: true });
+		const limit = timeout > 0 ? setTimeout(() => child.kill(killSignal), timeout) : undefined;
+		void begin();
+		return child;
+	};
+	const execFile = (file, args, options, done) => {
+		if (!Array.isArray(args)) [args, options, done] = [[], args, options];
+		if (typeof options === "function") [options, done] = [undefined, options];
+		const { encoding = "utf8", maxBuffer = 1024 * 1024, ...rest } = options ?? {}, child = spawn(file, args, { ...rest, stdio: "pipe" }), parts = { stdout: [], stderr: [] };
+		const command = [file, ...args].join(" ");
+		let failed;
+		const whole = (name) => { const data = Buffer.concat(parts[name]); return encoding === "buffer" || encoding === null ? data : data.toString(encoding); };
+		for (const name of ["stdout", "stderr"]) {
+			let bytes = 0;
+			child[name].on("data", (data) => {
+				bytes += data.length;
+				if (!failed) parts[name].push(data.subarray(0, Math.max(0, data.length - Math.max(0, bytes - maxBuffer))));
+				if (bytes > maxBuffer && !failed) { failed = Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }); child.kill(); }
+			});
+		}
+		child.on("error", (error) => { if (failed) return; failed = error; if (child.pid === undefined) done?.(Object.assign(error, { cmd: command }), "", ""); });
+		child.on("close", (code, signal) => {
+			if (!failed && (code !== 0 || signal)) failed = Object.assign(new Error(`Command failed: ${rest.shell ? file : command}\n${whole("stderr")}`), { code, killed: child.killed, signal, cmd: rest.shell ? file : command });
+			if (failed) failed.cmd ??= command;
+			done?.(failed ?? null, whole("stdout"), whole("stderr"));
+		});
+		return child;
+	};
+	const exec = (command, options, done) => typeof options === "function" ? execFile(command, [], { shell: true }, options) : execFile(command, [], { shell: true, ...options }, done);
+	// What `util.promisify` makes of them.
+	const promised = (run) => (...args) => {
+		let child;
+		const result = new Promise((resolve, reject) => { child = run(...args, (error, stdout, stderr) => error ? reject(Object.assign(error, { stdout, stderr })) : resolve({ stdout, stderr })); });
+		return Object.assign(result, { child });
+	};
+	const custom = Symbol.for("nodejs.util.promisify.custom");
+	for (const run of [exec, execFile]) Object.defineProperty(run, custom, { value: promised(run) });
+	const promisify = (run) => run[custom] ?? ((...args) => new Promise((resolve, reject) => run(...args, (error, value) => error ? reject(error) : resolve(value))));
+	promisify.custom = custom;
+	EventEmitter.EventEmitter = EventEmitter;
+	// --- Files and lines as they come. A file is read at once, and given from there.
+	fs.createReadStream = (file, options) => {
+		const { encoding, start = 0, end } = typeof options === "string" ? { encoding: options } : options ?? {}, stream = new Output();
+		stream.path = file;
+		if (encoding) stream.setEncoding(encoding);
+		fs.readFile(file, (error, data) => {
+			if (error) { tell(stream, "error", error); return tell(stream, "close"); }
+			tell(stream, "open");
+			stream.give(data.subarray(start, end === undefined ? undefined : end + 1));
+			stream.end();
+		});
+		return stream;
+	};
+	// --- Files that somebody else changes. Serum looks at them again and again.
+	const look = (at, call) => {
+		try {
+			const one = fs.statSync(at), seen = { stats: one, mark: [one.mtimeMs, one.size, one.ino].join(), inside: new Map() };
+			if (one.isDirectory()) for (const name of fs.readdirSync(at)) { try { const { mtimeMs, size, ino } = fs.statSync(path.join(at, name)); seen.inside.set(name, [mtimeMs, size, ino].join()); } catch { seen.inside.set(name, ""); } }
+			return seen;
+		} catch (error) {
+			if (!call) return undefined;
+			throw Object.assign(error, { syscall: call, message: error.message.replace(/, \w+ /, `, ${call} `) });
+		}
+	};
+	fs.watch = (file, options, heard) => {
+		if (typeof options === "function") [options, heard] = [undefined, options];
+		const at = place(file instanceof URL ? url.fileURLToPath(file) : String(file), process.cwd()), watcher = new EventEmitter(), signal = options?.signal;
+		let before = look(at, "watch");
+		const own = path.basename(at), isFolder = before.stats.isDirectory();
+		if (heard) watcher.on("change", heard);
+		const ticks = setInterval(() => {
+			const now = look(at), said = (type, name) => tell(watcher, "change", type, name);
+			if (!isFolder) { if (!now !== !before) said("rename", own); else if (now && now.mark !== before.mark) said("change", own); }
+			else {
+				const [old, all] = [before?.inside ?? new Map(), now?.inside ?? new Map()];
+				for (const name of new Set([...old.keys(), ...all.keys()])) if (old.has(name) !== all.has(name)) said("rename", name); else if (old.get(name) !== all.get(name)) said("change", name);
+			}
+			before = now;
+		}, 100);
+		if (options?.persistent === false) ticks.unref();
+		let isClosed = false;
+		const close = () => { if (isClosed) return; isClosed = true; clearInterval(ticks); signal?.removeEventListener("abort", close); queueMicrotask(() => tell(watcher, "close")); };
+		if (signal?.aborted) close(); else signal?.addEventListener("abort", close, { once: true });
+		return Object.assign(watcher, { close, ref() { ticks.ref(); return watcher; }, unref() { ticks.unref(); return watcher; } });
+	};
+	const watched = new Map(), nothing = () => Object.assign(Object.create(Object.getPrototypeOf(fs.statSync("/"))), { mtimeMs: 0, ctimeMs: 0, size: 0, ino: 0, mode: 0 });
+	fs.watchFile = (file, options, heard) => {
+		if (typeof options === "function") [options, heard] = [undefined, options];
+		const at = place(String(file), process.cwd()), one = watched.get(at) ?? { before: look(at), all: [] };
+		one.all.push(heard);
+		if (one.ticks) return;
+		one.ticks = setInterval(() => {
+			const now = look(at);
+			if (now?.mark !== one.before?.mark) for (const run of [...one.all]) { try { run(now?.stats ?? nothing(), one.before?.stats ?? nothing()); } catch (error) { trouble(error); } }
+			one.before = now;
+		}, options?.interval ?? 5007);
+		if (options?.persistent === false) one.ticks.unref();
+		watched.set(at, one);
+	};
+	fs.unwatchFile = (file, heard) => {
+		const at = place(String(file), process.cwd()), one = watched.get(at);
+		if (!one) return;
+		one.all = heard ? one.all.filter((run) => run !== heard) : [];
+		if (one.all.length === 0) { clearInterval(one.ticks); watched.delete(at); }
+	};
+
+	// --- What a program writes. `out(name, text)` brings it to the terminal, or beside the answers when they have the output.
+	const stream = (name, fd) => Object.assign(new EventEmitter(), {
+		fd, writable: true,
+		write(data, encoding, done) { out(name, typeof data === "string" ? data : Buffer.from(data).toString("utf8")); const then = typeof encoding === "function" ? encoding : done; if (then) queueMicrotask(() => then()); return true; },
+		end(data, encoding, done) { if (data !== undefined && typeof data !== "function") this.write(data); const then = [data, encoding, done].find((one) => typeof one === "function"); if (then) queueMicrotask(() => then()); return this; },
+		cork() {}, uncork() {},
+		hasColors: () => true, getColorDepth: () => 24, getWindowSize() { return [this.columns, this.rows]; },
+	});
+	for (const [name, fd] of [["stdout", 1], ["stderr", 2]]) {
+		const one = stream(name, fd);
+		// Which kind of run it is gets known later.
+		Object.defineProperties(one, { isTTY: { get: () => screen() && true }, columns: { get: () => screen()?.columns }, rows: { get: () => screen()?.rows } });
+		process[name] = one;
+	}
+
+	class Interface extends EventEmitter {
+		#lines = [];
+		#isOver = false;
+		#trouble;
+		constructor({ input }) {
+			super();
+			if (!input?.on) throw new Error("Serum can only read lines from a file or a program yet");
+			let rest = "";
+			input.setEncoding?.("utf8");
+			input.on("data", (data) => {
+				const parts = (rest + data).split(/\r\n|\n|\r(?!$)/);
+				rest = parts.pop();
+				for (const line of parts) this.#give(line);
+			});
+			input.on("error", (error) => { this.#trouble = error; this.#isOver = true; });
+			input.on("end", () => { if (rest) this.#give(rest.replace(/\r$/, "")); this.close(); });
+		}
+		#give(line) { if (this.#isOver) return; if (this.listenerCount("line") > 0) tell(this, "line", line); else this.#lines.push(line); }
+		on(name, run) { super.on(name, run); if (name === "line") for (const line of this.#lines.splice(0)) tell(this, "line", line); return this; }
+		close() { if (this.#isOver) return; this.#isOver = true; tell(this, "close"); }
+		async *[Symbol.asyncIterator]() {
+			for (;;) {
+				while (this.#lines.length) yield this.#lines.shift();
+				if (this.#trouble) throw this.#trouble;
+				if (this.#isOver) return;
+				await new Promise((resolve) => { const look = setInterval(() => { if (this.#lines.length || this.#isOver) { clearInterval(look); resolve(); } }, 5); });
+			}
+		}
+	}
+	const readline = { Interface, createInterface: (input, output) => new Interface(input?.input ? input : { input, output }) };
+	return { all, modules: { readline, child_process: { spawn, exec, execFile, ChildProcess }, events: Object.assign(EventEmitter, { __esModule: true, default: EventEmitter }), util: { promisify, TextEncoder, TextDecoder } } };
+};
+"##

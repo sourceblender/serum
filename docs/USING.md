@@ -43,7 +43,9 @@ serum "find the failing test" "now fix it"
 `@` puts a file or picture in front of the first message. every further message waits for the answer to the one before.
 a message that starts with a dash goes after `--`.
 
-0.1.0 doesn't know this yet. there it's `serum chat` and `serum run "..."`, and both still work.
+this page follows `main`, which is a little ahead of the newest release. 0.2.0 doesn't know these yet: `/hotkeys`, the regular screen
+mode, `/tree` and `/compact` while it answers, Ctrl+V on X11 without `xclip` or `xsel`, a container or another machine for serum's
+own tools, and `node:child_process` in extensions. its `/settings` has fewer settings, too. the rest go in `settings.json`.
 
 ## ask for something and get out
 
@@ -87,17 +89,23 @@ serum "find the failing test and fix it"
 ```
 
 Enter sends the prompt. Shift+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
-xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there.
+xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there. So does Apple's
+Terminal, but there Serum asks macOS whether Shift is held, so Shift+Enter works. It doesn't over SSH.
 
 you can go on typing while an answer is being given. Enter then steers it: the model gets your message with its next request,
 after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
-Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Commands, such as `/model`, and `!commands` have to
-wait until the answer is done. What you send while extensions are still starting goes out once they have.
+Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). `/tree` shows the conversation so far, and choosing a
+place in it stops the answer. `/compact` stops the answer, keeps what there is of it, and sums up. What you send during a summary
+goes out after it. `!commands` run at once, below the answer.
+Other commands, such as `/model`, have to wait until the answer is done. What you send while extensions are still starting goes out once they have.
 
 Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
-With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close. Ctrl+D closes, too, when the
+With no answer running, Ctrl+C clears the draft. Press it twice within half a second to close, also during an answer. Ctrl+D closes, too, when the
 editor is empty. Esc twice within half a second in the empty editor opens `/tree`. `"doubleEscapeAction"` in `settings.json`
 makes that `"fork"` or `"none"`.
+
+`/hotkeys` lists all keyboard shortcuts, with the keys from your `keybindings.json` and those of your extensions.
+Questions, sign-in and the session tree follow that file as well, and the lines on screen name your keys.
 
 Ctrl+G opens what you are writing in an editor of your own: `"externalEditor"` in `settings.json`, such as `"code --wait"`, then
 `$VISUAL`, `$EDITOR`, and `nano` (Notepad on Windows). Save and close it to go on with the text. Ctrl+Z suspends Serum, and the
@@ -109,6 +117,8 @@ shell's `fg` brings it back. Native Windows can't do that.
 | `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
 | `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
 | `Alt+Up` | put the messages that wait back into the editor |
+| `Ctrl+T` | show or hide what the model thinks. A click does that for one thought |
+| `Ctrl+O` | open or fold what tools returned, summaries and skills. A click does that for one of them |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
@@ -118,6 +128,11 @@ all of a long output.
 
 Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
 With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
+
+The chat takes the whole screen. `serum --tui-mode regular` leaves it in the terminal's own screen instead, below what was there. Then the
+terminal scrolls, selects and searches, and the mouse is the terminal's too, so you choose things with the keyboard.
+`"tuiMode": "regular"` in your settings does it every time, and "TUI mode" in `/settings` changes it while you talk.
+
 Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
@@ -184,7 +199,8 @@ and Alt+Up/Down changes the order. Esc applies a changed choice to this conversa
 and leaves an unchanged choice alone.
 Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
 conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
-only matching models.
+only matching models. The list opens with the models Serum knows and takes newer
+ones in while you look. What you changed stays.
 
 The two lines at the bottom show the folder, its git branch and the session's name, and then what the session
 has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how much of the last prompt came from
@@ -200,7 +216,10 @@ spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pa
 `/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
 the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
 
-While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+On Linux, copying needs `wl-clipboard` on Wayland, and `xclip` or `xsel` on X11. Pasting on X11 works without them.
+
+While serum waits for you to sign in somewhere, Ctrl+X copies the address. if it shows a code instead, Enter opens the page
+and copies the code. both stay on the screen, in case you'd rather type it into your phone.
 
 ### branch a conversation
 
@@ -264,6 +283,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
+| `tuiMode` | `"regular"` keeps the chat in the terminal's own screen, with its scrollback. `--tui-mode` goes first | `fullscreen` |
 | `outputPad` | `0` lets the conversation begin in the first column, `1` leaves one free on both sides | `1` |
 | `markdown.codeBlockIndent` | what stands before every line of a code block | two spaces |
 | `markdown.showLinkUrls` | `true` shows where a link leads, even if you can click it | `false` |
@@ -278,10 +298,13 @@ to have another set in every conversation, put it in your settings, below. the f
 | `markdown.mermaid` | when Mermaid code blocks are drawn as diagrams: `"streaming"` from their first lines on, `"final"` once the reply is complete, `"off"` never. `/settings` has it as "Mermaid diagrams" | `"streaming"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
+| `terminal.clearOnShrink` | in the regular mode, writes everything again when something gets shorter, so no empty rows stay below. `PI_CLEAR_ON_SHRINK=1` does the same, and the setting goes first | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `notices.cacheMisses` | tells you under a reply when much of the conversation was paid for again instead of read from the provider's cache, with what likely caused it: another model, or a long break | `false` |
+| `cacheWarming` | asks the provider for one more word before it forgets your conversation, when that costs less than sending it all again. `streaming` does it while a tool takes long, `idle` also for up to half an hour after the answer, and `off` never. a project can't change it | `idle` |
+| `notices.cacheWarming` | says what that cost | `false` |
 | `notices.compactionCosts` | tells you under a summary of the conversation or of a branch what it cost | `false` |
 | `notices.reasoningDrops` | tells you when Anthropic or OpenAI left earlier reasoning out of a request, and why | `false` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -302,6 +325,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+| `httpProxy` | the [proxy](#go-through-a-proxy), where `HTTP_PROXY` or `HTTPS_PROXY` isn't set. only your own settings count, not a project's | none |
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as `terminal.hyperlinks` and `terminal.trueColor` for one time, with `1`, `0` or
 `auto`. `PI_IMAGE_PROTOCOL` does it for `terminal.images`, with `kitty`, `iterm2`, `none` or `auto`. the settings go first.
@@ -317,8 +341,32 @@ a terminal can also bring your session back after it restarts, if it gives serum
 with the flags you typed for tools, extensions, skills and instructions. leaving the chat takes the command back. programs that serum
 starts never see the token.
 
+most of these are in `/settings` too. what you change there counts as soon as you close it.
+
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## go through a proxy
+
+serum goes by the same variables as most programs:
+
+```sh
+export HTTPS_PROXY=http://proxy.corp.example:3128
+export NO_PROXY=localhost,.corp.example
+```
+
+`HTTP_PROXY` is for addresses that start with `http://`, and for `https://` too if there's no `HTTPS_PROXY`. a login goes in the
+address: `http://name:password@proxy.corp.example:3128`. to have it without the variables, put `"httpProxy"` in your settings.
+
+`NO_PROXY` lists what serum reaches directly: a name with everything under it, `*.name` for only what's under it, `name:port`, or
+`*` for everything. if your models run on this machine, put `localhost` and `127.0.0.1` there.
+
+without a proxy, serum keeps requests away from private networks unless you allow them there. behind one it can't: the proxy picks
+the address and doesn't say which. `https://` only proves the server's name. so without that permission serum still refuses plain
+`http://` names and names like `localhost` or `box`, but the proxy decides where the others lead.
+
+models, sign-ins, model lists, updates and MCP servers all go that way, and the programs serum starts get the variables as well.
+SOCKS proxies and proxies with an `https://` address don't work, and serum tells you.
 
 ## pick its colors
 
@@ -442,8 +490,9 @@ serum -p "/words notes.txt"
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
 
 `--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
-yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
-give your agent instructions without asking you first.
+yours at home. a project can have its own in `.serum/skills`, `.serum/prompts` and `.agents/skills`. serum loads those once you
+[trust the project](#trust-a-project), because a stranger's repo shouldn't get to give your agent instructions without asking
+you first.
 
 ## give it a tool of your own
 
@@ -475,6 +524,52 @@ serum -p -e dice.ts "roll a d20 for me"
 and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second Ctrl+C leaves the chat.
 
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
+
+it can be more than one file, too: import your other files (`./words.ts`), JSON, or a package from npm that you installed next to it.
+packages with native code don't work, and neither does WebAssembly. while an extension loads it can read files and run programs, but
+serum's own tools and models answer it from `session_start` on.
+
+an extension can run an agent of its own, too, with its own tools and prompt. `Agent` comes from pi's package, and `ctx.modelRegistry`
+gives it your models and keys:
+
+```ts
+import { Agent } from "@earendil-works/pi-agent-core";
+
+export default function (pi) {
+  pi.registerCommand("second-opinion", {
+    async handler(question, ctx) {
+      const agent = new Agent({
+        initialState: { systemPrompt: "You doubt everything.", model: ctx.model },
+        streamFn: (model, context, { signal }) => ctx.modelRegistry.streamSimple(model, context, { signal }),
+      });
+      await agent.prompt(question);
+      ctx.ui.notify(agent.state.messages.at(-1).content.map((part) => part.text ?? "").join(""));
+    },
+  });
+}
+```
+
+`node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
+take a second or more.
+
+an extension can ask the web with `fetch()`, also while it loads:
+
+```ts
+export default async function (pi) {
+  const answer = await fetch("http://localhost:1234/v1/models");
+  const { data } = await answer.json();
+  pi.registerProvider("local", {
+    baseUrl: "http://localhost:1234/v1", apiKey: "none", api: "openai-completions",
+    models: data.map(({ id }) => ({
+      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
+  });
+}
+```
+
+it goes [through your proxy](#go-through-a-proxy), like what serum sends itself. as in pi, an extension may reach any address, also on
+your own network and without encryption, and nobody asks you first. so only run extensions you trust.
 
 an extension can also watch what happens and step in. this one keeps your agent off production:
 
@@ -538,6 +633,25 @@ pi.on("user_bash", ({ command }) => {
 
 `exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
 doesn't run.
+
+serum's own tools can work somewhere else too: on another machine, in a container, in a zip file if you must. rebuild one with your own
+way to reach files or run commands, and keep the rest of it, the cutting, the numbers, the diffs:
+
+```ts
+import { createBashToolDefinition, createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  const there = { readFile: (path) => fetchFromServer(path), access: (path) => checkOnServer(path) };
+  pi.registerTool(createReadToolDefinition(process.cwd(), { operations: there }));
+  pi.registerTool(createBashToolDefinition(process.cwd(), {
+    spawnHook: ({ command, cwd, env }) => ({ command: `source ~/.nvm/nvm.sh\n${command}`, cwd, env: { ...env, CI: "1" } }),
+  }));
+}
+```
+
+a tool with the name of one of serum's takes its place. there's one for each: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`.
+pi's own [`ssh.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/ssh.ts) runs as it is:
+`serum -e ssh.ts --ssh you@server`. `spawn`, `exec` and `execFile` from `node:child_process` are there as well, if you'd rather do it all yourself.
 
 you can also switch tools at any other time, even from inside a tool:
 
@@ -894,6 +1008,10 @@ does a tool of yours ask a model? return what that took as `usage`, next to `con
 provider, model, usage })` is for what isn't part of a tool's result, such as an agent with a session of its own. both
 count in the session's totals.
 
+start timers, connections and programs in `session_start`, not at the top of your file, and stop them in `session_shutdown`. serum
+loads your extension for `serum --list-models` too, where no session ever comes. and each session loads it afresh, so don't count on
+what a variable held in the last one.
+
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
@@ -1115,7 +1233,7 @@ the reply is on stdout. thinking, warnings and errors are on stderr. so this doe
 serum -p --tools read "write release notes from CHANGELOG.md" > notes.md
 ```
 
-the prompt has to be an argument. serum doesn't read one from stdin.
+what you pipe in goes in front of the prompt, or is the prompt when there's no other.
 
 | Exit code | What happened |
 |---|---|
@@ -1178,7 +1296,7 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
 
-these change to another session, in the same `serum rpc`:
+these change to another session, in the same `serum --mode rpc`:
 
 | `type` | where you are then |
 | --- | --- |
@@ -1228,6 +1346,31 @@ serum --mode json "tidy up the imports" |
   jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
 ```
 
+## keep it in a box
+
+serum has no sandbox of its own, but it runs in a container. then it only reaches the folder you give it, and the network.
+Put this in a file named `Dockerfile.serum`:
+
+```dockerfile
+FROM debian:12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
+ENV PATH="/root/.local/bin:$PATH"
+WORKDIR /workspace
+ENTRYPOINT ["serum"]
+```
+
+Build it once, then start it in the folder you want to work on:
+
+```sh
+docker build -t serum -f Dockerfile.serum .
+docker run --rm -it -e ANTHROPIC_API_KEY -v "$PWD:/workspace" -v serum-home:/root/.serum/agent serum
+```
+
+`serum-home` keeps settings, keys and sessions for the next time. What serum changes in `/workspace` changes in your folder
+too: that's the point, and the risk. Don't mount your own `~/.serum/agent` unless the container may have your keys.
+For a newer serum, build again with `--no-cache`.
+
 ## keep it fresh
 
 ```sh
@@ -1239,6 +1382,16 @@ that fails you keep the one you have. a chat that's open carries on with the old
 
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
+
+if something else installs serum for you, let `serum update` run that:
+
+```sh
+export SERUM_SELF_UPDATE_COMMAND="my-wrapper upgrade serum@{version}"
+```
+
+it runs when there's a newer release. `{packageName}`, `{version}` and `{installSpec}` (`serum@` and the version) are filled in,
+and it's split at spaces. for words with spaces in them use `selfUpdateCommand` in `~/.serum/agent/settings.json`, a list. a
+project's settings can't set it.
 
 `serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
 still asked.
@@ -1263,6 +1416,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `HTTP 401 from the provider` | the key is wrong or expired |
 | `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
+| text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
 | `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
 
 to stop a run, press Ctrl-C. the command it was running stops too.

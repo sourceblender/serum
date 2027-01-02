@@ -63,11 +63,15 @@ fn staged(command: str, steps: Vec<(str, Reply)>, mode: str = "tui") -> str need
                             },
                             .TimeLeft { id, seconds } => now = "$id: $seconds s",
                             .Expanded(all) => now = "expanded $all",
+                            .Commands(all) => {
+                                let ours = all.filter { one => one.completes }
+                                now = "commands ${std.text.join(ours.map { one => "${one.name}: ${one.about}" }, ", ")}"
+                            },
                             .PromptText(text) => now = "prompt $text",
                             .Typed(codes) => now = "typed ${codes.replace("\r", "enter").replace("\u{1b}", "escape")}",
                             .Suggest { id, before, force } => now = "suggest $id '$before' $force",
                             .Suggested { number, prefix, items, .. } => now = "suggested $number '$prefix' ${std.text.join(items.map { one => "${one.label}=${one.value}" }, " ")}",
-                            .Completed { before, after, goes_on } => now = "completed '$before' '$after' $goes_on",
+                            .Completed { number, before, after, goes_on } => now = "completed $number '$before' '$after' $goes_on",
                             .Edited { text, version } => now = "edited $version $text",
                             _ => (),
                         }
@@ -253,6 +257,28 @@ test "stage: an extension's own prompt edits what Serum has, and gives back what
     }
 }
 
+// Pi interactive-mode-paste.test.ts "between the default and a replacement editor", back to the default one.
+test "stage: Serum gets the whole text of a long paste in an extension's own prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let lines: Vec<str> = []
+        for i in 1..13 { lines.push("back to default $i") }
+        let pasted = std.text.join(lines, "\n")
+        let whole = "draft$pasted"
+        let _ = staged("/own_prompt", [
+            ("ours", .Yes),
+            ("prompt loud draft; theirs", key_news("\u{1b}[200~$pasted\u{1b}[201~")),
+            ("edited 1 $whole", .News("{}")),
+            // Serum says what it has now, which leaves the marker as it is.
+            ("prompt loud draft[paste #1 +12 lines]; theirs", ScreenFacts { text: whole.clone(), heard: 1, ..FACTS }.news()),
+            ("prompt loud draft[paste #1 +12 lines]; theirs", key_news("\r")),
+            ("edited 3 $whole", .News("{}")),
+            ("typed enter", .News("{}")),
+            ("prompt loud; theirs", closing_news()),
+            ("ours", .News("{}")),
+        ])
+    }
+}
+
 test "stage: a component says what it needs the user for, and the latest counts" {
     provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
         std.test.assert_eq_str("waits", staged("/waits", [
@@ -267,17 +293,74 @@ test "stage: an extension adds to what can be completed, and has what Serum know
     provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
         std.test.assert_eq_str("completes", staged("/completes", [
             ("ours", completion_news(1, "see #1", " now", false, false)),
-            ("suggested 1 '#1' 1=#1 12=#12", taking_news(1, "see #1", " now")),
-            ("completed 'see #12' ' now' false", completion_news(2, "$", "", false, false)),
+            ("suggested 1 '#1' 1=#1 12=#12", taking_news(21, 1, 1, "see #1", " now")),
+            ("completed 21 'see #12' ' now' false", completion_news(2, "$", "", false, false)),
             ("suggested 2 '$' 1=$1 12=$12", completion_news(3, "only words", "", false, false)),
             ("suggested 3 '' ", completion_news(4, "a\n@sr", "", false, false)),
             ("suggest 1 'a\n@sr' false", suggestions_news(1, "@sr", [Suggestion { value: "@src/", label: "src/", trigger: "@" }, Suggestion { value: "@srt", label: "srt", trigger: "@" }])),
-            ("suggested 4 '@sr' SRC/=@src/ SRT=@srt", taking_news(0, "a\n@sr", "")),
-            ("completed 'a\nsrc/' '' true", completion_news(5, "sr", "", true, false)),
+            ("suggested 4 '@sr' SRC/=@src/ SRT=@srt", taking_news(24, 4, 0, "a\n@sr", "")),
+            ("completed 24 'a\nsrc/' '' true", completion_news(5, "sr", "", true, false)),
             // The only one is taken at once, as Tab does in pi.
             ("suggest 2 'sr' true", suggestions_news(2, "sr", [Suggestion { value: "src/", label: "src/" }])),
-            ("completed 'src/' '' false", .News("{}")),
+            ("completed 5 'src/' '' false", .News("{}")),
         ]), "")
+    }
+}
+
+/// pi `editor.test.ts` "awaits async slash command argument completions", "ignores invalid slash command argument completion
+/// results" and "does not show argument completions when command has no argument completer".
+test "stage: the extension of a command suggests what may follow its name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        std.test.assert_eq_str("arguments", staged("/skills", [
+            ("commands skills: Load skills, later: Came later", completion_news(1, "/skills s", "", false, false)),
+            ("suggested 1 's' skill-a=skill-a", taking_news(31, 1, 0, "/skills s", "")),
+            ("completed 31 '/skills skill-a' '' false", completion_news(2, "/skills x", "", false, false)),
+            ("suggested 2 '' ", completion_news(3, "/later s", "", false, false)),
+            ("suggested 3 '' ", completion_news(4, "/skills s", "", true, false)),
+            // Tab looks for files, and a command without suggestions is Serum's matter.
+            ("suggest 1 '/skills s' true", suggestions_news(1, "", [])),
+            ("suggested 4 '' ", completion_news(5, "/inline s", "", false, false)),
+            ("suggest 2 '/inline s' false", suggestions_news(2, "", [])),
+            ("suggested 5 '' ", .News("{}")),
+        ]), "")
+    }
+}
+
+test "stage: a suggestion is taken from the list that the user saw" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions([STAGED])
+        all.extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        let said: Vec<str> = []
+        let wrong = ""
+        for news in [completion_news(1, "/skills s", "", false, false), completion_news(2, "/skills sk", "", false, false), taking_news(3, 1, 0, "/skills s", ""), taking_news(4, 2, 0, "/skills sk", "")] {
+            all.extensions.reply(TO_SCENE, news)
+            for _ in 0..8 {
+                if all.extensions.vm is .Some(vm) { let _ = vm.look_in(mut wrong) }
+                for shown in all.extensions.shown() {
+                    if shown is .Suggested { number, .. } { said.push("list $number") }
+                    if shown is .Completed { number, before, .. } { said.push("$number $before") }
+                }
+                if !waited() { break }
+            }
+        }
+        std.test.assert_eq_str("said", std.text.join(said, ", "), "list 1, list 2, 4 /skills skill-a")
+    }
+}
+
+/// pi `editor.test.ts` on `@`: what was typed on for is not looked for.
+test "stage: files are looked for once the user stops typing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions([STAGED])
+        all.extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        for n in 1..=3 { all.extensions.reply(TO_SCENE, completion_news(n, "@sr"[..n], "", false, false)) }
+        let asked: Vec<str> = []
+        let wrong = ""
+        for _ in 0..40 {
+            if all.extensions.vm is .Some(vm) { let _ = vm.look_in(mut wrong) }
+            for shown in all.extensions.shown() { if shown is .Suggest { before, .. } { asked.push(before.clone()) } }
+            if !waited() { break }
+        }
+        std.test.assert_eq_str("asked", std.text.join(asked, ", "), "@sr")
     }
 }
 

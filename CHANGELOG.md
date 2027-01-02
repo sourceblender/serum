@@ -10,8 +10,95 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Changed
+
+- the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
+- CI checks the merged changelog against the base branch so new entries stay out of released versions.
+
 ### Added
 
+- The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
+- Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
+  account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
+- A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
+- Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
+  chosen shortcut while it works.
+- A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with. Signing in with
+  ChatGPT for it isn't there yet.
+- Claude works without a key on a server that has an identity, by workload identity federation.
+- Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
+- Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
+  in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
+  model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
+- `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
+- `sourceInfo` says where each command, skill, prompt and tool really came from: your folders, the project's, a list in the
+  settings, a package with its name, or this run alone. Extensions and programs that use `--mode rpc` get it.
+- The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
+  extensions suggest arguments for their commands with `getArgumentCompletions`.
+- An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
+  `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
+- On Linux with X11, Ctrl+V pastes text and pictures without `xclip` or `xsel`. When the program that has the clipboard doesn't
+  answer, the chat says so after two or three seconds, and you can type meanwhile. Copying still needs one of the two.
+- Questions, sign-in and the session tree listen to your own keys from `keybindings.json`, and the lines on screen name them.
+  The tree's keys can be changed too (`app.tree.*`).
+- Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- A regular screen mode: with `--tui-mode regular`, or `"tuiMode": "regular"` in your settings, the chat stays in the terminal's own
+  screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
+- Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
+  Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
+- `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
+- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
+  send during a summary goes out after it. It used to stay in the queue until you sent something else.
+- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
+  at once. `get_state` says `isCompacting` then.
+- Extensions can rebuild `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls` with their own ways to reach files and run
+  commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
+  folder or environment of `bash`.
+- Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
+- Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
+  `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
+- Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
+  also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
+  hashes and random values.
+- Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
+  examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
+
+### Fixed
+
+- On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
+- Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
+  That also holds with a `!` command running beside the answer.
+- `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
+- An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
+  the first update in place of the result.
+- Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
+  you can also bind the same keystroke as `ctrl+shift+=`.
+- `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
+  as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
+  Bedrock asked again.
+- Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
+- After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
+
+## [0.2.0] - 2027-01-02
+
+Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
+`serum chat` and `serum run` commands still work. This release adds session management in the chat,
+live theme and Git branch updates, and more ways to customize the editor and tool output.
+
+Serum is still early pre-alpha. It has no built-in sandbox.
+
+### Added
+
+- a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
+  Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
+- the questions of such a sign-in keep what you answered before on the screen.
+- Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
 - After `/resume`, the chat says "Resumed session".
@@ -21,6 +108,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - An extension's provider can answer `deferred`, with a handle to get the reply later. The session and JSON output keep the handle.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
   session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
+- The chat shows what the model thinks before it answers. Ctrl+T hides all of it and keeps that as `hideThinkingBlock` in the
+  settings, and a click hides just one. Extensions can name what stands there instead with `ctx.ui.setHiddenThinkingLabel()`.
+- The chat shows what tools do the way Pi does: a command with the end of its output and how long it took, a file with the lines
+  that were read or written, and an edit with what it changes, before it's made. Calls show up while the model still writes them.
+  Long output is folded. Ctrl+O opens all of it, and a click just one. Scripts show what the models they ask cost.
 - When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
 - A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
@@ -30,6 +122,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
+- Serum keeps the provider's cache warm: before Anthropic forgets a long conversation, it asks for one more word when that costs
+  less than sending everything again. `cacheWarming` is `idle`, `streaming` or `off`, also in `/settings`. `/session` says how it
+  stands, `notices.cacheWarming` shows what it cost, and extensions decide with `cache_warming_decision`.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
@@ -171,6 +266,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
   lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
 - Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
+- `SERUM_SELF_UPDATE_COMMAND`, or `selfUpdateCommand` in the settings, is what `serum update` runs instead of the installer, for a
+  Serum that came from somewhere else.
 
 ### Fixed
 
