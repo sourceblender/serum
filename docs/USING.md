@@ -300,7 +300,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
 | `terminal.imageWidthCells` | how many columns wide they are at most | `60` |
-| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 shows them once you leave the chat | `"auto"` |
+| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 draws them in the chat with `tuiMode` `regular`, and in fullscreen once you leave | `"auto"` |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
