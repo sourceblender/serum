@@ -1,0 +1,105 @@
+/// What extensions ask a client, while sessions change and during an answer. What it hears is what pi 1.12.0 said.
+namespace serum
+
+/// A client that gives `answer` to whatever extensions ask, and sends its next line when nothing is open any more.
+layer RpcInput.Answering(lines: Vec<str>, answer: str): RpcInput needs { std.sys.Stdio.CaptureControl, std.sys.Clock } {
+    let sent: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let answered: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let (asked, replies, begun, over): (Vec<str>, u64, u64, u64) = ([], 0, 0, 0)
+        for line in std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).lines() {
+            let row = json(line)
+            match saved_text(row, "type") {
+                "extension_ui_request" => if ["confirm", "input"].to_vec().contains(saved_text(row, "method")) { asked.push(saved_text(row, "id")) },
+                "response" => {
+                    replies += 1
+                    if line.contains("\"started\"") { begun += 1 }
+                }
+                "agent_settled" => over += 1,
+                _ => {}
+            }
+        }
+        let (at, known) = (sent.with { mut n => n }, answered.with { mut n => n })
+        if known < asked.len() {
+            // It leaves instead.
+            if answer.is_empty() { return 0 }
+            answered.with { mut n => n += 1 }
+            let line = "{\"type\":\"extension_ui_response\",\"id\":\"${asked[known]}\",$answer}\n"
+            bytes.push_str(line)
+            return line.len()
+        }
+        if replies < at || over < begun {
+            std.sys.Clock.sleep(std.time.millis(3))
+            fail std.sys.IoError { kind: .TimedOut, path: "stdin" }
+        }
+        if at == lines.len() { return 0 }
+        sent.with { mut n => n += 1 }
+        bytes.push_str("${lines[at]}\n")
+        lines[at].len() + 1
+    }
+}
+
+/// What the client hears and what the extension says when it asks at `event`.
+fn asked_at(event: str, command: str, answer: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.test.Asserts, serum.extensions.JsSys, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.Malformed } {
+    let script = serum.ai.wire_script_turns(tool_turns("ask", "{}"))
+    defer std.sync.Shared.release_mutex(move script)
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }
+    let env = std.sys.EnvMap.from([("HOME", "/nowhere"), ("PATH", "/usr/bin:/bin")])?
+    let line = if command == "prompt" { "{\"type\":\"prompt\",\"message\":\"hi\"}" } else { "{\"type\":\"$command\"}" }
+    let (shown, said) = provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, RpcInput.Answering([line], answer), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
+        assert run_rpc(TalkArgs { no_session: true, no_mcp: true, for_extensions: ["ask-at=$event"], extension: ["packages/extensions/fixtures/client_dialogs.ts"] })? == 0
+        (std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+    let heard: Vec<str> = []
+    for line in shown.lines() {
+        let row = json(line)
+        let type = saved_text(row, "type")
+        match type {
+            "extension_ui_request" => heard.push("< ${line.replace("\"type\":\"extension_ui_request\",\"id\":\"${saved_text(row, "id")}\",", "")}"),
+            "response" => heard.push("< response ${saved_text(row, "command")} ${field_value(row, "data").encode()}"),
+            "tool_execution_end" => heard.push("< $type ${field_value(field_value(row, "result"), "content").encode()} ${saved_flag(row, "isError")}"),
+            "agent_start" | "agent_end" | "agent_settled" => heard.push("< $type"),
+            _ => {}
+        }
+    }
+    heard.append_cloned(said.trim().lines())
+    std.text.join(heard, "\n")
+}
+
+test "RPC: extensions ask the client, whatever it is that they hear of" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let ways = std.sys.Fs.read_text("packages/serum/test_data/pi_client_dialogs.txt")?.trim().split("\n# ")
+        assert ways.len() == 9
+        for recorded in ways {
+            let rows = recorded.lines()
+            let words = rows[0].replace("# ", "").split(" ")
+            let answer = "\"value\":\"me\",\"confirmed\":${words[2]}"
+            std.test.assert_eq_str(rows[0], asked_at(words[0], words[1], answer)?, std.text.join(rows.slice(1, rows.len()), "\n"))
+        }
+    }
+}
+
+test "RPC: when the client leaves, what it was asked gets no answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (event, command, last) in [("session_before_switch", "new_session", "session_before_switch false"), ("session_start", "new_session", "session_start false"), ("session_shutdown", "get_commands", "session_shutdown false"), ("input", "prompt", "ui_prompt_end input From a tool?")] {
+            let said = asked_at(event, command, "")?
+            assert said.contains("@ $last")
+        }
+    }
+}
+
+test "RPC: an extension can ask before the first command is read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // Pi ends there, without a word.
+        let said = asked_at("startup", "get_commands", "\"confirmed\":true")?
+        assert said.contains("< response get_commands") && said.contains("@ session_start true")
+    }
+}
+
+test "RPC: an extension gets its answer while the client leaves its session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let said = asked_at("session_shutdown", "new_session", "\"confirmed\":true")?
+        assert said.contains("\n@ session_shutdown true\n")
+    }
+}

@@ -1000,6 +1000,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     which Serum doesn't have yet.
   - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
   - A model that says no `cost` has an unknown one, not none.
+  - 2027-01-01 · `rank` and `label` of a model come from extensions alone, as in pi: in `models.json` they do nothing. A
+    `rank` that isn't a number counts as none, where pi reads text as one.
   - `litellm` isn't taken: what the gateway offers is set up there.
   - A model that can't be found brings along what is wrong with the file, and which variables its keys wait for.
   - Settings that Serum reads but doesn't use yet are named at the start.
@@ -1617,11 +1619,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
   pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
   everything throws, in nine conversations: the same paths, events and words.
-  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
-    after the prompt's `started`, and a tool's `directCallError` after the events of its call.
+  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, and a tool's `directCallError` after
+    the events of its call.
   - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
   - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
   - Different: an error that a timer throws itself goes to stderr. It ends pi.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/rpc.blood`, **what extensions ask and show over RPC**
+  (`extension_ui_request` and `extension_ui_response`), and the events `ui_prompt_start` and `ui_prompt_end`, from pi's
+  `modes/rpc/rpc-mode.ts` and `withUIPrompt` in `core/extensions/runner.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 36 uses of
+  `ctx.ui`, 14 situations for the events, and 17 in which an extension asks while sessions change, during an answer and at the end.
+  As in pi, the reply to a prompt comes after `before_agent_start`.
+  - Different: when the client hangs up, what it was asked counts as not answered, and extensions go on from there. Pi ends at once.
+  - Different: an extension can ask while the first session starts. Pi doesn't read answers yet, and ends without a word.
+  - Different: `abort` also takes back what a tool is asking. In pi the tool goes on waiting, and `abort` with it, unless the
+    extension passes its `signal`.
+  - Different: commands that come in while a new session starts wait for it, where pi answers some of them with the old one.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
@@ -1999,3 +2011,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   behind and found in sixty setups, with a pretend npm and git.
   - Different: an address with a password or token in it is refused, as `serum install` does.
   - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
+- 2027-01-02 · **Serum is a program, not a TypeScript library.** Pi's packages can also be imported by other programs: its SDK
+  (`createAgentSession` and what goes with it), `RpcClient`, and the library sides of `pi-ai`, `pi-agent-core`, `pi-mcp` and
+  `pi-codemode`. Eric chose to leave that out for now.
+  - Different: 47 rows that are only about importing Pi. C247 to C249, C304 to C323, M84, M114, M117, M383, M395, M396, M470 to
+    M473, M475, M542, W98, W99, W101, W164, W260, W274, W452, W454 to W457 and W459. Each says what Serum has in its
+    place.
+  - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
+    Pi's packages is still on the checklist.

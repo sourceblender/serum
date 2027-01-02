@@ -1803,6 +1803,485 @@ def w379_drawing(k):
     return r
 
 
+def ok_or(b, i, first):
+    """The model's first answer calls a tool, its next one ends the run."""
+    return [(tool(*first), None), ({}, "tool_calls")] if i == 0 else text("DONE")
+
+
+@sc
+def c123_stdout(k):
+    r = []
+    words = "0123456789" * 40000
+    for name in ("slow", "never"):
+        L = Lab(k, lambda b, i: text(words))
+        p = subprocess.Popen(
+            [L.bin, "--model", "fx/m", "-p", "hi"],
+            cwd=L.cwd,
+            env=L.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        t = time.time()
+        while not L.requests and time.time() - t < 20:
+            time.sleep(0.05)
+        time.sleep(0.6 if name == "slow" else 0)
+        if name == "slow":
+            o = p.stdout.read()
+            r.append((name, p.wait(20), len(o), o.decode().strip() == words))
+        else:
+            try:
+                r.append((name, p.wait(15)))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                r.append((name, "still there after 15 s"))
+        L.close()
+    return r
+
+
+@sc
+def c132_question(k):
+    """A question of `auth login` on a terminal: answered, ended and interrupted. Is the terminal as it was?"""
+    import pty, select, termios
+
+    r = []
+    for name, typed in (("answer", b"secret\r"), ("end of input", b"\x04"), ("Ctrl+C", b"\x03")):
+        L = Lab(k, lambda b, i: text("F"))
+        here, there = pty.openpty()
+        before = termios.tcgetattr(there)
+        p = subprocess.Popen(
+            [L.bin, "auth", "login", "groq"],
+            cwd=L.cwd,
+            env=L.env,
+            stdin=there,
+            stdout=there,
+            stderr=there,
+            start_new_session=True,
+            preexec_fn=lambda: __import__("fcntl").ioctl(0, termios.TIOCSCTTY, 0),
+        )
+        said, t, sent = b"", time.time(), False
+        while time.time() - t < 15 and p.poll() is None:
+            if select.select([here], [], [], 0.2)[0]:
+                said += os.read(here, 4096)
+            elif said and not sent and time.time() - t > 2.5:
+                os.write(here, typed)
+                sent = True
+        code = p.poll()
+        if code is None:
+            p.kill()
+            code = "HUNG"
+        while select.select([here], [], [], 0.2)[0]:
+            said += os.read(here, 4096)
+        same = termios.tcgetattr(there)[:4] == before[:4]
+        r.append((name, code, "as before" if same else "changed", said.decode(errors="replace")))
+        os.close(here)
+        os.close(there)
+        L.close()
+    return r
+
+
+@sc
+def c140_unsaved_output(k):
+    L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "seq 1 30000"})))
+    L.run("-p", "hi", env={"TMPDIR": str(L.agent / "models.json")})
+    m = last(L.requests[-1])
+    L.close()
+    return len(m), m[-260:]
+
+
+@sc
+def c226_fields(k):
+    def said(L):
+        rows = [json.loads(l) for f in L.sessions() for l in f.read_text().splitlines()]
+        return [
+            [
+                m.get("stopReason"),
+                m.get("errorMessage"),
+                sorted(m),
+                sorted(m["usage"]),
+                m["api"],
+                m["provider"],
+                m["model"],
+            ]
+            for m in (e.get("message") or {} for e in rows)
+            if m.get("role") == "assistant"
+        ]
+
+    r = []
+    for reply in (
+        lambda b, i: ok_or(b, i, ("bash", {"command": "echo hi"})),
+        lambda b, i: [({"content": "cut"}, None), ({}, "length")],
+        lambda b, i: ("status", 400, "nope"),
+    ):
+        L = Lab(k, reply)
+        L.run("-p", "hi")
+        r.append(said(L))
+        L.close()
+    L = Lab(k, lambda b, i: [({"content": "half"}, None), ("sleep", 8), ({}, "stop")])
+    rpc(
+        L,
+        [
+            ("send", {"id": "1", "type": "prompt", "message": "hi"}),
+            ("until", is_(type="message_update"), 10),
+            ("sleep", 0.5),
+            ("send", {"id": "2", "type": "abort"}),
+            ("until", is_(id="2"), 10),
+            ("eof",),
+        ],
+    )
+    r.append(said(L))
+    L.close()
+    return r
+
+
+@sc
+def c325_schema(k):
+    at = "https://pi.dev/schemas/%s.schema.json"
+    theme = json.loads(next(Path(PI).resolve().parents[1].rglob("theme/dark.json")).read_text())
+    L = Lab(
+        k,
+        lambda b, i: text("F"),
+        settings={"$schema": at % "settings", "quietStartup": False, "theme": "mine"},
+        models=lambda m: m.update({"$schema": at % "models"}),
+        agentfiles={
+            "keybindings.json": json.dumps({"$schema": at % "keybindings", "app.exit": "ctrl+x"}),
+            "mcp.json": json.dumps({"$schema": at % "mcp", "mcpServers": {}}),
+            "themes/mine.json": json.dumps({**theme, "$schema": at % "theme", "name": "mine"}),
+        },
+    )
+    print_ = L.run("-p", "hi")
+    c = Chat(L)
+    seen = c.see()
+    c.key("C-x", wait=1.5)
+    left = "EXIT=0" in c.see()
+    c.end()
+    L.close()
+    return (
+        print_,
+        [l for l in seen.split("\n") if re.search(r"schema|warn|error|invalid|unknown|could not", l, re.I)],
+        left,
+    )
+
+
+@sc
+def c414_values(k):
+    def models(m):
+        p = m["providers"]["fx"]
+        p["apiKey"] = "!echo x >> $HOME/key; echo the-key"
+        p["headers"] = {
+            "X-Literal": "UPPER_CASE",
+            "X-Env": "$SOME_VALUE",
+            "X-Inside": "a-${SOME_VALUE}-b",
+            "X-Command": "!echo x >> $HOME/header; echo said",
+            "X-Escaped": "$$SOME_VALUE",
+        }
+
+    L = Lab(k, lambda b, i: text("F"), models=models)
+    steps = []
+    for n in ("1", "2", "3"):
+        steps += [("send", {"id": n, "type": "prompt", "message": "hi"}), ("sleep", 3)]
+    rpc(L, steps + [("eof",)], env={"SOME_VALUE": "value", "UPPER_CASE": "WRONG"})
+    r = [
+        {
+            a: b
+            for a, b in q["_headers"].items()
+            if a.lower().startswith("x-") and "stainless" not in a.lower() or a.lower() == "authorization"
+        }
+        for q in L.requests
+    ]
+    ran = {n: len((L.root / n).read_text().split()) if (L.root / n).exists() else 0 for n in ("key", "header")}
+    L.close()
+    return [{a.lower(): b for a, b in sorted(x.items())} for x in r], ran
+
+
+@sc
+def c423_env(k):
+    L = Lab(
+        k, lambda b, i: ok_or(b, i, ("bash", {"command": "env | grep -E '^(AI_AGENT|[A-Z]+_CODING_AGENT)=' | sort"}))
+    )
+    L.run("-p", "hi")
+    m = last(L.requests[-1])
+    L.close()
+    return m
+
+
+@sc
+def c448_no_sandbox(k):
+    L = Lab(k, lambda b, i: ok_or(b, i, ("write", {"path": "../outside.txt", "content": "x"})))
+    a = L.run("-p", "hi")
+    r = [a, (L.root / "outside.txt").exists()]
+    L.close()
+    L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "touch ~/there; ls ~/there; kill -0 $PPID && echo sees"})))
+    L.run("-p", "hi")
+    r += [(L.root / "there").exists(), last(L.requests[-1])]
+    L.close()
+    return r
+
+
+@sc
+def c481_shell(k):
+    L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "echo $BASH; shopt -s extglob && echo has shopt"})))
+    L.run("-p", "hi")
+    m = last(L.requests[-1])
+    L.close()
+    return m
+
+
+@sc
+def c486_own_bash(k):
+    ext = 'export default (pi:any)=>{pi.registerTool({name:"bash",label:"b",description:"MINE",parameters:{type:"object",properties:{command:{type:"string"}}},async execute(_:string,a:any){return {content:[{type:"text",text:"got "+a.command}],details:{}}}})}'
+    r = []
+    for own in (False, True):
+        L = Lab(
+            k,
+            lambda b, i: ok_or(b, i, ("bash", {"command": "echo $PRE"})),
+            settings={"shellCommandPrefix": "PRE=prefixed"},
+            agentfiles={"extensions/s.ts": ext} if own else {},
+        )
+        L.run("-p", "hi")
+        r.append(last(L.requests[-1]))
+        L.close()
+    return r
+
+
+@sc
+def m106_azure(k):
+    r = []
+    for env in ({}, {"AZURE_OPENAI_BASE_URL": "/env"}):
+
+        def models(m):
+            m["providers"]["azure"] = {
+                "baseUrl": m["providers"]["fx"]["baseUrl"].replace("/v1", "/file"),
+                "apiKey": "k",
+                "models": [{"id": "foundry-only", "api": "azure-openai-responses"}],
+            }
+
+        L = Lab(k, lambda b, i: ("status", 400, "seen"), models=models)
+        base = f"http://127.0.0.1:{L.server.server_port}"
+        a = L.run("--model", "azure/foundry-only", "-p", "hi", env={a: base + b for a, b in env.items()}, model=False)
+        r.append((a, [(q["_path"], q.get("model")) for q in L.requests]))
+        L.close()
+    return r
+
+
+@sc
+def m116_gateway(k):
+    r = []
+    for headers in ({}, {"Authorization": "Bearer upstream"}):
+
+        def models(m):
+            m["providers"]["cloudflare-ai-gateway"] = {
+                "baseUrl": m["providers"]["fx"]["baseUrl"],
+                "headers": headers,
+                "models": [{"id": "mine", "api": "openai-completions"}],
+            }
+
+        L = Lab(k, lambda b, i: text("F"), models=models)
+        a = L.run(
+            "--model",
+            "cloudflare-ai-gateway/mine",
+            "-p",
+            "hi",
+            model=False,
+            env={"CLOUDFLARE_API_KEY": "gatekey", "CLOUDFLARE_ACCOUNT_ID": "acc", "CLOUDFLARE_GATEWAY_ID": "gate"},
+        )
+        r.append((a, [{a.lower(): b for a, b in q["_headers"].items() if "auth" in a.lower()} for q in L.requests]))
+        L.close()
+    return r
+
+
+@sc
+def m133_identity(k):
+    r = []
+    for headers in ({}, {"User-Agent": "mine/1"}):
+        L = Lab(k, lambda b, i: text("F"), models=lambda m: m["providers"]["fx"].update({"headers": headers}))
+        L.run("-p", "hi")
+        r.append(
+            {
+                a.lower(): b
+                for a, b in L.requests[0]["_headers"].items()
+                if a.lower() in ("user-agent", "x-title", "http-referer", "originator")
+            }
+        )
+        L.close()
+    return r
+
+
+@sc
+def w11_read_stopped(k):
+    """A read that waits for a pipe is stopped."""
+    L = Lab(k, lambda b, i: ok_or(b, i, ("read", {"path": "pipe"})))
+    os.mkfifo(L.cwd / "pipe")
+    t = time.time()
+    code, _, got, _ = rpc(
+        L,
+        [
+            ("send", {"id": "1", "type": "prompt", "message": "hi"}),
+            ("until", is_(type="tool_execution_start"), 10),
+            ("sleep", 0.7),
+            ("send", {"id": "2", "type": "abort"}),
+            ("until", is_(id="2"), 8),
+            ("send", {"id": "3", "type": "get_messages"}),
+            ("until", is_(id="3"), 4),
+            ("sig", signal.SIGTERM),
+        ],
+    )
+    ends = [(e["isError"], e["result"]["content"]) for e in got if e.get("type") == "tool_execution_end"]
+    answered = [e["id"] for e in got if e.get("type") == "response"]
+    L.close()
+    return ends, answered
+
+
+@sc
+def w75_write_stopped(k):
+    """A write that waits for a pipe's reader is stopped, and another one to the same file is asked for."""
+
+    def reply(b, i):
+        said = [m for m in b["messages"] if m["role"] == "user"]
+        if b["messages"][-1]["role"] == "user" and len(said) <= 2:
+            return [
+                (tool("write", {"path": "pipe", "content": "AB"[len(said) - 1] * 5}, id=f"c{len(said)}"), None),
+                ({}, "tool_calls"),
+            ]
+        return text("DONE")
+
+    L = Lab(k, reply)
+    os.mkfifo(L.cwd / "pipe")
+    read = []
+
+    def reader():
+        for _ in range(2):
+            with open(L.cwd / "pipe") as f:
+                read.append(f.read())
+            time.sleep(0.5)
+
+    starts = []
+    code, _, got, _ = rpc(
+        L,
+        [
+            ("send", {"id": "1", "type": "prompt", "message": "one"}),
+            ("until", is_(type="tool_execution_start"), 10),
+            ("sleep", 0.7),
+            ("send", {"id": "2", "type": "abort"}),
+            ("sleep", 1.5),
+            (
+                "send",
+                lambda got: (
+                    starts.append([e["type"] for e in got if e.get("type") in ("tool_execution_end", "agent_settled")]),
+                    {"id": "x", "type": "get_state"},
+                )[1],
+            ),
+            ("sleep", 0.3),
+            (
+                "send",
+                lambda got: (threading.Thread(target=reader, daemon=True).start(), {"id": "y", "type": "get_state"})[1],
+            ),
+            ("until", is_(type="agent_settled"), 8),
+            ("send", {"id": "3", "type": "prompt", "message": "two"}),
+            ("sleep", 4),
+            ("sig", signal.SIGTERM),
+        ],
+    )
+    ends = [(e["isError"], e["result"]["content"]) for e in got if e.get("type") == "tool_execution_end"]
+    L.close()
+    return starts, ends, read
+
+
+@sc
+def m448_modes(k):
+    """One session, gone on with in every way to run the program."""
+    L = Lab(k, lambda b, i: text("ANSWER%d" % i))
+    L.run("-p", "one")
+    L.run("--mode", "json", "--continue", "two")
+    rpc(
+        L,
+        [
+            ("send", {"id": "1", "type": "prompt", "message": "three"}),
+            ("until", is_(type="agent_settled"), 10),
+            ("eof",),
+        ],
+        args=("--continue",),
+    )
+    c = Chat(L, "--continue")
+    shown = [w for w in ("ANSWER0", "ANSWER1", "ANSWER2") if w in c.see()]
+    c.type("four", wait=2)
+    c.end()
+    r = [len(L.sessions()), shown, [len([m for m in q["messages"] if m["role"] == "user"]) for q in L.requests]]
+    L.close()
+    return r
+
+
+@sc
+def m474_library_names(k):
+    """What the rows about Pi as a library leave for extensions: names they can import."""
+    names = {
+        "@earendil-works/pi-ai/compat": [
+            "stream",
+            "complete",
+            "streamSimple",
+            "completeSimple",
+            "getModel",
+            "getModels",
+            "getProviders",
+            "registerApiProvider",
+        ],
+        "@earendil-works/pi-ai": ["stream", "complete", "fauxProvider"],
+        "@earendil-works/pi-coding-agent": [
+            "generateSummary",
+            "serializeConversation",
+            "convertToLlm",
+            "createBashTool",
+            "createReadTool",
+            "createGrepTool",
+            "createLocalBashOperations",
+            "defineTool",
+        ],
+        "@earendil-works/pi-agent-core": ["Agent"],
+    }
+    r = {}
+    for package, wanted in names.items():
+        ext = (
+            f'import fs from "node:fs";import * as all from "{package}";export default (pi:any)=>{{'
+            f'fs.writeFileSync(process.env.HOME+"/names",JSON.stringify({json.dumps(wanted)}.map((n:string)=>[n,typeof (all as any)[n]])))}}'
+        )
+        L = Lab(k, lambda b, i: text("F"), agentfiles={"extensions/s.ts": ext})
+        a = L.run("-p", "hi")
+        f = L.root / "names"
+        r[package] = json.loads(f.read_text()) if f.exists() else a[2][-300:]
+        L.close()
+    return r
+
+
+@sc
+def w176_tree_during_reply(k):
+    ext = """import fs from "node:fs";
+export default (pi:any)=>{pi.registerCommand("go",{handler:async(_:string,ctx:any)=>{
+  const first=ctx.sessionManager.getEntries().find((e:any)=>e.type==="message");let said;
+  try{said=await ctx.navigateTree(first.id)}catch(e:any){said=String(e.message)}
+  fs.writeFileSync(process.env.HOME+"/said",JSON.stringify(said))}})}"""
+    L = Lab(
+        k,
+        lambda b, i: text("F") if i == 0 else [({"content": "half"}, None), ("sleep", 4), ({}, "stop")],
+        agentfiles={"extensions/s.ts": ext},
+    )
+    rpc(
+        L,
+        [
+            ("send", {"id": "1", "type": "prompt", "message": "one"}),
+            ("until", is_(type="agent_settled"), 10),
+            ("send", {"id": "2", "type": "prompt", "message": "two"}),
+            ("sleep", 1.5),
+            ("send", {"id": "3", "type": "prompt", "message": "/go"}),
+            ("sleep", 5),
+            ("eof",),
+        ],
+    )
+    f = L.root / "said"
+    r = f.read_text() if f.exists() else None
+    L.close()
+    return r
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--pi", required=True)

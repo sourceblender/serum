@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
+  search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
@@ -146,6 +148,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
 - Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
   Added regression checks for JSON output, replayed summaries and print-mode failures.
 
@@ -153,6 +156,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
+- When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
@@ -256,6 +260,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
 - `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
   does the page in RPC.
+- Over RPC, extensions can ask the client and show it things: `select`, `confirm`, `input`, `editor`, notices, statuses, widgets
+  and titles. They also hear when somebody is being waited for (`ui_prompt_start` and `ui_prompt_end`).
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
 - `install.sh` installs a released Serum without Blood, and `serum update` brings in the newest release. `serum chat` says when
   there is one; `SERUM_SKIP_VERSION_CHECK` or `SERUM_OFFLINE` keeps it from looking.

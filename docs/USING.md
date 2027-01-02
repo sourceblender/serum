@@ -713,7 +713,24 @@ pi.on("tool_call", async (event, ctx) => {
 
 `ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, `ctx.ui.editor` several lines to
 edit, and `ctx.ui.notify` just says
-something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+something. in `serum -p` nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+
+`serum --mode rpc` passes it all on to the program that talks to it:
+
+```json
+{"type":"extension_ui_request","id":"5f0c…","method":"confirm","title":"Really?","message":"rm -r build","timeout":30000}
+```
+
+the answer has the same `id`, and `confirmed`, a `value`, or `"cancelled":true`:
+
+```json
+{"type":"extension_ui_response","id":"5f0c…","confirmed":true}
+```
+
+`select`, `confirm`, `input` and `editor` wait for one. `notify`, `setStatus`, `setWidget`, `setTitle` and `set_editor_text` don't.
+if you hang up, whoever still waits counts as not answered.
+
+extensions can hear that somebody is being waited for, to ring a bell say: `ui_prompt_start` and `ui_prompt_end`.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
 question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
