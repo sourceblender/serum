@@ -2308,6 +2308,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   that off.
   - Different: Serum refuses a plan's tokens before anything is sent. So there is nothing to warn about, no such setting, and no
     "Warnings" in `/settings`.
+- 2027-01-02 · `packages/extensions/web.blood` and `packages/serum/extension_web.blood`, **`fetch` for extensions**, which pi has from
+  Node. Written against the standards and Node 24. Requests go out through `serum.proxy.open`, so proxies and certificates count as
+  for Serum's own. `parity/reconcile_fetch.py` runs the same extension in pi 1.12.0 and Serum.
+  - Any address is allowed, also `http://` and private ones, as in pi. Serum's own requests need `--allow-http` or `--allow-private` for
+    those. An extension that names the address of a provider has the same freedom (`own_streams.blood`).
+  - Different: Blood's HTTP client adds `content-type: application/octet-stream` to bytes that have no type, and refuses header
+    values with characters past ASCII.
+  - Different: `statusText` has the usual words for a status, not those the server said. Compressed answers aren't asked for.
+  - Different: a `ReadableStream` as a request's body is read to its end before anything is sent. Node sends each part as it comes.
+  - Different: at most 4 MB of an answer wait for an extension that doesn't read them.
+  - Not here yet: `data:` and `blob:` addresses, `FormData`, `Blob`, `TransformStream`, `WebSocket`, and
+    `crypto`. pi's example providers that sign in with PKCE need `crypto`.
 - 2027-01-02 · `packages/serum/easter_eggs.blood`: **`/arminsayshi` and `/dementedelves`**, from pi's `components/armin.ts` and
   `components/earendil-announcement.ts` at `65caf26a5a`. Like pi, Serum doesn't list them anywhere.
   - Different: in fullscreen, pi plays Armin in 3D (`easter-egg-3d.ts`, 1,768 lines). Serum always shows the flat picture that pi
