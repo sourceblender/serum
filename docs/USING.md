@@ -579,8 +579,8 @@ export default function (pi) {
 a program around pi, such as `createAgentSession`, isn't.
 
 many npm packages work as well. Node's streams, `events`, `util`, `assert`, `fs`, `os` and `timers/promises` are there. packages that
-need `node:http`, `node:zlib`, `AsyncLocalStorage` or `Intl` don't work yet, and the error says which one it is. for the web there's
-`fetch()`.
+need `node:http`, `node:zlib` or `AsyncLocalStorage` don't work yet, and the error says which one it is. `Intl` knows English only. for
+the web there's `fetch()`.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
 take a second or more.
