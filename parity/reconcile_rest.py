@@ -8,7 +8,7 @@ file search needs fd. Screens never agree word for word, so compare those by eye
 """
 
 import argparse, traceback
-import http.server, json, os, subprocess, tempfile, threading, time, re, signal
+import http.server, json, os, queue, subprocess, tempfile, threading, time, re, signal
 from pathlib import Path
 
 PI = SERUM = ""
@@ -890,8 +890,8 @@ for l in sys.stdin:
     return r
 
 
-def rpc(L, steps, env=None, args=(), model=True):
-    """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',)"""
+def rpc(L, steps, env=None, args=(), model=True, strict=False):
+    """steps: ('send',obj) ('until',pred,secs) ('sleep',s) ('sig',signal) ('eof',). Strict: an 'until' that never comes is an error."""
     p = subprocess.Popen(
         [L.bin, *(["--model", "fx/m"] if model else []), "--mode", "rpc", *args],
         cwd=L.cwd,
@@ -920,6 +920,9 @@ def rpc(L, steps, env=None, args=(), model=True):
             t = time.time()
             while time.time() - t < s[2] and not any(s[1](e) for e in list(got)):
                 time.sleep(0.03)
+            if strict and not any(s[1](e) for e in list(got)):
+                p.kill()
+                raise AssertionError("step %d never came, got %r" % (steps.index(s), [e.get("type") for e in got]))
         elif s[0] == "sleep":
             time.sleep(s[1])
         elif s[0] == "sig":
@@ -951,13 +954,17 @@ def c058_rpc_run(k):
     steps = [("send", {"id": "1", "type": "get_state"}), ("until", is_(id="1"), 15)]
     steps += [("send", {"id": "2", "type": "prompt", "message": "read it"}), ("until", is_(type="agent_settled"), 15)]
     steps += [("send", {"id": "3", "type": "get_last_assistant_text"}), ("until", is_(id="3"), 15), ("eof",)]
-    code, _, got, err = rpc(L, steps)
+    code, _, got, err = rpc(L, steps, strict=True)
     kinds = [e["type"] + (" " + e["command"] if "command" in e else "") for e in got]
     kinds = [one for i, one in enumerate(kinds) if i == 0 or one != kinds[i - 1]]
     answers = [(e["id"], e["success"], e["data"] if e["id"] == "3" else None) for e in got if e["type"] == "response"]
     saved = len(L.sessions())
     L.close()
-    return code, kinds, answers, err, saved
+    called = [(e["toolName"], e["isError"]) for e in got if e["type"] == "tool_execution_end"]
+    # Two programs that say nothing are the same too.
+    assert code == 0 and [(id, ok) for id, ok, _ in answers] == [("1", True), ("2", True), ("3", True)], answers
+    assert called == [("read", False)] and answers[2][2] == {"text": "done"}, (called, answers)
+    return code, kinds, answers, called, err, saved
 
 
 @sc
@@ -966,8 +973,9 @@ def c237_rpc_streams(k):
     r = []
 
     def told(L, steps, about):
-        code, _, got, err = rpc(L, steps, args=("--no-session",), model=False)
+        code, _, got, err = rpc(L, steps, args=("--no-session",), model=False, strict=True)
         L.close()
+        assert code == 0 and all(e["success"] for e in got if e["type"] == "response"), got
         return code, err.count(about), any(about in json.dumps(e) for e in got), all(e["type"] != "NOTJSON" for e in got)
 
     def spoil(m):
@@ -1007,9 +1015,16 @@ def c237_rpc_streams(k):
     p.stdin.write(b"".join(ask(str(i), type="get_state") for i in range(200)))
     p.stdin.flush()
     rows = []
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in p.stdout], daemon=True).start()
+    deadline = time.time() + 60
     # The end of stdin would stop a command that still runs.
     while sum(e["type"] == "response" for e in rows) < 202:
-        rows.append(json.loads(p.stdout.readline()))
+        try:
+            rows.append(json.loads(lines.get(timeout=max(0, deadline - time.time()))))
+        except queue.Empty:
+            p.kill()
+            raise AssertionError("%d of 202 replies came" % sum(e["type"] == "response" for e in rows))
     p.stdin.close()
     said = "".join(e["delta"] for e in rows if e["type"] == "bash_execution_update")
     ids = [e["id"] for e in rows if e.get("command") == "get_state"]
