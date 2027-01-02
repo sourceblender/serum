@@ -116,7 +116,6 @@ test "a provider that makes no sense is left out and named, and the others stay"
         ("x", r#"{"apiKey":"k","api":"openai-completions","models":[{"id":"m"}]}"#, r#""baseUrl" is required when defining custom models."#),
         ("x", r#"{"apiKey":"k","baseUrl":"http://h","models":[{"id":"m"}]}"#, r#"model m: no "api" specified. Set at provider or model level."#),
         ("x", r#"{"apiKey":"k","baseUrl":"http://h","api":"smoke-signals","models":[{"id":"m"}]}"#, r#"model m: Serum doesn't speak the API "smoke-signals"."#),
-        ("x", r#"{"baseUrl":"http://h","api":"openai-completions","models":[{"id":"m"}]}"#, r#""apiKey" is missing."#),
         ("x", r#"{"baseUrl":"http://h","oauth":"radius"}"#, "Serum can't sign in to Radius yet."),
         ("litellm", r#"{"modelOverrides":{"m":{"contextWindow":5}}}"#, "this is the gateway."),
         ("LiteLLM", r#"{"modelOverrides":{"m":{"contextWindow":5}}}"#, "this is the gateway."),
@@ -239,6 +238,8 @@ test "a provider is there when its key can be, and no command is run to find out
     }
     let hint = file_of(HOUSE.replace("none", "$$NONE")).missing_keys([])
     assert hint == ["Failed to resolve the API key of \"house\" in models.json from environment variable: NONE"]
+    // One line about it is enough.
+    assert file_of(HOUSE.replace("none", "$$NONE")).without_key([], ModelAsk { model: "" }).is_empty()
 }
 
 test "the key and headers are filled in for each request" {
@@ -338,4 +339,41 @@ test "a broken models.json is told of once, whether there's a model or not" {
             }
         }
     } }
+}
+
+const KEYLESS: str = r#"{"providers":{"mine":{"baseUrl":"https://mine.test/v1","api":"openai-completions","headers":{"Authorization":"Bearer x"},"models":[{"id":"m-1"}]},"other":{"baseUrl":"https://o.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"o-1"}]}}}"#
+
+test "a provider without a key is no mistake: its models wait for one, and who asks for them is told how to save it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-keyless")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), KEYLESS)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?), serum.extensions.Engine.QuickJs } {
+            let before = models_file_of(LiteLLMConfig {})
+            assert before.troubles().is_empty() && models_file_hints(before).is_empty()
+            // A header is no key, as in pi.
+            assert before.own_catalogs([]).map({ one => one.provider.clone() }) == ["other"]
+            for (model, provider, has_run_key, is_told) in [
+                // Who asks for nothing could mean it, and who asks for it does.
+                ("", "", false, true), ("m-1", "", false, true), ("mine/m-1:high", "", false, true), ("mine/new", "", false, true), ("M", "MINE", false, true),
+                // Something else, a wrong command, or a key that comes along.
+                ("gpt-9", "", false, false), ("other/o-2", "", false, false), ("m-1", "other", false, false), ("", "mine", false, false), ("", "", true, false),
+            ] {
+                let row = "$provider $model $has_run_key"
+                let told = why_no_model("nothing", serum.extensions.no_extensions(), ModelAsk { model: model.clone(), provider: provider.clone() }, has_run_key)
+                std.test.assert_eq_str(row, told, if is_told { "serum: nothing\nserum: No API key found for mine. Save one with \"serum auth login mine\"." } else { "serum: nothing" })
+            }
+
+            std.test.assert_eq_str("saved", auth_says(log_in("mine"), ["sk-mine\r"])?, "0 models.json sends this key to https://mine.test.\nEnter mine API key: (received, not shown)|Saved API key for mine. Credentials saved to ${std.path.join(folder, "auth.json")}\n")
+            let after = models_file_of(LiteLLMConfig {})
+            assert after.own_catalogs([]).map({ one => one.provider.clone() }) == ["mine", "other"]
+            assert after.without_key([], ModelAsk { model: "" }).is_empty() && after.stored.of("mine").key == "sk-mine"
+        }
+        std.test.assert_eq_str("chat", std.text.join(login_talk(home.path(), [.LogIn("mine")], [.Some(serum.extensions.Reply.Line("sk-two"))])?, "|"), "* asks: models.json sends this key to https://mine.test.\nEnter mine API key:|Saved API key for mine. Credentials saved to ~/.serum/agent/auth.json")
+        // An extension may bring the key.
+        let brought = ModelsFile { brought: [("mine", std.json.Value.parse(r#"{"apiKey":"from-extension"}"#)?)], ..file_of(KEYLESS) }
+        assert brought.own_catalogs([]).map({ one => one.provider.clone() }) == ["mine", "other"] && brought.without_key([], ModelAsk { model: "" }).is_empty()
+    }
 }

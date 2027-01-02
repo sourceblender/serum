@@ -225,9 +225,10 @@ fn write_out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
 }
 
-/// The text of the reply that the conversation ends with, as pi prints it. Empty when it ends otherwise, or with a failure.
+/// The text of the reply that the conversation ends with, as pi prints it, saved or not. Empty when it ends otherwise, or with a failure.
 fn closing_reply(talk: Talk) -> str {
     let messages = model_messages(talk.record.session.context().messages)
+    if talk.record.unsaved is .Some(reply) { messages.push(serum.ai.Message.Assistant(reply.clone())) }
     if messages.is_empty() { return "" }
     let serum.ai.Message.Assistant(reply) = messages[messages.len() - 1] else { return "" }
     if reply.stop_reason == serum.ai.StopReason.Error || reply.stop_reason == serum.ai.StopReason.Aborted { return "" }
@@ -236,15 +237,6 @@ fn closing_reply(talk: Talk) -> str {
         if block is serum.ai.AssistantContent.Text { text, .. } { out.push("$text\n") }
     }
     out
-}
-
-fn says_something(reply: serum.ai.AssistantMessage) -> bool {
-    for block in reply.content {
-        if block is serum.ai.AssistantContent.Text { text, .. } && !text.is_empty() {
-            return true
-        }
-    }
-    false
 }
 
 /// The first provider error of a run, if any.
@@ -329,12 +321,10 @@ fn run_across(options: RunOptions, mut talk: Talk, left: Vec<(str, Vec<serum.ai.
     }
 }
 
-/// Answers the prompts that are `left`, until one fails or a command goes to another session.
+/// Answers the prompts that are `left`, until one fails as text or a command goes to another session.
 fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<serum.ai.UserBlock>)>, json_mode: bool, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> (Answer, str) needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
-    // Which reply is the last is only known at the end: a command may deal with the last prompt, or bring several replies.
-    let holds = !json_mode && (came.is_some() || left.len() > 1 || left.any { one => talk.extensions.knows_command(one.0) })
-    provide { Show.Printed(json_mode, lost, came.is_none()), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } { provide { Show.Held(holds) } {
+    provide { Show.Printed(json_mode, lost, came.is_none()), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } {
         let leaving = std.tasks.CancelSource.new()
         defer leaving.close()
         scope {
@@ -351,12 +341,12 @@ fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<se
                 talk.begin(change.previous, mut interrupt, change.reason)
                 said = talk.go_on(change, mut interrupt)
             } else { talk.begin(.None, mut interrupt) }
-            while said.moves.is_none() && !interrupt.stopped && said.refused.is_none() && !said.truncated && first_error(said.finished).is_none() {
+            while said.moves.is_none() && !interrupt.stopped && said.refused.is_none() && (json_mode || (!said.truncated && first_error(said.finished).is_none())) {
                 let (prompt, images) = left.remove(0) catch { std.NotFound => break }
                 said = talk.say(prompt, mut interrupt, false, "interactive", images)
             }
             if interrupt.stopped { said.moves = .None }
-            let last = if said.moves.is_none() && (holds || (!json_mode && !said.ran)) { closing_reply(talk) } else { "" }
+            let last = if !json_mode && said.moves.is_none() { closing_reply(talk) } else { "" }
             if said.moves is .Some(next) {
                 let change = next.clone()
                 talk.leave(mut change, mut interrupt)
@@ -369,11 +359,11 @@ fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<se
             leave_servers(mut interrupt)
             (said, last)
         }
-    } }
+    }
 }
 
-/// The prompts of `options` through the loop, one after the other. One that fails is the last, and as text only the
-/// answer to the last one is printed. Returns `1` on provider failure or truncated text output,
+/// The prompts of `options` through the loop, one after the other. As text, one that fails is the last, and only the last
+/// reply is printed. Returns `1` then for a failed or truncated reply, which JSON only says in its events. Returns
 /// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
 /// `0` otherwise.
 pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -419,6 +409,7 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
         std.sys.Stdio.eprintln("serum: ${why}")
         return 1
     }
+    if json_mode { return 0 }
     if !last.is_empty() { write_out(last)? }
     match first_error(answer.finished) {
         .Some(text) => {
@@ -426,7 +417,7 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
             1
         }
         .None => {
-            if answer.truncated && !json_mode {
+            if answer.truncated {
                 std.sys.Stdio.eprintln("Response was truncated: the model reached its output token limit.")
                 1
             } else {

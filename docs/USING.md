@@ -51,7 +51,7 @@ a message that starts with a dash goes after `--`.
 serum -p "find the failing test and fix it"
 ```
 
-the reply streams to your terminal and you get your prompt back. if the model reaches for a tool, serum -ps it, hands
+you get the last reply once it's whole, and your prompt back. if the model reaches for a tool, serum runs it, hands
 back the result and lets it carry on until it's done talking. in a pipe you don't need the `-p`, and what comes in goes
 in front of your message:
 
@@ -61,8 +61,9 @@ git diff | serum "anything here I'll regret?"
 
 two things that surprise people:
 
-- **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
-  the chat or `--mode json` when you want to see its hands.
+- **the tools work quietly.** plain text mode prints the answer, not what it runs or says on the way. use
+  the chat or `--mode json` when you want to see its hands. in json a reply that failed is one of the events, and the
+  exit status stays 0.
 - **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum -p` starts
   fresh. add `-c` to go on where you left off in this folder:
 
@@ -117,6 +118,20 @@ Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
+
+more for when one session isn't enough, between responses:
+
+| Command | What it does |
+|---|---|
+| `/new` | starts a new session. the old one stays in the list |
+| `/fork` | lists what you said. pick something, and a new session starts from just before it, with your words back in the editor |
+| `/clone` | copies the session as it is now and goes on in the copy |
+| `/name my talk` | names the session. without a name it tells you the one it has |
+| `/import talk.jsonl` | copies a saved session in and opens it. it never replaces a file. a path with spaces goes in quotes |
+
+`/new` and `/fork` can have keys too: `app.session.new` and `app.session.fork` in `keybindings.json`.
+
+if a session's folder is gone, serum asks: go on in this folder (it asks again next time), make a copy for this folder, or leave it.
 
 In that list, and in the one of `serum -r`:
 
