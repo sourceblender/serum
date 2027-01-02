@@ -1,0 +1,150 @@
+/// After pi's `external-editor.test.ts`, `settings-manager.test.ts` and `interactive-mode-suspend.test.ts`, with a shell
+/// script as the editor.
+namespace serum
+
+const SOME_EDITOR: str = r#"capture=$1
+for file; do :; done
+dir=$(dirname "$file")
+{ printf '%s\n' "$file"; cat "$file"; printf '\n'; ls "$dir"; ls -ld "$dir" | cut -c5-10; } > "$capture"
+case "$2" in
+--fail) exit 3 ;;
+--empty) : > "$file" ;;
+--bom) printf '\357\273\277edited\n\n' > "$file" ;;
+*) printf 'edited\n' > "$file" ;;
+esac
+"#
+
+test "external editor: edits a prompt in a private folder, and keeps it when that fails" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("step-out")?
+        defer { let _ = try std.r#test.TempDir.close(move temp) }
+        let root = temp.path().clone()
+        std.sys.write_text("$root/editor.sh", SOME_EDITOR)?
+        for (flag, want) in [("", "edited"), (" --fail", "External editor exited with code 3; prompt unchanged"), (" --empty", ""), (" --bom", "edited\n")] {
+            let got = edit_outside("/bin/sh $root/editor.sh $root/capture$flag", "original", root, false)
+            match got { .Ok(text) => std.test.assert_eq_str(flag, text, want), .Err(why) => std.test.assert_eq_str(flag, why, want) }
+            assert got.is_err() == (flag == " --fail")
+            let seen = std.sys.Fs.read_text("$root/capture")?.trim().split("\n")
+            let private = std.path.parent(seen[0])?
+            assert private.starts_with("$root/serum-editor-") && seen[0].ends_with("/prompt.md")
+            std.test.assert_eq_str("seen", std.text.join(seen[1..].to_vec(), "|"), "original|prompt.md|------")
+            assert !std.sys.Fs.exists(private)?
+        }
+        let missing = edit_outside("true", "original", "$root/missing", false)
+        assert missing is .Err(why) && why.starts_with("External editor failed: ENOENT") && why.ends_with("; prompt unchanged")
+        assert edit_outside("serum-editor-does-not-exist", "original", root, false) is .Err(why) && why == "Failed to launch external editor: serum-editor-does-not-exist"
+    }
+}
+
+test "external editor: the setting goes before VISUAL, EDITOR and the platform's own" {
+    for (setting, variables, windows, want) in [
+        (Option.Some("code --wait"), [("VISUAL", "vim"), ("EDITOR", "emacs")].to_vec(), false, "code --wait"),
+        (.Some("  "), [("VISUAL", "vim"), ("EDITOR", "emacs")].to_vec(), false, "vim"),
+        (.None, [("VISUAL", ""), ("EDITOR", "emacs")].to_vec(), false, "emacs"),
+        (.None, [], false, "nano"),
+        (.None, [], true, "notepad"),
+    ] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(variables)?) } { std.test.assert_eq_str(want, editor_command(setting, windows), want) }
+    }
+    assert editor_words("\"C:\\Program Files\\x.exe\"  --wait ", true) == ["C:\\Program Files\\x.exe", "--wait"].to_vec()
+    assert editor_words("code  --wait", false) == ["code", "--wait"].to_vec()
+    assert settings_in(r#"{"externalEditor":"code --wait"}"#, "FILE").external_editor == .Some("code --wait")
+}
+
+test "external editor: what comes back replaces the draft, and a failure leaves it" {
+    let key = pressed('g', terminal.MOD_CTRL)
+    let screen = ChatScreen { editing: true, bindings: EditorBindings.parse("", "{}") }
+    let pasted = std.text.join(Vec.filled(20, "line"), "\n")
+    screen.paste_prompt(pasted)
+    assert screen.asks_for_editor(key) && screen.errand == .Some(.Prompt)
+    screen.edited(.Prompt, .Err("External editor exited with code 1; prompt unchanged"))
+    assert screen.expanded_prompt() == pasted && screen.notice == "External editor exited with code 1; prompt unchanged"
+    screen.edited(.Prompt, .Ok("edited"))
+    assert screen.prompt.text() == "edited" && screen.markers.is_empty()
+    let _ = screen.prompt_key(tui.KeyEvent { code: '-', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    assert screen.expanded_prompt() == pasted
+    // While an answer is given the prompt is there, too. Without a prompt there is nothing to edit.
+    screen.editing = false
+    screen.errand = .None
+    assert !screen.asks_for_editor(key)
+    screen.queue.answering = true
+    assert screen.asks_for_editor(key)
+    screen.bindings = EditorBindings.parse("", r#"{"app.editor.external":"f4"}"#)
+    assert !screen.asks_for_editor(key) && screen.asks_for_editor(pressed(terminal.KEY_F1 + 3))
+}
+
+test "external editor: an answer of many lines can be written there, a key can't" {
+    let key = pressed('g', terminal.MOD_CTRL)
+    for (ask, hidden, works) in [
+        (serum.extensions.Ask.Lines { title: "Text", text: "before" }, false, true),
+        (.Line { title: "Name", placeholder: "" }, false, false),
+        (.Line { title: "Key", placeholder: "" }, true, false),
+    ] {
+        let screen = ChatScreen { editing: true }
+        screen.questions.ask(serum.extensions.Question { id: "one", extension: "x", ask: ask.clone(), hidden })
+        assert screen.asks_for_editor(key) == works
+        if works {
+            assert screen.errand == .Some(.Answer("one"))
+            screen.edited(.Answer("one"), .Ok("after"))
+            assert screen.questions.line.text() == "after" && screen.prompt.is_empty()
+            screen.edited(.Answer("other"), .Ok("no"))
+            assert screen.questions.line.text() == "after"
+        } else { assert screen.errand.is_none() }
+    }
+}
+
+test "suspend: Windows only says that it can't, and elsewhere the group stops" {
+    provide { std.sys.Host } {
+        for windows in [true, false] {
+            let screen = ChatScreen { editing: true }
+            let stopped = false
+            assert screen.suspend(windows) { stopped = true; true } is .Redraw
+            assert stopped == !windows
+            std.test.assert_eq_str("notice", screen.notice, if windows { "Suspend to background is not supported on Windows" } else { "" })
+        }
+        let screen = ChatScreen {}
+        let _ = screen.suspend(false) { false }
+        assert screen.notice == "Suspend failed"
+    }
+}
+
+test "suspend: the terminal is told again how to come back to the session" {
+    let reporter = ResumeReporter { token: .Some("t"), pid: 5 }
+    assert reporter.tell_again(7).is_empty()
+    let command = ResumeCommand { cwd: "/work", words: ["serum", "--session", "a"] }
+    let first = reporter.tell(.Some(command.clone()), 7)
+    assert !first.is_empty() && reporter.tell(.Some(command.clone()), 7).is_empty()
+    assert reporter.tell_again(7) == first && reporter.told == .Some(command)
+}
+
+test "double Escape: in an empty prompt it opens the tree, the fork or nothing" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let commands = std.sync.Channel.unbounded<ChatCommand>()
+        let prompts = commands.sink()
+        defer std.sync.Channel.release(move commands)
+        defer std.sync.Sink.release(move prompts)
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        for (setting, pause, text, want) in [
+            ("tree", 499u64, "", "tree"), ("fork", 499, " ", "/fork"), ("none", 1, "", ""), ("tree", 500, "", ""), ("tree", 1, "draft", ""), ("tree", 1, "!ls", ""),
+        ] {
+            let settings = settings_in("{\"doubleEscapeAction\":\"$setting\"}", "FILE")
+            let screen = ChatScreen { editing: true, double_escape: settings.double_escape }
+            screen.prompt.set_text(text.clone())
+            assert escape_prompt(mut screen, prompts, active) is .Redraw
+            // Escape takes a shell command back, and nothing else.
+            std.test.assert_eq_str("left", screen.prompt.text(), if text == "!ls" { "" } else { text })
+            if text != "!ls" {
+                std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+                assert escape_prompt(mut screen, prompts, active) is .Redraw
+            }
+            let got = if commands.try_recv() is .Ok(command) { match command { .OpenTree => "tree", .Session(name) => name.clone(), _ => "other" } } else { "" }
+            std.test.assert_eq_str("$setting $pause $text", got, want)
+            assert screen.editing == want.is_empty()
+            cancel_chat(active)
+            release_chat(active)
+        }
+    }
+}
