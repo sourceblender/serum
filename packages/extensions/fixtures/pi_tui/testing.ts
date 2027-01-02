@@ -1,6 +1,8 @@
 // What the tests beside this file need to run in Serum: `assert`, `describe` and `it` as in Node, and a terminal that
 // keeps its screen. They load after it and find all of it in `globalThis.testing`. Nothing here decides what is right.
-type Case = { name: string; run: () => unknown };
+type Case = { name: string; run: (t: Context) => unknown };
+// What to do once a case is over, as in Node.
+type Context = { after: (run: () => void) => void };
 const cases: Case[] = [], names: string[] = [];
 
 const shown = (value: unknown): string => JSON.stringify(value, (_key, one) => one === undefined ? "<undefined>" : typeof one === "function" ? "<function>" : typeof one === "number" && !Number.isFinite(one) ? `<${one}>` : one) ?? String(value);
@@ -29,13 +31,15 @@ const assert = {
 	},
 };
 const describe = (name: string, body: () => void) => { names.push(name); body(); names.pop(); };
-const it = (name: string, run: () => unknown) => { cases.push({ name: [...names, name].join(" > "), run }); };
+const it = (name: string, run: (t: Context) => unknown) => { cases.push({ name: [...names, name].join(" > "), run }); };
 
 // Runs all cases and prints what failed, with both values, and how many ran.
 const finish = async () => {
 	let passed = 0;
 	for (const { name, run } of cases) {
-		try { await run(); passed++; } catch (error) { console.log(`FAILED ${name}: ${error instanceof Error ? error.message : error}`); }
+		const after: (() => void)[] = [];
+		try { await run({ after: (run) => after.push(run) }); passed++; } catch (error) { console.log(`FAILED ${name}: ${error instanceof Error ? error.message : error}`); }
+		for (const run of after) run();
 		// An extension may only compute for so long without waiting.
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	}

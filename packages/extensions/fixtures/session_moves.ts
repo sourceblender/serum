@@ -1,5 +1,6 @@
 // Writes down what it hears of changes to another session, and can have its say about them.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 export default function (pi: ExtensionAPI) {
 	let mode = "", commands = 0;
@@ -22,4 +23,19 @@ export default function (pi: ExtensionAPI) {
 			commands += 1;
 		},
 	});
+	pi.registerCommand("again", { description: "Reloads", handler: async (_args, ctx) => ctx.reload() });
+	pi.registerCommand("send", { description: "Sends a command that reloads", handler: async () => { pi.sendUserMessage("/again", { expandPromptTemplates: true } as any); } });
+	pi.registerCommand("think", { description: "Thinks harder", handler: async (_args, ctx) => { pi.setThinkingLevel("high"); await ctx.reload(); } });
+	// The settings in a folder get a skill, or break.
+	pi.registerCommand("settings", {
+		description: "Changes the settings",
+		handler: async (args, ctx) => {
+			const [folder, how] = args.split(" ");
+			mkdirSync(`${folder}/brought/fresh`, { recursive: true });
+			writeFileSync(`${folder}/brought/fresh/SKILL.md`, "---\nname: fresh\ndescription: Fresh\n---\nBe fresh.\n");
+			writeFileSync(`${folder}/settings.json`, how === "broken" ? "{ nope" : JSON.stringify(how === "good" ? { skills: [`${folder}/brought`] } : {}));
+			await ctx.reload();
+		},
+	});
+	pi.registerCommand("names", { description: "Tells which skills there are", handler: async () => tell(`skills ${pi.getCommands().filter(({ source }: any) => source === "skill").map(({ name }) => name).join()}`) });
 }
