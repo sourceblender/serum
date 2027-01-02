@@ -676,7 +676,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `os`, `url`, `process` and `Buffer`, as far as pi's examples use them. Of 1,084 calls in Node 24 and Serum, 1,077
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
-    128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+    128 MiB is refused. `process.env` is a copy: what an
+    extension sets there, its programs see, and Serum's own tools don't. Programs
+    are looked up in the `PATH` they get, as in Node (`fixtures/pi_own_path.txt`, from pi 1.12.0).
   - `codemode` (`packages/extensions/sandbox.blood`, `prelude.blood`, `packages/serum/codemode.blood`,
     `codemode_output.blood`; pi `packages/codemode/src/sandbox.ts` and `extensions/codemode/{tool,execute}.ts`). The
     sandbox's JavaScript and the reading of a script's options are adapted from
@@ -854,7 +856,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, its MCP server, the notice about pay-as-you-go, and `/share` to it.
+  Not there yet: signing in with a browser or device code.
+- 2027-01-02 · `packages/serum/radius_billing.blood`: who pays for a Radius model, from pi's `core/radius.ts`. The warning that the
+  membership's credits are used up goes to the chat, and to an RPC client as the `extension_ui_request` with `notify` that pi sends.
+- 2027-01-02 · `packages/serum/share.blood`: **`/share`**, from pi's `modes/interactive/session-share.ts` at `65caf26a5a`. With the same
+  made-up `gh`, pi 1.12.0 and Serum ran the same commands and gave the same links and messages, with a gist made, refused and stopped,
+  and without a login. The upload to Radius was only tried against made-up answers. Nothing real was uploaded.
+  - Different: Serum says who can read what was shared, and how to delete a gist.
+  - Different: the page of a gist goes through a folder that only the user can open. It's gone afterwards.
+  - Different: `RADIUS_API_KEY` and a saved login aren't used when `models.json` has `radius` at another address. It's a gist then.
+  - Different: a link has to be a web address in plain characters, or the upload counts as failed.
+  - Different: the viewer's address is in `SERUM_SHARE_VIEWER_URL`. pi has `PI_SHARE_VIEWER_URL`. Without it both use pi's own.
+  - Different: a conversation that isn't being saved (`--no-session`) can be shared too. pi refuses.
+  - Different: an artifact is called "Serum session". Its last entry keeps pi's type, `pi.share`, which pi's viewer reads.
+- 2027-01-01 · `packages/serum/radius_mcp.blood`: **Radius's MCP server comes with the login**, from pi's `core/radius-mcp.ts` and
+  `cli/auth-login.ts`. `serum auth login radius` adds it to the global `mcp.json`, or makes an entry with that address use the
+  login.
+  - Different: an entry that can't be used still keeps its name. Pi only sees the good ones, and would write over it.
+  - Different: when `models.json` sends the `radius` key to another address, nothing is added, because the server wouldn't get
+    the key.
+  - Different: `/login` in the chat asks pi's question about the server after a typed key as well. pi asks only after a sign-in with the
+    browser, which Serum doesn't have for Radius yet. Serum leaves the `/reload` that connects to the server to the user.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -1306,7 +1328,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
   - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
   - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
-  - Not here: GitHub Copilot, as Serum doesn't have that provider, and newer lists from pi's server.
+  - Not here: newer lists from pi's server.
 - 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
   `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
   real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
@@ -1537,7 +1559,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
     after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
-  - Not there yet: the mark for pay-as-you-go accounts, which only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
@@ -1622,7 +1643,31 @@ What is left, row by row: [docs/parity/](parity/README.md).
   here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
   from `getApiKey` and with the registry's ends the same in both.
   - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
-  - Not there yet: Codex's and Google's Interactions API, `pi-ai/providers/all`, and 90 names of `@earendil-works/pi-coding-agent`.
+  - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
+- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 65 names of
+  `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
+  `core/skills.ts`, `core/model-resolver.ts`, `core/auth-storage.ts`, `core/resource-loader.ts`, `core/tools/{edit-diff,powershell}.ts`,
+  `core/trust-manager.ts`, `cli/args.ts`, `utils/clipboard.ts`, `modes/rpc/rpc-client.ts` and
+  `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
+  Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
+  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`). Finding a model, a key and a
+  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_one.txt`).
+  - Serum's own tools decode the pictures of `resizeImage` and `convertToPng`, with pi's rules for sizes and types. Bytes
+    differ, so a low `maxBytes` can end at another size. A limit given as `undefined` counts as left out, where pi encodes the
+    picture again. While an extension loads there is nobody to do it: that waits for `session_start`, and pi doesn't.
+  - Different: a component shows its keys also over RPC, where pi leaves the place empty.
+  - Not there: what runs a whole session (`createAgentSession`, `AgentSession`, `ModelRuntime`, `main`, the modes), since Serum isn't
+    a library. Nor what only such a program uses: `createExtensionRuntime`, `discoverAndLoadExtensions`, and the functions that make
+    pi's own extensions. `getDocsPath`, `getExamplesPath`, `getReadmePath` and `getPackageDir` are missing because nothing lies
+    beside Serum's program (C428). Each says so by name when it's used.
+- 2027-01-02 · `packages/extensions/blobs.blood`, **`Blob`, `File` and `FormData`**, written after the standards and Node 24's answers
+  (`fixtures/node_forms.txt`), also as bodies of `fetch`, `Request` and `Response`, with `blob()` and `formData()`. Anthropic's npm
+  package runs on them: pi's example `custom-provider-anthropic` sends the same requests as in pi 1.12.0, but for our prompt.
+  - Different: a `Blob` holds its bytes in memory, also one made of a large file. `stream()` gives them in one piece.
+- 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
+  (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
+  Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
+  - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -1654,8 +1699,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
-  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  Which models take it is the same for all 459 that pi lists for this API, and for GitHub Copilot's since it's here. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-02 · `packages/ai/copilot.blood`, **GitHub Copilot with a token**, from pi's `catalog/providers/github-copilot.ts`,
+  `providers/github-copilot.ts` and `api/github-copilot-headers.ts` at `65caf26a5a`. From the same models.dev list, pi's catalog code
+  makes the same 38 models (`test_data/pi_copilot_models.txt`), and 300 requests over five conversations are those of real pi 1.12.0,
+  headers too. So are its two decision models.
+  - Not here yet: signing in, and with it the models that your plan has and turning them on.
 - 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
   `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
   the model that answered. Anthropic's own list has it for the two models that pi has it for.
@@ -1860,7 +1910,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and the chat has none yet.
   - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
   - Different: results of MCP tools, and calls of built-in tools besides bash, read, write, edit and ls, are drawn by the page, not as in the chat.
-  - Not there yet: `--export`, `/share` and `/import`. During a run, `export_html` is answered when the run ends, as other commands are.
+  - During a run, `export_html` is answered when the run ends, as other commands are.
 - 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
   Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
@@ -2158,12 +2208,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
     placed once more after the next one. pi writes both at once.
   - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
-  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
   - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
     writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
   - Different: the size of a cell is asked again after the window changed.
-  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode, and pictures that aren't
-    PNG in an extension's own `Image`. Those are a line of text.
+  - iTerm2 draws them between the text in the regular mode only, as in pi. It gets the file as it is.
+  - Different: what an extension draws stays a line of text when a fullscreen chat in iTerm2 is left. pi asks the extension again.
+  - Not there yet: pictures that aren't PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
@@ -2318,7 +2368,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `parity/reconcile_regular_mode.py` does the same in both.
   - The chat is drawn on a page that nobody sees, by the same code as in fullscreen. The conversation goes above that page's prompt.
     Blood's `tui` only reads the keys meanwhile. It has one empty row, where the cursor is.
-  - Different: pictures in iTerm2 are a line of text here too. Kitty's are drawn.
+  - Different: a picture is as far in as the text around it. pi starts it at the edge.
   - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
     the cursor on. Blood doesn't tell that apart from a new size.
 - 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
@@ -2356,6 +2406,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     has on its regular screen, with the same seven effects.
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Two things around Radius that Serum leaves out.**
+  - Different: the animation that turns pi's logo into Radius's (`easter-egg-radius.ts`). pi 1.12.0 has it switched off, in
+    `RADIUS_INTRO_ENABLED`, and sends `/radius` to the model as a message. So does Serum.
+  - Different: there's no `PI_RADIUS_GATEWAY`. In pi it changes where `/bug` uploads a report. Serum's `/bug` uploads nothing.
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
 - 2027-01-02 · `packages/serum/chat_status.blood`: **what the chat says while it waits to ask again, or sums something up**, from
@@ -2370,7 +2424,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
     this API: a second at first, not half a second, and never for a quota that is used up.
   - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
-  - Not there yet: WebSockets, which pi tries first. Serum always does what pi does with `"transport": "sse"`.
   - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
     speak this API, with a token as its key. It was only tried against a local server with a made-up one.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
@@ -2387,3 +2440,25 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
   - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
     only Escape, and Ctrl+C never leaves.
+- 2027-01-02 · `packages/mcp/code_sign_in.blood`, `device_code.blood` and `app_ids.blood`: **signing in to xAI and Kimi Code with a
+  code**, from pi's `ai/src/auth/oauth/xai.ts`, `kimi-coding.ts` and `device-code.ts` at `65caf26a5a`. Renewals are in
+  `packages/serum/account_tokens.blood`, with ChatGPT's.
+  - The app IDs are pi's until Serum has its own. All of them are in `app_ids.blood`, and nowhere else.
+  - Different: Serum tells xAI that it's `serum` in `referrer`, where pi says `pi`.
+  - Different: a login only goes to `https://api.x.ai` or `https://api.kimi.com`, as ChatGPT's only goes to OpenAI.
+  - Different: what a service answers is never printed whole. pi shows the body of Kimi's answer, which can have tokens in it.
+  - Different: a Kimi address from `KIMI_CODE_OAUTH_HOST` has to have TLS, unless it's this machine. It is kept with the login as
+    `oauthHost`, and the login is renewed there. pi looks at the variable again each time.
+- 2027-01-02 · `packages/ai/codex_socket.blood` and `packages/ai/sockets.blood`: **a ChatGPT plan's API over a WebSocket**, from
+  pi's `api/openai-codex-responses.ts` at `65caf26a5a`. One connection for each session and account, only what is new once the
+  server has the rest, and HTTP for the rest of a session whose connection failed. How connections are kept and what a closed
+  one is called come from [pi-blood's `codex_ws.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex_ws.blood) at
+  `29ad5c4`. Next to pi 1.12.0 on a local server, 14 situations gave the same messages on the same connections, and the same
+  replies.
+  - Different: a connection that is cut without a word is "WebSocket closed 1006", and one that can't be opened says why. pi says
+    "WebSocket error" for both. The note on the reply has no `name`, `stack` or `code` of a JavaScript error.
+  - Different: a connection is only used again for the same address, sign-in and headers, and a failure counts for one address.
+    pi goes by the session and the account alone.
+  - Different: a connection that nobody uses for five minutes is closed at the next request or at the end, not by a timer.
+  - Different: messages aren't compressed, which pi's runtime offers the server.
+  - Not there yet: the setting `transport`. Until then it's always what pi does with `auto`.

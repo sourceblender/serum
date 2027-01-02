@@ -1,0 +1,213 @@
+/// WebSockets that stay open between requests. [`Wire.Socketed`] says when to open and keep one. Here they are only numbers, so
+/// that tests can do without a network.
+///
+/// From pi-blood's `codex_ws.blood` come the sizes, the short waits that let someone stop, and the words for a closed connection
+/// (see docs/CLONE-MAP.md).
+namespace serum.ai
+
+/// What came from the other end.
+pub enum Heard {
+    Said { text: str },
+    /// Nothing that matters, for now.
+    Nothing,
+    /// The connection is no more, for this reason.
+    Ended { why: str },
+}
+
+pub struct Dial {
+    url: str = "",
+    headers: Vec<(str, str)> = [],
+    allow_http: bool = false,
+    allow_private_ips: bool = false,
+    /// 0 is without end.
+    connect_ms: u64 = 15_000,
+}
+
+pub shareable service Sockets {
+    /// Opens one. It gets a number, or there's a reason why not.
+    fn open(dial: Dial, stop: Option<std.tasks.CancelToken>) -> Result<u64, str>;
+    /// Sends `text`. The answer is what went wrong, if anything.
+    fn say(number: u64, text: str, stop: Option<std.tasks.CancelToken>) -> Option<str>;
+    /// What comes within `wait_ms`.
+    fn hear(number: u64, wait_ms: u64) -> Heard;
+    fn close(number: u64);
+}
+
+/// No message may be larger, either way. Pictures go in them.
+const SOCKET_MOST: u64 = 67_108_864
+
+/// How long sending a message may take.
+const SOCKET_SAY_MS: u64 = 300_000
+
+linear struct OpenSocket {
+    number: u64,
+    conn: http.WsConn,
+}
+
+linear struct OpenSockets {
+    all: Vec<OpenSocket>,
+    last: u64 = 0,
+}
+
+fn OpenSockets.take(mut open: OpenSockets, number: u64) -> Option<OpenSocket> {
+    for at in 0..open.all.len_linear() {
+        if open.all.view_linear()[at].number == number { return open.all.try_remove(at) }
+    }
+    .None
+}
+
+/// The address of `url` for a WebSocket.
+fn socket_url(url: str) -> str {
+    if url.starts_with("https://") { "wss://${url[8..]}" } else if url.starts_with("http://") { "ws://${url[7..]}" } else { url.clone() }
+}
+
+/// Something that may take long, on a task of its own, so that it can be stopped.
+enum SocketJob {
+    Open { dial: Dial },
+    Say { number: u64, text: str },
+}
+
+pub layer Sockets.Live: Sockets needs { http.HostLookup, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+    let open: std.sync.Shared<std.sync.Mutex<OpenSockets>> = std.sync.Shared.new_mutex(OpenSockets { all: Vec.new_linear<OpenSocket>() })
+    defer close_sockets(move open)
+
+    fn open(dial: Dial, stop: Option<std.tasks.CancelToken>) -> Result<u64, str> { socket_job(open, SocketJob.Open { dial: dial.clone() }, stop) }
+
+    fn say(number: u64, text: str, stop: Option<std.tasks.CancelToken>) -> Option<str> {
+        socket_job(open, SocketJob.Say { number, text: text.clone() }, stop).err()
+    }
+
+    fn hear(number: u64, wait_ms: u64) -> Heard {
+        let taken = open.with_mutex { mut held => held.take(number) }
+        match move taken {
+            .Some(one) => {
+                let heard = hear_socket(mut one.conn, wait_ms)
+                open.with_mutex { mut held => held.all.push_linear(move one) }
+                heard
+            },
+            .None => Heard.Ended { why: "WebSocket closed" },
+        }
+    }
+
+    fn close(number: u64) {
+        let taken = open.with_mutex { mut held => held.take(number) }
+        match move taken {
+            .Some(one) => hang_up(move one),
+            .None => {},
+        }
+    }
+}
+
+fn hang_up(move one: OpenSocket) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+    let OpenSocket { conn, .. } = move one
+    conn.close(http.WsClose.normal(), 200)
+}
+
+fn close_sockets(move open: std.sync.Shared<std.sync.Mutex<OpenSockets>>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+    std.sync.Shared.release_mutex_with(move open) { move held =>
+        let OpenSockets { all, .. } = move held
+        Vec.drain_with(move all) { move one => hang_up(move one) }
+    }
+}
+
+fn is_late(failed: http.WsConnError) -> bool { failed is .Transport(http.FetchError.Timeout { .. }) }
+
+/// What went wrong. A header may hold a token, so a bad one isn't shown.
+fn socket_failure(failed: http.WsConnError) -> str {
+    match failed {
+        .Protocol(http.WsError.BadUpgrade { status, .. }) => "WebSocket error: HTTP $status",
+        .Protocol(http.WsError.TooLarge { len, .. }) => "WebSocket error: a message of $len bytes is too big",
+        .Protocol(http.WsError.BadHeader { .. }) => "WebSocket error: a header can't be sent",
+        .Protocol(_) => "WebSocket error",
+        .Transport(why) => "WebSocket error: $why",
+    }
+}
+
+fn hear_socket(mut conn: http.WsConn, wait_ms: u64) -> Heard needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+    let next = conn.next_event(std.sys.Clock.now() + wait_ms * 1_000_000) catch {
+        failed => return if is_late(failed) { Heard.Nothing } else { Heard.Ended { why: socket_failure(failed) } }
+    }
+    match next {
+        .Some(.Message(.Text(text))) => Heard.Said { text: text.clone() },
+        .Some(.Message(.Binary(bytes))) => Heard.Said { text: std.text.from_utf8_lossy(bytes) },
+        .Some(.Closed(how)) => Heard.Ended { why: closed_words(how) },
+        .Some(_) => Heard.Nothing,
+        .None => Heard.Ended { why: "WebSocket closed" },
+    }
+}
+
+/// How pi tells that a connection was closed, and with which number.
+fn closed_words(how: http.WsClosed) -> str {
+    match how {
+        .Abnormal => "WebSocket closed 1006",
+        .Clean(.NoStatus) => "WebSocket closed 1005",
+        .Clean(.Status { code, reason }) => "WebSocket closed $code ${if reason.is_empty() && code == 1009 { "message too big" } else { reason.clone() }}".trim().clone(),
+    }
+}
+
+/// Does `job` on another task, and gives up on it when `stop` says so. The answer is the number of the connection.
+fn socket_job(open: std.sync.Shared<std.sync.Mutex<OpenSockets>>, job: SocketJob, stop: Option<std.tasks.CancelToken>) -> Result<u64, str> needs { http.HostLookup, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+    let .Some(stop) = stop else { return do_socket_job(open, job) }
+    scope {
+        let task = fork { do_socket_job(open, job) }
+        while !task.is_finished() {
+            if stop.wait_timeout(5_000_000) {
+                task.cancel()
+                return .Err("Request was aborted")
+            }
+        }
+        task.join_ok()
+    }
+}
+
+fn do_socket_job(open: std.sync.Shared<std.sync.Mutex<OpenSockets>>, job: SocketJob) -> Result<u64, str> needs { http.HostLookup, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
+    match job {
+        .Open { dial } => {
+            let conn = match move dial_socket(dial) {
+                .Ok(conn) => conn,
+                .Err(why) => return .Err(why.clone()),
+            }
+            let number = open.with_mutex { mut held =>
+                held.last += 1
+                held.last
+            }
+            let one = OpenSocket { number, conn: move conn }
+            // Whoever asked has gone.
+            if std.tasks.scope_cancelled() {
+                hang_up(move one)
+                return .Err("Request was aborted")
+            }
+            open.with_mutex { mut held => held.all.push_linear(move one) }
+            .Ok(number)
+        },
+        .Say { number, text } => {
+            let taken = open.with_mutex { mut held => held.take(number) }
+            match move taken {
+                .Some(one) => {
+                    let sent: Result<(), http.WsConnError> = try { one.conn.send_text(text, std.sys.Clock.now() + SOCKET_SAY_MS * 1_000_000)? }
+                    open.with_mutex { mut held => held.all.push_linear(move one) }
+                    if sent is .Err(failed) { .Err(socket_failure(failed)) } else { .Ok(number) }
+                },
+                .None => .Err("WebSocket closed"),
+            }
+        },
+    }
+}
+
+fn dial_socket(dial: Dial) -> Result<http.WsConn, str> needs { http.HostLookup, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
+    let route = serum.proxy.Proxies.route(dial.url)
+    if serum.proxy.refused(route, dial.url, dial.allow_private_ips) is .Some(why) { return .Err("WebSocket error: $why") }
+    let config = http.WsDialConfig {
+        allow_insecure: dial.allow_http,
+        allow_private_ips: dial.allow_private_ips,
+        connect_timeout_ms: if dial.connect_ms == 0 { 86_400_000 } else { dial.connect_ms },
+        client: http.WsClientConfig { max_frame_bytes: SOCKET_MOST, max_message_bytes: SOCKET_MOST },
+    }
+    let opened: Result<http.WsConn, http.WsConnError> = provide { serum.proxy.Tunnel(route), serum.proxy.Lookup(route) } {
+        try { http.WsConn.connect(socket_url(dial.url), dial.headers, .None, config)? }
+    }
+    match move opened {
+        .Ok(conn) => .Ok(move conn),
+        .Err(failed) => .Err(if is_late(failed) { "WebSocket connect timeout after ${dial.connect_ms}ms" } else { socket_failure(failed) }),
+    }
+}

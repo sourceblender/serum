@@ -1,0 +1,94 @@
+/// Pi coding-agent/test/footer-width.test.ts and core/radius.ts.
+namespace serum
+
+test "footer: Radius overflow and replenishment change the label but not the session cost" {
+    let model = serum.ai.Model { provider: "fixture", id: "m", api: "pi-messages" }
+    let plan = radius_pool(model, serum.ai.WireHead { status: 200, headers: [("X-Radius-Credit-Pool", "plan")] })
+    let paid = radius_pool(model, serum.ai.WireHead { status: 204, headers: [("x-radius-credit-pool", "payg")] })
+    assert overflow(plan, paid)
+    assert !overflow(.None, paid) && !overflow(paid, paid) && !overflow(paid, plan)
+    let totals = serum.sessions.SessionTotals { cost: 0.5 }
+    for (pool, want) in [(plan.clone(), "(sub)"), (paid.clone(), "(payg)"), (plan.clone(), "(sub)")] {
+        let footer = Footing { totals: totals.clone(), billing: billing_label(pool, model, false) }
+        assert footer.line(120).before == "$$0.500 $want "
+    }
+    assert billing_label(.None, model, false).is_empty()
+    assert billing_label(paid, model, true) == "(payg)"
+    assert Footing { billing: billing_label(plan, model, false) }.line(120).before == "$$0.000 (sub) "
+}
+
+test "footer: Radius credits belong to the responding provider and model only" {
+    let model = serum.ai.Model { provider: "fixture", id: "m", api: "pi-messages" }
+    let head = serum.ai.WireHead { status: 200, headers: [("x-radius-credit-pool", "plan")] }
+    let plan = radius_pool(model, head)
+    for other in [serum.ai.Model { id: "n", ..model.clone() }, serum.ai.Model { provider: "other", ..model.clone() }, serum.ai.Model { api: "openai-completions", ..model.clone() }] {
+        assert billing_label(plan, other, false).is_empty()
+        assert !overflow(plan, radius_pool(other, serum.ai.WireHead { status: 200, headers: [("x-radius-credit-pool", "payg")] }))
+    }
+    assert radius_pool(model, serum.ai.WireHead { status: 200 }).is_none()
+    assert radius_pool(model, serum.ai.WireHead { status: 200, headers: [("x-radius-credit-pool", "unknown")] }).is_none()
+}
+
+test "footer: only successful HTTP responses replace the credit pool" {
+    let model = serum.ai.Model { provider: "fixture", id: "m", api: "pi-messages" }
+    let asks = std.sync.Channel.unbounded<LoopAsk>()
+    let sink = asks.sink()
+    defer std.sync.Channel.release(move asks)
+    defer std.sync.Sink.release(move sink)
+    for code in [199u16, 300u16, 429u16, 500u16] {
+        report_pool(sink, model, serum.ai.WireHead { status: code, headers: [("x-radius-credit-pool", "payg")] })
+        assert asks.try_recv().is_err()
+    }
+    report_pool(sink, model, serum.ai.WireHead { status: 200, headers: [("x-radius-credit-pool", "payg")] })
+    assert asks.try_recv() is .Ok(.Billing { pool: .Some(paid) }) && paid.payg
+    report_pool(sink, model, serum.ai.WireHead { status: 299 })
+    assert asks.try_recv() is .Ok(.Billing { pool: .None })
+}
+
+const GATE_MODELS: str = r#"{"providers":{"gate":{"baseUrl":"https://gate.test/v1","api":"pi-messages","apiKey":"k","models":[{"id":"m"},{"id":"n"}]},"kimi-coding":{"api":"pi-messages","baseUrl":"https://gate.test/v1","apiKey":"k","models":[{"id":"m"}]}}}"#
+
+/// Each answer says the next of `pools`, if it's not empty.
+layer Pools(pools: Vec<str>, move at: std.sync.Shared<std.sync.Mutex<u64>>): serum.ai.Wire {
+    fn send(_request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let pool = at.with_mutex { mut at =>
+            at += 1
+            pools.get_cloned(at - 1) ?? ""
+        }
+        on_head(serum.ai.WireHead { status: 200, headers: if pool.is_empty() { [] } else { [("X-Radius-Credit-Pool", pool.clone())] } })
+        let _ = on_event(http.SseEvent { data: r#"{"type":"done","reason":"stop"}"# })
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "billing: a client is told, with extensions that listen and without, and JSON lines say nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-told")?
+        defer { let _ = try home.close() }
+        std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+        std.sys.write_text("${home.path()}/.serum/agent/models.json", GATE_MODELS)?
+        let listens = "${home.path()}/listens.ts"
+        std.sys.write_text(listens, "export default (pi) => { pi.on(\"after_provider_response\", () => {}) }")?
+        let none: Vec<str> = []
+        let asks = typed(["a", "b", "c", "d", "e"])
+        // A new session knows nothing of who paid in the one before.
+        let anew = [asks[0].clone(), "{\"type\":\"new_session\"}", asks[1].clone()].to_vec()
+        for (extension, lines, want) in [(none.clone(), asks.clone(), 2u64), ([listens.clone()].to_vec(), asks, 2u64), (none, anew, 0u64)] {
+            let at = std.sync.Shared.new_mutex<u64>(0)
+            defer std.sync.Shared.release_mutex(move at)
+            let said = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, Pools(["plan", "payg", "payg", "plan", "payg"], at.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                provide { RpcInput.InTurn } {
+                    std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+                    let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: "gate/m", extension: extension.clone() })?
+                }
+                std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+            }
+            let asked = said.lines().filter { line => line.contains("extension_ui_request") }
+            assert asked.len() == want
+            if want == 0 { continue }
+            let one = json(asked[0])
+            std.test.assert_eq_str("told", "${saved_text(one, "method")} ${saved_text(one, "notifyType")}: ${saved_text(one, "message")}", "notify warning: Your Radius membership credits have been used up. This model is now using pay-as-you-go credits.")
+            assert !saved_text(one, "id").is_empty() && saved_text(one, "id") != saved_text(json(asked[1]), "id")
+        }
+    }
+    assert json_line(.Warned { text: "x" }).is_empty()
+}

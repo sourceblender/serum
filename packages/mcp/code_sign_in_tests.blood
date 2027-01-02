@@ -1,0 +1,133 @@
+/// pi `ai/test/xai-oauth.test.ts` and `kimi-coding-oauth.test.ts`. The services are pretended, on a clock that doesn't make
+/// anybody wait.
+namespace serum.mcp
+
+const XAI_CODE: str = r#"{"device_code":"dev","user_code":"ABCD-1234","verification_uri":"https://accounts.x.ai/device","expires_in":900,"interval":5}"#
+const KIMI_CODE: str = r#"{"device_code":"dev","user_code":"WXYZ","verification_uri":"https://www.kimi.com/device","verification_uri_complete":"https://www.kimi.com/device?code=WXYZ"}"#
+const GOOD_TOKENS: str = r#"{"access_token":"a1","refresh_token":"r1","expires_in":3600}"#
+
+/// Gives `answers` one after another, and notes what was asked and when.
+layer Desk.InTurn(answers: Vec<(u16, str)>, asked: std.sync.Channel<str>, began: u64): Desk needs { std.sys.Clock } {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn send(ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        let at = count.with { mut n => n += 1; n - 1 }
+        let _ = asked.send("${(std.sys.Clock.now() - began) / 1_000_000_000} ${ask.url} ${ask.body}")
+        let .Some((status, body)) = answers.get_cloned(at) else { fail Failed { reason: Reason.Broken, why: "nothing more to say" } }
+        Reply { status, body }
+    }
+}
+
+/// How a sign-in ends, what was asked, and what the person was shown. The wall clock stands at zero.
+fn code_trial(service: CodeService, answers: Vec<(u16, str)>, stop_after_ms: i64 = 0) -> (str, Vec<str>, str) needs { std.sys.Clock, std.tasks.Tasks } {
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let began = std.sys.Clock.now()
+    let ended = provide { Desk.InTurn(answers, asked, began), Person.Elsewhere(errands, typed) } {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        scope {
+            let stop = over.token()
+            let signing = fork { login_told(service, stop) }
+            if stop_after_ms > 0 {
+                std.sys.Clock.sleep(std.time.millis(stop_after_ms))
+                over.cancel()
+            }
+            signing.join_ok()
+        }
+    }
+    let shown: Vec<str> = []
+    for errand in std.sync.Channel.into_vec(move errands) {
+        match errand {
+            .ShowCode { page, code } => shown.push("$page $code"),
+            .Show { url } => shown.push("opened $url"),
+            .Done => shown.push("done"),
+        }
+    }
+    std.sync.Channel.release(move typed)
+    (ended, std.sync.Channel.into_vec(move asked), std.text.join(shown, "|"))
+}
+
+fn login_told(service: CodeService, stop: std.tasks.CancelToken) -> str needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } {
+    let login = code_login(service, stop) catch { GaveUp {} => return "gave up", Failed { why, .. } => return why }
+    "${login.access} ${login.refresh} ${login.host}".trim().clone()
+}
+
+test "xAI is asked for a code, and then waited for at its pace" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let (ended, asked, shown) = code_trial(.Xai, [(200, XAI_CODE), (400, "{\"error\":\"authorization_pending\"}"), (400, "{\"error\":\"slow_down\",\"interval\":10}"), (200, GOOD_TOKENS)])
+        std.test.assert_eq_str("ended", ended, "a1 r1")
+        std.test.assert_eq_str("shown", shown, "https://accounts.x.ai/device ABCD-1234|done")
+        assert asked.len() == 4
+        std.test.assert_eq_str("code", asked[0], "0 https://auth.x.ai/oauth2/device/code client_id=$XAI_APP&scope=openid%20profile%20email%20offline_access%20grok-cli%3Aaccess%20api%3Aaccess&referrer=serum")
+        let form = "https://auth.x.ai/oauth2/token grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&client_id=$XAI_APP&device_code=dev"
+        for (index, second) in [(1u64, 5u64), (2, 10), (3, 20)] { std.test.assert_eq_str("token", asked[index], "$second $form") }
+    }
+}
+
+test "Kimi Code is signed in to the same way, at another place if the user names one" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let (ended, asked, shown) = code_trial(.Kimi(KIMI_HOST), [(200, KIMI_CODE), (400, "{\"error\":\"authorization_pending\"}"), (200, GOOD_TOKENS)])
+        std.test.assert_eq_str("ended", ended, "a1 r1")
+        std.test.assert_eq_str("shown", shown, "https://www.kimi.com/device?code=WXYZ WXYZ|done")
+        std.test.assert_eq_str("code", asked[0], "0 https://auth.kimi.com/api/oauth/device_authorization client_id=$KIMI_APP")
+        assert asked[1].starts_with("5 https://auth.kimi.com/api/oauth/token grant_type=") && asked[2].starts_with("10 ")
+        let other = kimi_at("http://127.0.0.1:9//")?
+        assert other == CodeService.Kimi("http://127.0.0.1:9")
+        std.test.assert_eq_str("host", code_trial(other, [(200, KIMI_CODE), (200, GOOD_TOKENS)]).0, "a1 r1 http://127.0.0.1:9")
+        assert kimi_at(" ")? == CodeService.Kimi(KIMI_HOST)
+        for bad in ["http://kimi.example.com", "nowhere"] { assert (try kimi_at(bad)).is_err() }
+    }
+}
+
+test "a page that isn't a web page is never shown" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        for page in ["file:///etc/passwd", "javascript:alert(1)", "http://accounts.x.ai/device"] {
+            for code in [XAI_CODE.replace("https://accounts.x.ai/device", page), XAI_CODE.replace("\"expires_in\"", "\"verification_uri_complete\":\"$page\",\"expires_in\"")] {
+                let (ended, asked, shown) = code_trial(.Xai, [(200, code.clone())])
+                std.test.assert_eq_str(page, "$ended ${asked.len()} $shown", "Untrusted verification URI in xAI OAuth response 1 ")
+            }
+        }
+        std.test.assert_eq_str("kimi", code_trial(.Kimi(KIMI_HOST), [(200, KIMI_CODE.replace("https://www.kimi.com/device?", "file:///x?"))]).0, "Untrusted verification URI in Kimi Code OAuth response")
+    }
+}
+
+test "a sign-in with a code says why it failed" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let cases: Vec<(CodeService, u16, str, str)> = [
+            (.Xai, 400, "{\"error\":\"access_denied\"}", "xAI device authorization was denied"),
+            (.Xai, 400, "{\"error\":\"authorization_denied\"}", "xAI device authorization was denied"),
+            (.Xai, 400, "{\"error\":\"expired_token\"}", "xAI device code expired. Log in again for a new one"),
+            (.Xai, 400, "{\"error\":\"odd\",\"error_description\":\"no luck\"}", "xAI device token polling failed (HTTP 400): no luck"),
+            (.Kimi(KIMI_HOST), 400, "{\"error\":\"access_denied\"}", "Kimi Code device authorization was denied"),
+            (.Kimi(KIMI_HOST), 503, "{\"error\":\"authorization_pending\"}", "Kimi Code device token polling failed (HTTP 503): authorization_pending"),
+            (.Xai, 200, "{\"access_token\":\"a1\"}", "Invalid xAI OAuth response field: refresh_token"),
+        ]
+        for (service, status, body, want) in cases {
+            let code = if service is .Xai { XAI_CODE } else { KIMI_CODE }
+            std.test.assert_eq_str(want, code_trial(service, [(200, code), (status, body.clone())]).0, want)
+        }
+        std.test.assert_eq_str("no code", code_trial(.Xai, [(403, "{\"error\":\"unauthorized_client\"}")]).0, "xAI device authorization failed (HTTP 403): unauthorized_client")
+        std.test.assert_eq_str("no end", code_trial(.Xai, [(200, XAI_CODE.replace("900", "0"))]).0, "Invalid xAI OAuth response field: expires_in")
+        std.test.assert_eq_str("no user code", code_trial(.Kimi(KIMI_HOST), [(200, KIMI_CODE.replace("user_code", "x"))]).0, "Invalid Kimi Code OAuth response field: user_code")
+        let (ended, asked, _) = code_trial(.Xai, [(200, XAI_CODE)], 2_000)
+        assert ended == "gave up" && asked.len() == 1
+    }
+}
+
+test "the tokens of xAI and Kimi Code are read as pi reads them" {
+    // xAI's count as over five minutes early, and may leave out their end and a new refresh token.
+    let xai = CodeService.Xai
+    assert xai.tokens(200, GOOD_TOKENS, 1_000)?.ends_at == 3_301_000
+    let same = xai.tokens(200, "{\"access_token\":\"a2\"}", 0, "r0")?
+    assert same.access == "a2" && same.refresh == "r0" && same.ends_at == 3_300_000
+    let kimi = CodeService.Kimi(KIMI_HOST)
+    assert kimi.tokens(200, GOOD_TOKENS, 1_000)?.ends_at == 3_601_000
+    for body in ["{\"access_token\":\"a2\",\"expires_in\":5}", "{\"access_token\":\"a2\",\"refresh_token\":\"r2\"}", "[]"] { assert (try kimi.tokens(200, body, 0, "r0")).is_err() }
+    for (service, status, body, want) in [(xai.clone(), 400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"revoked\"}", "invalid_grant"), (kimi.clone(), 401, "{}", "invalid_grant"), (kimi, 403, "{}", "invalid_grant"), (xai.clone(), 401, "{}", "")] {
+        let _ = service.tokens(status, body, 0, "r0") catch { NoTokens { code, .. } => { std.test.assert_eq_str(body, code, want); continue } }
+        std.test.assert_msg(false, "$status was good")
+    }
+    std.test.assert_eq_str("renewal", xai.renewal(AccountLogin { refresh: "r 1" }), "grant_type=refresh_token&client_id=$XAI_APP&refresh_token=r%201")
+}

@@ -20,7 +20,7 @@ pub enum AuthCommand {
 pub struct AuthLoginArgs {
     @cli.Command(positional: true, help: "The provider, such as groq or litellm")
     pub provider: str,
-    @cli.Command(long: "api-key", help: "Save an API key instead of signing in with an account. OpenRouter and OpenAI have accounts here so far")
+    @cli.Command(long: "api-key", help: "Save an API key instead of signing in with an account. OpenRouter, OpenAI, xAI and Kimi have accounts here so far")
     pub api_key: bool,
     @cli.Command(long: "no-browser", help: "Show the page to sign in at, without opening it")
     pub no_browser: bool,
@@ -195,11 +195,12 @@ fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.ai.Fet
     if origins != key_origins(provider.id, std.json.Value.Null) && !origins.is_empty() {
         std.sys.Stdio.eprintln("models.json sends this key to ${std.text.join(origins.filter { origin => !origin.is_empty() }, ", ")}.")
     }
-    if provider.id == CHATGPT && !args.api_key && origins != [CHATGPT_ORIGIN].to_vec() {
-        std.sys.Stdio.eprintln("A ChatGPT login is only good at $CHATGPT_ORIGIN. serum auth login openai --api-key saves a key for the other address.")
+    let plan = plan_of(provider.id)
+    if plan is .Some(plan) && !args.api_key && origins != [plan.origin.clone()].to_vec() {
+        std.sys.Stdio.eprintln("${plan.only_good_at()}. serum auth login ${plan.id} --api-key saves a key for the other address.")
         return 1
     }
-    if [ACCOUNT_PROVIDER, CHATGPT].to_vec().contains(provider.id) && !args.api_key {
+    if (provider.id == ACCOUNT_PROVIDER || plan.is_some()) && !args.api_key {
         return use_account(provider, origins, folder, !args.no_browser)?
     }
     let answers = (if provider.id == AMAZON { ask_amazon()? } else if provider.id == LLAMA { ask_all(llama_questions())? } else { ask_all(questions_for(provider))? }) catch {
@@ -219,6 +220,10 @@ fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.ai.Fet
         return 1
     }
     std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of())?
+    if is_for_radius_server(provider.id, origins) {
+        let (added, note) = add_radius_server(folder)
+        if !added { std.sys.Stdio.eprintln(note) } else if !note.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str("$note\n").view_of())? }
+    }
     0
 }
 
@@ -234,7 +239,7 @@ fn save_answers(provider: LoginProvider, answers: Vec<(Question, str)>, origins:
 }
 
 /// Signs in with an account, and saves what comes of it.
-fn use_account(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn use_account(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if !Hands.take_keys("") {
         std.sys.Stdio.eprintln(NO_TERMINAL)
         return 1
@@ -252,20 +257,27 @@ fn use_account(provider: LoginProvider, origins: Vec<str>, folder: str, opens_pa
 }
 
 /// Whether someone is signed in now, and what to say of it.
-fn account_login(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool, mut interrupt: Interrupt) -> (bool, str) needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn account_login(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool, mut interrupt: Interrupt) -> (bool, str) needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let file = key_file(folder)
     // A key that can't be saved would stay behind at OpenRouter.
     let saved = file.read() catch {
         serum.mcp.LoginTrouble { why } => return (false, "Failed to log in to ${provider.name}: $why")
     }
-    let is_chatgpt = provider.id == CHATGPT
-    let target = if is_chatgpt {
+    let makes_key = provider.id == ACCOUNT_PROVIDER
+    let target = if provider.id == CHATGPT {
         let device = device_id(folder) catch {
             serum.mcp.LoginTrouble { why } => return (false, "Failed to log in to ${provider.name}: $why")
         }
         SignIn.ChatGpt { opens_page, device, known: login_in(saved.get(CHATGPT) ?? std.json.Value.Null) }
-    } else {
+    } else if makes_key {
         SignIn.OpenRouter { opens_page }
+    } else if provider.id == GROK {
+        SignIn.Code { opens_page, name: provider.name.clone(), service: .Xai }
+    } else {
+        let named = std.sys.Env.var("KIMI_CODE_OAUTH_HOST") ?? ""
+        if named.is_empty() { named = std.sys.Env.var("KIMI_OAUTH_HOST") ?? "" }
+        let service = serum.mcp.kimi_at(named) catch { serum.mcp.Failed { why, .. } => return (false, "Failed to log in to ${provider.name}: $why") }
+        SignIn.Code { opens_page, name: provider.name.clone(), service }
     }
     let (outcome, by_key) = watch_sign_in(target, ACCOUNT_SECONDS, mut interrupt)
     // One that came with the answer counts too.
@@ -273,12 +285,12 @@ fn account_login(provider: LoginProvider, origins: Vec<str>, folder: str, opens_
     let is_stopped = by_key || interrupt.stopped
     // Whoever stops it gets no login, also when the key came at the same moment.
     if is_stopped || !outcome.is_good {
-        let may_have_key = !is_chatgpt && (outcome.is_late || outcome.is_good)
+        let may_have_key = makes_key && (outcome.is_late || outcome.is_good)
         return (false, if may_have_key { LATE_STOP } else if is_stopped { LOGIN_STOPPED } else { outcome.text })
     }
     let _ = file.set(provider.id, .Some(account_entry(outcome.login, origins))) catch {
         serum.mcp.LoginTrouble { why } => {
-            let left = if is_chatgpt { "" } else { "\nOpenRouter has made a key that nothing uses now. You can delete it in your settings there." }
+            let left = if !makes_key { "" } else { "\nOpenRouter has made a key that nothing uses now. You can delete it in your settings there." }
             return (false, "Failed to save the login for ${provider.name}: $why$left")
         }
     }

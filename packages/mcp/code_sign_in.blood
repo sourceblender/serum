@@ -1,0 +1,161 @@
+/// Signing in to xAI and Kimi Code with a code that is entered in a browser, on this machine or another (pi
+/// `ai/src/auth/oauth/xai.ts` and `kimi-coding.ts`).
+namespace serum.mcp
+
+const XAI_HOST: str = "https://auth.x.ai"
+const XAI_SCOPES: str = "openid profile email offline_access grok-cli:access api:access"
+pub const KIMI_HOST: str = "https://auth.kimi.com"
+/// xAI's tokens count as over this long before they are, as pi writes them down.
+const XAI_ENDS_EARLY_MS: u64 = 300_000
+const XAI_USUAL_SECONDS: f64 = 3600.0
+/// How long a code of Kimi's is good for when it doesn't say.
+const KIMI_CODE_SECONDS: f64 = 900.0
+const CODE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+/// Who signs people in with a code.
+@derive(std.Eq)
+pub enum CodeService {
+    Xai,
+    /// At this address. Anything but [[KIMI_HOST]] was put into the environment by the user.
+    Kimi(str),
+}
+
+/// A code to enter, and where.
+struct CodePage {
+    device: str,
+    code: str,
+    page: str,
+    pace: CodePace,
+}
+
+fn CodeService.name(service: CodeService) -> str { if service is .Xai { "xAI" } else { "Kimi Code" } }
+
+fn CodeService.app(service: CodeService) -> str { if service is .Xai { XAI_APP } else { KIMI_APP } }
+
+fn CodeService.codes_at(service: CodeService) -> str {
+    match service {
+        .Xai => "$XAI_HOST/oauth2/device/code",
+        .Kimi(host) => "$host/api/oauth/device_authorization",
+    }
+}
+
+pub fn CodeService.tokens_at(service: CodeService) -> str {
+    match service {
+        .Xai => "$XAI_HOST/oauth2/token",
+        .Kimi(host) => "$host/api/oauth/token",
+    }
+}
+
+/// Where Kimi signs people in: `wanted`, if the user names another place. Only this machine may do it without TLS.
+pub fn kimi_at(wanted: str) -> CodeService fails { Failed } {
+    let host = wanted.trim().clone()
+    while host.ends_with("/") { host = host[..host.len() - 1].clone() }
+    if host.is_empty() { return .Kimi(KIMI_HOST) }
+    if !is_private(host) { fail Failed { reason: Reason.Broken, why: "KIMI_CODE_OAUTH_HOST has to be an https address" } }
+    .Kimi(host)
+}
+
+/// Shows a code, and waits until the person entered it. Nothing is saved here.
+pub fn code_login(service: CodeService, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let fields: Vec<(str, str)> = [("client_id", service.app())]
+    if service is .Xai { fields.append_cloned([("scope", XAI_SCOPES), ("referrer", "serum")]) }
+    let reply = service.post(service.codes_at(), fields, stop) catch { failed => if stop.is_cancelled() { fail GaveUp {} } else { fail failed } }
+    let shown = service.read_page(reply)?
+    Person.show_code(shown.page, shown.code)
+    defer Person.done()
+    let form: Vec<(str, str)> = [("grant_type", CODE_GRANT), ("client_id", service.app()), ("device_code", shown.device.clone())]
+    wait_for_code<AccountLogin>(shown.pace, stop) {
+        match try service.post(service.tokens_at(), form, stop) {
+            .Ok(reply) => service.state_of(reply, unix_ms()),
+            .Err(failed) => CodeState.Over(failed.clone()),
+        }
+    }?
+}
+
+fn CodeService.post(service: CodeService, url: str, fields: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    Desk.send(Ask { url: url.clone(), headers, body: form_of(fields), limit_ms: DESK_MS * 2 }, stop)?
+}
+
+/// The code in an answer. What a browser is to open has to be a web page, and xAI's has to have TLS.
+fn CodeService.read_page(service: CodeService, reply: Reply) -> CodePage fails { Failed } {
+    let said = json_in(reply.body)
+    if !is_fine(reply) { fail broken(service.refusal("device authorization", reply)) }
+    let (page, whole) = (text_at(said, "verification_uri"), text_at(said, "verification_uri_complete"))
+    for (field, text) in [("device_code", text_at(said, "device_code")), ("user_code", text_at(said, "user_code")), ("verification_uri", page.clone())] {
+        if text.is_empty() { fail broken("Invalid ${service.name()} OAuth response field: $field") }
+    }
+    for address in [page.clone(), whole.clone()] {
+        let is_good = if service is .Xai { std.text.lower(address).starts_with("https://") && is_web_address(address) } else { is_web_address(address) }
+        if !address.is_empty() && !is_good { fail broken("Untrusted verification URI in ${service.name()} OAuth response") }
+    }
+    let good_for = above_zero(said, "expires_in")
+    if good_for.is_none() {
+        if service is .Xai { fail broken("Invalid xAI OAuth response field: expires_in") }
+        good_for = .Some(KIMI_CODE_SECONDS)
+    }
+    CodePage {
+        device: text_at(said, "device_code"),
+        code: text_at(said, "user_code"),
+        page: if whole.is_empty() { page } else { whole },
+        pace: CodePace { interval: above_zero(said, "interval"), expires_in: good_for, waits_first: true },
+    }
+}
+
+/// What the service says of a code that is being waited for.
+fn CodeService.state_of(service: CodeService, reply: Reply, now_ms: u64) -> CodeState<AccountLogin> {
+    if is_fine(reply) {
+        return try { CodeState.Done(service.tokens(reply.status, reply.body, now_ms)?) } catch { NoTokens { why, .. } => CodeState.Over(broken(why)) }
+    }
+    let said = json_in(reply.body)
+    match if reply.status >= 500 { "" } else { text_at(said, "error") } {
+        "authorization_pending" => CodeState.Pending,
+        "slow_down" => CodeState.SlowDown(above_zero(said, "interval")),
+        "access_denied" | "authorization_denied" => CodeState.Over(broken("${service.name()} device authorization was denied")),
+        "expired_token" => CodeState.Over(broken("${service.name()} device code expired. Log in again for a new one")),
+        _ => CodeState.Over(broken(service.refusal("device token polling", reply))),
+    }
+}
+
+/// The form that asks for the next tokens of `login`.
+pub fn CodeService.renewal(service: CodeService, login: AccountLogin) -> str {
+    form_of([("grant_type", "refresh_token"), ("client_id", service.app()), ("refresh_token", login.refresh.clone())])
+}
+
+/// The tokens in an answer. `before` is the refresh token used for it: xAI doesn't always give a new one.
+pub fn CodeService.tokens(service: CodeService, status: u16, body: str, now_ms: u64, before: str = "") -> AccountLogin fails { NoTokens } {
+    let (reply, said) = (Reply { status, body: body.clone() }, json_in(body))
+    if !is_fine(reply) {
+        // Kimi refuses a login that is over in more than one way.
+        let is_over = service is .Kimi(_) && (status == 401 || status == 403)
+        fail NoTokens { code: if is_over { "invalid_grant" } else { text_at(said, "error") }, why: service.refusal("token request", reply) }
+    }
+    let (access, refresh) = (text_at(said, "access_token"), text_at(said, "refresh_token"))
+    if refresh.is_empty() && service is .Xai && member(said, "refresh_token").is_null() { refresh = before.clone() }
+    for (field, text) in [("access_token", access.clone()), ("refresh_token", refresh.clone())] {
+        if text.is_empty() { fail NoTokens { why: "Invalid ${service.name()} OAuth response field: $field" } }
+    }
+    let seconds = above_zero(said, "expires_in")
+    if seconds.is_none() && service is .Xai && member(said, "expires_in").is_null() { seconds = .Some(XAI_USUAL_SECONDS) }
+    let .Some(good_for) = seconds else { fail NoTokens { why: "Invalid ${service.name()} OAuth response field: expires_in" } }
+    let ends_at = now_ms + whole_ms(good_for)
+    AccountLogin {
+        access,
+        refresh,
+        ends_at: if service is .Xai { ends_at - std.num.min<u64>(XAI_ENDS_EARLY_MS, ends_at) } else { ends_at },
+        host: if service is .Kimi(host) && host != KIMI_HOST { host.clone() } else { "" },
+    }
+}
+
+/// Why the service said no, in its own short words. What else is in the answer may be a secret.
+fn CodeService.refusal(service: CodeService, what: str, reply: Reply) -> str {
+    let detail = key_trouble(json_in(reply.body))
+    "${service.name()} $what failed (HTTP ${reply.status})${if detail.is_empty() { "" } else { ": $detail" }}"
+}
+
+fn broken(why: str) -> Failed { Failed { reason: Reason.Broken, why: why.clone() } }
+
+fn above_zero(said: std.json.Value, name: str) -> Option<f64> {
+    let number = member(said, name).as_f64() ?? 0.0
+    if number > 0.0 && number.is_finite() { .Some(number) } else { .None }
+}
