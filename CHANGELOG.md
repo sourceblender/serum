@@ -12,8 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
-- Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
-  a tool's call and result, for tools of others as well (`registerToolRenderer`).
+- An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
+  search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
@@ -21,6 +21,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
+  a tool's call and result, for tools of others as well (`registerToolRenderer`).
+- Extensions can rewrite Markdown on its way to the screen (`registerMarkdownTransformer`). What is saved stays as it was.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
@@ -156,6 +159,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
+- When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.

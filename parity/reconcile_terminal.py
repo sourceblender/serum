@@ -145,6 +145,8 @@ def exercise(kind, binary, output):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
+            if "length fixture" in str(body["messages"][-1]):
+                deltas = [({"content": "partial reply"}, None), ({}, "length")]
             if "wheel fixture" in str(body["messages"][-1]):
                 # Every row changes across its first eight cells so differential
                 # redraws still emit a detectable marker when the scrollbar appears.
@@ -428,6 +430,13 @@ export default function (pi: any) {
             print(kind, "title and footer wheel fallback pass")
             finish(pid, fd)
             traces["wheel"] = trace
+
+            pid, fd, trace, alive = start()
+            send(fd, b"length fixture\r", trace, 1.5)
+            assert b"partial reply" in trace and b"Response was truncated before completion." in trace, kind
+            finish(pid, fd)
+            traces["length"] = trace
+            print(kind, "output limit notice passes")
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
