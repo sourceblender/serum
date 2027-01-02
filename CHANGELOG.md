@@ -17,9 +17,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
+- Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
+  account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
+- A provider in `models.json` can have `"api": "openai-codex-responses"`, which a ChatGPT plan is served with. Signing in with
+  ChatGPT for it isn't there yet.
 - Claude works without a key on a server that has an identity, by workload identity federation.
 - Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
 - Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
@@ -54,11 +60,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
 - Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
   `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
+- Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
+  also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
+  hashes and random values.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
