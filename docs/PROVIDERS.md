@@ -168,7 +168,7 @@ Claude Code. we'd rather go as ourselves.
 ### Amazon Bedrock
 
 `serum auth login amazon-bedrock`, or `/login` in the chat, offers three ways: a Bedrock API key (a bearer token), an AWS
-profile, or the AWS login you already have. a profile that you save there goes before any AWS keys in the environment.
+profile, or the AWS login you already have. a profile that you save there goes before any AWS keys or Bedrock API key in the environment.
 
 without that, a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is enough. without one serum signs in the way Amazon's own
 tools do, and takes the first of these that's there:

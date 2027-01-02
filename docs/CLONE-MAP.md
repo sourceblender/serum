@@ -801,7 +801,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A saved profile's region counts. pi goes to `us-east-1` unless `AWS_PROFILE` is set too.
   - Someone who picks the login there is can also have it in `~/.aws`. pi then says that there is no key.
   - pi asks for Enter before it saves the last way. There's nothing to wait for.
-  - The saved token is good in every region. Our keys stay with the address they were saved for, and Bedrock has one for each region.
+  - A saved profile also goes before `AWS_BEARER_TOKEN_BEDROCK` in the environment. In pi that token wins without a word.
+    With the third way, "Existing AWS credential chain", it's used as in pi.
+  - Our keys stay with the address they were saved for, and Bedrock has one for each region. A token saved for one of them may
+    go to the others, over HTTPS. Amazon decides where it's good: its short-term keys are for one region.
 - 2027-01-01 · `note_bedrock_failure` in `packages/ai/bedrock.blood`: **what Amazon said about a failure** is kept with the reply:
   the HTTP status, Amazon's code and its request ID, from pi's `appendBedrockFailureDiagnostic`. `test_data/pi_bedrock_failures.jsonl`
   has 29 answers that a server on this machine gave to pi 1.12.0 with Amazon's real library, and what pi kept of each. Pi's own
