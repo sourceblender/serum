@@ -373,7 +373,7 @@ See [README.md](README.md) for how to read and update a row.
 | W258 | matched | Broken resource fields in a package manifest are ignored while valid ones still load | - | ca/suite/regressions/7187-malformed-package-manifest, ca/resource-loader | `resources/found_tests`: pi's answers for manifests with wrong fields |
 | W259 | matched | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | `resources_tests "a skill needs a description, and an odd name is only a warning"`, `settings_save_tests`, and mcp.json, trust.json and auth.json tried with the built program |
 | W260 | different | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | Serum is a program, not a TypeScript library. The command line adds and leaves out resources |
-| W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi (`resources/themes_tests`), but aren't watched yet |
+| W261 | matched | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | They load as in pi, and each load refuses a field that doesn't exist (`resources/themes_tests`). Watching: pi follows only the active user theme, and so does Serum (T171, `live_theme_tests`). The color setting is C376 |
 
 ## Extension loading
 
