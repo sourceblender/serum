@@ -1,0 +1,226 @@
+/// Signing in to GitHub Copilot with a code, at GitHub or at a company's own (pi `ai/src/auth/oauth/github-copilot.ts`).
+/// The login at GitHub stays. It gives tokens for Copilot that last half an hour, and with each the models of the plan.
+namespace serum.mcp
+
+/// Where Copilot answers unless the token says otherwise.
+pub const COPILOT_USUAL: str = "https://api.individual.githubcopilot.com"
+const COPILOT_VERSION: str = "2026-06-01"
+/// Tokens count as over this long before they are, as pi writes them down.
+const COPILOT_ENDS_EARLY_MS: u64 = 300_000
+const COPILOT_ASK_MS: u64 = 5_000
+
+/// What signing in takes.
+pub struct CopilotService {
+    /// The company's GitHub. Empty is github.com.
+    pub domain: str = "",
+    /// The headers that say which editor asks. Copilot only answers those it knows.
+    pub editor: Vec<(str, str)> = [],
+    /// The models that may be turned on.
+    pub known: Vec<str> = [],
+}
+
+/// What the plan has.
+struct CopilotList {
+    chat: Vec<str>,
+    deciding: Vec<str>,
+    /// Those that somebody has to turn on first.
+    unset: Vec<str>,
+}
+
+/// The name of a company's GitHub in what somebody typed, which may be a whole address. Nothing typed is github.com.
+pub fn company_at(typed: str) -> str fails { Failed } {
+    let text = typed.trim()
+    if text.is_empty() { return "" }
+    let host = if address(if text.contains("://") { text.clone() } else { "https://$text" }) is .Some(read) { std.text.lower(read.host) } else { "" }
+    if !is_host(host) { fail broken("Invalid GitHub Enterprise URL/domain") }
+    host
+}
+
+fn is_host(text: str) -> bool {
+    for at in 0..text.len() {
+        let c = text.byte(at)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') { return false }
+    }
+    !text.is_empty()
+}
+
+/// Where Copilot answers `login`. The token names a proxy, and the API is beside it.
+pub fn copilot_at(login: AccountLogin) -> str {
+    for part in login.access.split(";") {
+        if part.starts_with("proxy-ep=") {
+            let host = part["proxy-ep=".len()..].clone()
+            if host.starts_with("proxy.") { host = "api.${host["proxy.".len()..]}" }
+            if is_host(host) { return "https://$host" }
+        }
+    }
+    let company = company_at(login.company) catch { Failed { .. } => "" }
+    if company.is_empty() { COPILOT_USUAL } else { "https://copilot-api.$company" }
+}
+
+/// Shows a code, waits until the person entered it, and turns on the models that the plan has but nobody asked for yet.
+/// Nothing is saved here.
+pub fn CopilotService.login(service: CopilotService, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let host = if service.domain.is_empty() { "github.com" } else { service.domain.clone() }
+    let shown = code_page(service.send_form("https://$host/login/device/code", [("client_id", COPILOT_APP), ("scope", "read:user")], stop) catch { failed => if stop.is_cancelled() { fail GaveUp {} } else { fail failed } })?
+    Person.show_code(shown.page, shown.code)
+    defer Person.done()
+    let form: Vec<(str, str)> = [("client_id", COPILOT_APP), ("device_code", shown.device.clone()), ("grant_type", CODE_GRANT)]
+    let github = wait_for_code<str>(shown.pace, stop) {
+        match try service.send_form("https://$host/login/oauth/access_token", form, stop) {
+            .Ok(reply) => github_token(reply),
+            .Err(failed) => CodeState.Over(failed.clone()),
+        }
+    }?
+    service.login_with(github, stop) catch { failed => if stop.is_cancelled() { fail GaveUp {} } else { fail failed } }
+}
+
+/// The login that the token of GitHub gives.
+fn CopilotService.login_with(service: CopilotService, github: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let before = AccountLogin { refresh: github.clone(), company: service.domain.clone() }
+    let reply = Desk.send(Ask { method: http.Method.Get, url: copilot_tokens_at(before), headers: service.asks_with(github), limit_ms: DESK_MS * 2 }, stop)?
+    let login = copilot_login(before, reply.status, reply.body) catch { NoTokens { why, .. } => fail broken(why) }
+    let listed = patiently(Ask { method: http.Method.Get, url: "${copilot_at(login)}/models", headers: service.lists_with(login.access) }, stop)?
+    let list = copilot_list(listed.status, listed.body, copilot_at(login), service.known) catch { NoTokens { why, .. } => fail broken(why) }
+    for id in list.unset {
+        let headers = service.asks_with(login.access).filter { header => header.0 != "accept" }
+        headers.append_cloned([("content-type", "application/json"), ("openai-intent", "chat-policy"), ("x-interaction-type", "chat-policy")])
+        // One that can't be turned on is left out. Too many at once ends it.
+        match try patiently(Ask { url: "${copilot_at(login)}/models/$id/policy", headers, body: "{\"state\":\"enabled\"}" }, stop) {
+            .Ok(answer) => {
+                if answer.status == 429 { break }
+                if is_fine(answer) && !list.chat.contains(id) { list.chat.push(id.clone()) }
+            }
+            .Err(failed) => if stop.is_cancelled() { fail failed.clone() },
+        }
+    }
+    AccountLogin { chat_models: .Some(list.chat.clone()), deciding_models: .Some(list.deciding.clone()), ..login }
+}
+
+fn CopilotService.send_form(service: CopilotService, url: str, fields: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    for header in service.editor { if std.text.lower(header.0) == "user-agent" { headers.push(header.clone()) } }
+    Desk.send(Ask { url: url.clone(), headers, body: form_of(fields), limit_ms: DESK_MS * 2 }, stop)?
+}
+
+/// What goes with a request that `token` is for.
+pub fn CopilotService.asks_with(service: CopilotService, token: str) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("authorization", "Bearer $token")]
+    headers.append_cloned(service.editor)
+    headers
+}
+
+/// The same for the list of models.
+pub fn CopilotService.lists_with(service: CopilotService, token: str) -> Vec<(str, str)> {
+    let headers = service.asks_with(token)
+    headers.push(("x-github-api-version", COPILOT_VERSION))
+    headers
+}
+
+/// Where the login at GitHub gives the next token for Copilot.
+pub fn copilot_tokens_at(login: AccountLogin) -> str {
+    let company = company_at(login.company) catch { Failed { .. } => "" }
+    "https://api.${if company.is_empty() { "github.com" } else { company }}/copilot_internal/v2/token"
+}
+
+fn code_page(reply: Reply) -> CodePage fails { Failed } {
+    if !is_fine(reply) { fail broken(copilot_refusal("device authorization", reply)) }
+    let said = json_in(reply.body)
+    let (device, code, page) = (text_at(said, "device_code"), text_at(said, "user_code"), text_at(said, "verification_uri"))
+    let .Some(good_for) = member(said, "expires_in").as_f64() else { fail broken("Invalid device code response fields") }
+    let pause = member(said, "interval")
+    if device.is_empty() || code.is_empty() || page.is_empty() || !pause.is_null() && pause.as_f64().is_none() { fail broken("Invalid device code response fields") }
+    if !is_web_address(page) { fail broken("Untrusted verification_uri in device code response") }
+    CodePage { device, code, page, pace: CodePace { interval: pause.as_f64(), expires_in: .Some(good_for), waits_first: true } }
+}
+
+/// What GitHub says of a code that is being waited for. It answers 200 in any case.
+fn github_token(reply: Reply) -> CodeState<str> {
+    let said = json_in(reply.body)
+    let (token, error) = (text_at(said, "access_token"), text_at(said, "error"))
+    if !is_fine(reply) { return CodeState.Over(broken(copilot_refusal("device token polling", reply))) }
+    if !token.is_empty() { return CodeState.Done(token) }
+    let more = text_at(said, "error_description")
+    match error {
+        "authorization_pending" => CodeState.Pending,
+        "slow_down" => CodeState.SlowDown(member(said, "interval").as_f64()),
+        "" => CodeState.Over(broken("Invalid device token response")),
+        _ => CodeState.Over(broken("Device flow failed: $error${if more.is_empty() { "" } else { ": $more" }}")),
+    }
+}
+
+/// `before` with the token for Copilot in an answer.
+pub fn copilot_login(before: AccountLogin, status: u16, body: str) -> AccountLogin fails { NoTokens } {
+    let (reply, said) = (Reply { status, body: body.clone() }, json_in(body))
+    if !is_fine(reply) {
+        // GitHub doesn't know the login any more.
+        fail NoTokens { code: if status == 401 { "invalid_grant" } else { "" }, why: copilot_refusal("token request", reply) }
+    }
+    let access = text_at(said, "token")
+    let .Some(ends) = member(said, "expires_at").as_f64() else { fail NoTokens { why: "Invalid Copilot token response fields" } }
+    if access.is_empty() { fail NoTokens { why: "Invalid Copilot token response fields" } }
+    let ends_at = if ends > 0.0 && ends < 9_007_199_254_740.0 { (ends * 1000.0).to_u64() } else { 0 }
+    AccountLogin { access, ends_at: ends_at - std.num.min<u64>(COPILOT_ENDS_EARLY_MS, ends_at), ..before.clone() }
+}
+
+/// `login` with the models in an answer.
+pub fn copilot_models(login: AccountLogin, status: u16, body: str) -> AccountLogin fails { NoTokens } {
+    let list = copilot_list(status, body, copilot_at(login), [])?
+    AccountLogin { chat_models: .Some(list.chat.clone()), deciding_models: .Some(list.deciding.clone()), ..login.clone() }
+}
+
+fn copilot_list(status: u16, body: str, there: str, known: Vec<str>) -> CopilotList fails { NoTokens } {
+    let reply = Reply { status, body: body.clone() }
+    if !is_fine(reply) { fail NoTokens { why: copilot_refusal("model list", reply) } }
+    let data = member(json_in(body), "data")
+    if data.kind() != std.json.Kind.Array { fail NoTokens { why: "Invalid Copilot models response" } }
+    let out = CopilotList { chat: [], deciding: [], unset: [] }
+    // Some people's own plans offer nothing, though their models are turned on.
+    let (on, unoffered) = (new_ids(), new_ids())
+    for at in 0..data.len() {
+        let item = data.at(at) ?? std.json.Value.Null
+        let (id, abilities) = (text_at(item, "id"), member(item, "capabilities"))
+        if id.is_empty() || member(member(abilities, "supports"), "tool_calls").as_bool() == .Some(false) { continue }
+        let (is_offered, state) = (member(item, "model_picker_enabled").as_bool() == .Some(true), text_at(member(item, "policy"), "state"))
+        if text_at(abilities, "type") == "decisions" && state != "disabled" { out.deciding.push(id.clone()) }
+        if is_offered && state != "disabled" { out.chat.push(id.clone()) }
+        if state == "enabled" { on.push(id.clone()) }
+        if state == "unconfigured" && known.contains(id) { if is_offered { out.unset.push(id.clone()) } else { unoffered.push(id.clone()) } }
+    }
+    if out.chat.is_empty() && there == COPILOT_USUAL {
+        out.chat = on
+        out.unset = unoffered
+    }
+    out
+}
+
+fn new_ids() -> Vec<str> { [] }
+
+/// Sends `ask`, and up to twice more when there were too many. All of it takes five seconds at the most.
+fn patiently(ask: Ask, stop: std.tasks.CancelToken) -> Reply needs { Desk, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let ends = std.sys.Clock.now() + COPILOT_ASK_MS * 1_000_000
+    loop (turn: u64 = 0) {
+        let now = std.sys.Clock.now()
+        let left = if now >= ends { 1 } else { std.num.max<u64>(1, (ends - now) / 1_000_000) }
+        let reply = Desk.send(Ask { limit_ms: left, ..ask.clone() }, stop)?
+        if reply.status != 429 || turn == 2 { return reply }
+        let wait = if reply.retry_after.is_empty() { Option.Some(if turn == 0 { 500u64 } else { 1_000u64 }) } else { retry_ms(reply.retry_after) }
+        let .Some(ms) = wait else { return reply }
+        if std.sys.Clock.now() + ms * 1_000_000 >= ends { return reply }
+        if stop.wait_timeout(ms * 1_000_000) { fail Failed { reason: Reason.Stopped, why: "stopped" } }
+        continue(turn + 1)
+    }
+}
+
+/// The wait that a service asks for, as seconds or as a time. `None` when it can't be told.
+fn retry_ms(asked: str) -> Option<u64> needs { std.sys.Clock } {
+    if (try std.num.parse_f64(asked.trim())) is .Ok(seconds) { return .Some(whole_ms(seconds)) }
+    let now = std.sys.Clock.wall()
+    let .Some(date) = http.parse_date_at(asked, now) else { return .None }
+    .Some(if date.ns > now.ns { ((date.ns - now.ns) / 1_000_000).to_u64() } else { 0 })
+}
+
+/// Why Copilot or GitHub said no, in its own short words. What else is in the answer may be a secret.
+fn copilot_refusal(what: str, reply: Reply) -> str {
+    let detail = key_trouble(json_in(reply.body))
+    "GitHub Copilot $what failed (HTTP ${reply.status})${if detail.is_empty() { "" } else { ": $detail" }}"
+}
