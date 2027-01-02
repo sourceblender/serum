@@ -552,7 +552,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     here, as they did before.
 - 2027-01-01 · `serum.proxy` (`packages/proxy/proxy.blood`): **proxies** (pi `core/http-dispatcher.ts`, and `undici`'s
   `EnvHttpProxyAgent` under it). Our own code, as Blood's `http` knows no proxies. Everything Serum asks for goes this way:
-  models, sign-ins, lists, updates and MCP servers. For 69 of 75 addresses and environments that we ran pi 1.12.0 with, it
+  models, sign-ins, lists, updates and MCP servers. For 72 of 75 addresses and environments that we ran pi 1.12.0 with, it
   goes the same way, asks the proxy for the same and logs in alike. Notes:
   - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in small letters first. Without `HTTPS_PROXY` the other one is for `https://`
     too. `ALL_PROXY` doesn't count, as in pi. Plain `http://` goes through a tunnel as well.
@@ -563,6 +563,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
     `https://` address.
   - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
+  - Different: a request that may not reach private addresses. pi has no such rule. The proxy looks names up, so Serum can't see
+    which address one leads to. Such a request only goes over `https://`, where the certificate has to prove the name before
+    anything is sent, and never to a name such as `localhost`, `box` or `x.internal`. A private server with a certificate that this
+    machine trusts for its name can still be reached. None of these addresses come from a server: they're providers' own or the
+    user's.
   - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
