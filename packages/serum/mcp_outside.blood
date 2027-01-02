@@ -55,9 +55,14 @@ fn rpc_dialog(method: str, fields: Vec<(str, str)>, asks: bool, desk: view std.s
     id
 }
 
-/// Keeps what the client said to a question of Serum's own. Whether it was one.
+/// Keeps what the client said to a question of Serum's own, if somebody still waits for it. Whether it was one: extensions don't
+/// get to see it then.
 fn RpcDesk.take_reply(mut d: RpcDesk, said: std.json.Value) -> bool {
     let id = serum.ai.field_text(said, "id") ?? ""
+    if d.forgotten.contains(id) {
+        d.forgotten = d.forgotten.filter { one => one != id }
+        return true
+    }
     if !d.asking.contains(id) { return false }
     d.asking = d.asking.filter { one => one != id }
     let text = serum.ai.field_text(said, "value")
@@ -65,13 +70,21 @@ fn RpcDesk.take_reply(mut d: RpcDesk, said: std.json.Value) -> bool {
     true
 }
 
-/// What the client said to the question `id`, once it did. Nobody can answer any more when it's gone.
+/// Takes what the client said to the question `id`, once it did. Nobody can answer any more when it's gone.
 fn RpcDesk.reply_to(mut d: RpcDesk, id: str) -> Option<serum.extensions.Reply> {
-    for (one, text) in d.replies {
-        if one != id { continue }
-        return .Some(if text is .Some(line) { serum.extensions.Reply.Line(line.clone()) } else { serum.extensions.Reply.Cancelled })
-    }
-    if d.is_alone || d.is_closed { .Some(serum.extensions.Reply.Cancelled) } else { .None }
+    let came = d.replies.filter { one => one.0 == id }
+    if came.is_empty() { return if d.is_alone || d.is_closed { .Some(serum.extensions.Reply.Cancelled) } else { .None } }
+    // An address that someone pasted has a code in it, so it doesn't stay around.
+    d.replies = d.replies.filter { one => one.0 != id }
+    .Some(if came[0].1 is .Some(line) { serum.extensions.Reply.Line(line.clone()) } else { serum.extensions.Reply.Cancelled })
+}
+
+/// Nobody waits for an answer to `id` any more.
+fn RpcDesk.forget(mut d: RpcDesk, id: str) {
+    d.replies = d.replies.filter { one => one.0 != id }
+    if !d.asking.contains(id) { return }
+    d.asking = d.asking.filter { one => one != id }
+    d.forgotten.push(id.clone())
 }
 
 /// The client chooses.
@@ -84,7 +97,10 @@ layer Inquiry.Client(desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, gate: 
             if desk.with_mutex({ d => d.reply_to(id) }) is .Some(reply) {
                 return if reply is .Line(text) { serum.extensions.Reply.Chosen(text.clone()) } else { reply }
             }
-            if !interrupt.wait(STARTUP_LOOK_MS) { return .Cancelled }
+            if !interrupt.wait(STARTUP_LOOK_MS) {
+                desk.with_mutex { d => d.forget(id) }
+                return .Cancelled
+            }
         }
     }
 }
@@ -133,7 +149,10 @@ fn rpc_sign_in(target: SignIn, name: str, desk: view std.sync.Shared<std.sync.Mu
                     let title = "Waiting for sign-in to \"$name\". If the browser cannot reach this machine, paste the URL it was redirected to."
                     question = rpc_dialog("input", [("title", json_string(title)), ("placeholder", json_string("http://127.0.0.1:.../callback?code=..."))], true, desk, gate, lost)
                 }
-                .Ok(serum.mcp.Errand.Done) => question = "",
+                .Ok(serum.mcp.Errand.Done) => {
+                    desk.with_mutex { d => d.forget(question) }
+                    question = ""
+                }
                 .Err(_) => (),
             }
             if question.is_empty() { continue }
@@ -146,6 +165,7 @@ fn rpc_sign_in(target: SignIn, name: str, desk: view std.sync.Shared<std.sync.Mu
         }
         task.join_ok()
     }
+    desk.with_mutex { d => d.forget(question) }
     std.sync.Channel.release(move errands)
     std.sync.Channel.release(move typed)
     std.sync.Channel.release(move done)

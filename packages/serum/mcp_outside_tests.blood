@@ -135,6 +135,26 @@ test "RPC: /mcp is a prompt like any other with MCP off, and an extension's own 
     }
 }
 
+test "RPC: an answer is taken once, and nobody else gets one that came too late" {
+    let reply: fn(str) -> std.json.Value = { id => json("{\"type\":\"extension_ui_response\",\"id\":\"$id\",\"value\":\"http://127.0.0.1/callback?code=secret\"}") }
+    let desk = RpcDesk { asking: ["a", "b", "c"] }
+    assert !desk.take_reply(reply("someone else's")) && desk.reply_to("a").is_none()
+    assert desk.take_reply(reply("a"))
+    std.test.assert_eq_str("taken", if desk.reply_to("a") is .Some(.Line(text)) { text.clone() } else { "" }, "http://127.0.0.1/callback?code=secret")
+    assert desk.replies.is_empty() && desk.reply_to("a").is_none()
+    // The browser was quicker, and the client answers after all.
+    desk.forget("b")
+    assert desk.take_reply(reply("b")) && desk.replies.is_empty() && desk.forgotten.is_empty()
+    // It was quicker than who waits no more.
+    assert desk.take_reply(reply("c"))
+    desk.forget("c")
+    assert desk.replies.is_empty() && desk.forgotten.is_empty() && desk.asking.is_empty()
+    assert !desk.take_reply(reply("a"))
+    // Giving up goes before what else it says, as in pi.
+    desk.asking.push("d")
+    assert desk.take_reply(json(r#"{"id":"d","cancelled":true,"value":"yes"}"#)) && desk.reply_to("d") is .Some(.Cancelled)
+}
+
 /// What `serum -p` prints for `prompts`, and beside that.
 fn mcp_printed(prompts: Vec<str>, entries: str, mode: str = "text") -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let r = with_servers({ log => entries.replace("LOG", log) }, [canned_text_turn()], RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), ..RunOptions {} }, "", "", mode)?
@@ -156,5 +176,40 @@ test "-p: /mcp prints how the servers are doing, and does what needs nobody" {
         // What a program reads stays the same.
         let lines = mcp_printed(["/mcp"], ready, "json")?
         assert lines.starts_with("0 0|{\"type\":\"session\"") && lines.ends_with("|$status")
+    }
+}
+
+test "-p: /mcp needs no model, and anything else says that there is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let none = mcp_bare(["hi"])?
+        std.test.assert_msg(none.starts_with("2 ||") && none.contains("is not set"), none)
+        let status = none.replace("2 ||", "0 |No MCP servers configured. Add them to ~/.serum/agent/mcp.json or .serum/mcp.json.\n|")
+        std.test.assert_eq_str("status", mcp_bare(["/mcp"])?, status)
+        std.test.assert_eq_str("both", mcp_bare(["/mcp", "hi"])?, none)
+        // It's a prompt then.
+        std.test.assert_eq_str("off", mcp_bare(["/mcp"], RunOptions { no_mcp: true })?, none)
+        // What the conversation ended with is nothing new.
+        let old = mcp_bare(["/mcp"], RunOptions { session: SessionAsk { open: .Some("~/old.jsonl") } })?
+        std.test.assert_msg(old.starts_with("0 |No MCP servers configured.") && !old.contains("an old reply"), old)
+    }
+}
+
+/// The same in a home where there is no model.
+fn mcp_bare(prompts: Vec<str>, options: RunOptions = RunOptions { session: SessionAsk { unsaved: true } }) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-bare")?
+    defer { let _ = try home.close() }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    std.sys.write_text(std.path.join(home.path(), "old.jsonl"), std.text.join([
+        "{\"type\":\"session\",\"version\":3,\"id\":\"s-1\",\"timestamp\":\"2027-01-01T00:00:00.000Z\",\"cwd\":${json_string(home.path())}}",
+        r#"{"type":"message","id":"a","parentId":null,"timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"user","content":"hi","timestamp":1}}"#,
+        r#"{"type":"message","id":"b","parentId":"a","timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"an old reply"}],"api":"openai-completions","provider":"litellm","model":"m","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}"#,
+        "",
+    ], "\n"))?
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}),
+    } {
+        let code = run(RunOptions { prompt: prompts[0].clone(), later: prompts.slice(1, prompts.len()), mode: "text", ..options.clone() })?
+        "$code |${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}|${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}".replace(home.path(), "~")
     }
 }
