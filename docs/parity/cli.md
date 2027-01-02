@@ -34,7 +34,7 @@ See [README.md](README.md) for how to read and update a row.
 | C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | - |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
 | C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
-| C17 | todo | The editor border shows the current thinking level. | usage.md:21 | - | - |
+| C17 | matched | The editor border shows the current thinking level. | usage.md:21 | - | `prompt_border_tests.blood`. Paired Pi and Serum terminal cells on medium, high, shell mode and return to the prompt. |
 | C18 | todo | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | - |
 | C19 | todo | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Windows Terminal reserves some Alt shortcuts |
 | C20 | todo | Alt+Up returns queued messages to the editor. | usage.md:29 | - | - |
