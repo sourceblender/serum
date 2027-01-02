@@ -99,7 +99,9 @@ With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it t
 | Key | What it does |
 |---|---|
 | `PgUp`, `PgDn` | scroll the conversation |
-| `Home`, `End` | jump to the start or end while an answer is running |
+| `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
+| `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
+| `Alt+Up` | put the messages that wait back into the editor |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
