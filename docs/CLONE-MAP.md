@@ -1416,7 +1416,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   gave the same two lines as the footer of real pi 1.12.0, and 40 the same `/session` (`test_data/pi_footer.jsonl` and
   `pi_session_info.jsonl` have some of them).
   - Different: a window of fewer than 12 rows has no footer. pi always shows it.
-  - Different: the branch is read again after each message and command, and not while nothing goes on. pi watches the files.
+  - 2027-01-01 · T304. Serum follows HEAD at half-second intervals in a background task, adapted from
+    pi-blood `footer.blood`. It checks both the shared and worktree-local reftable lists. In a linked
+    reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
+    after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
   - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
     only Radius has in pi, and `xp` for experimental features.

@@ -10,6 +10,7 @@ import pty
 import select
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import threading
@@ -449,6 +450,18 @@ export default function (pi: any) {
             finish(pid, fd)
             traces["length"] = trace
             print(kind, "output limit notice passes")
+
+            # A branch change alone must wake both the default footer and the terminal.
+            subprocess.run(["git", "init", "-q", "-b", "alpha-start"], cwd=root, check=True)
+            pid, fd, trace, alive = start()
+            trace.extend(wait_screen(fd, 1)[0])
+            assert b"alpha-start" in trace, (kind, "missing initial branch")
+            subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/beta-ready"], cwd=root, check=True)
+            change, alive = wait_screen(fd, 2)
+            assert alive and b"beta-ready" in change, (kind, "branch did not refresh while idle")
+            finish(pid, fd)
+            traces["branch"] = trace + change
+            print(kind, "live branch change passes")
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)

@@ -385,7 +385,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T303 | matched | The footer shows the folder (home as `~`), git branch and session name, cut to the width. | - | ca/footer-width, ca/footer-data-provider | serum/footer_tests |
-| T304 | todo | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | Worktrees work. The line keeps the branch the chat started with until the next answer |
+| T304 | matched | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | `live_branch_tests.blood` covers worktrees, missing HEAD recovery and reftables. `parity/reconcile_terminal.py` compares an idle branch change with Pi. Serum also tracks the worktree-local table list (see CLONE-MAP). |
 | T305 | matched | The footer shows token totals, cache hit rate, cost, context use, model and thinking level. | - | ca/footer-width | cost includes summaries and tool results. serum/footer_tests |
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
 | T307 | matched | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. Serum has one line for them, below the prompt |
