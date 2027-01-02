@@ -4,8 +4,9 @@
 Nobody has to hold Shift: a small library answers in the system's place, for the two programs alone. Each case types "one", the key
 and "two", lets go of Shift and presses Enter. So every program has to send something, and what it sends has the new line or hasn't.
 
-    python3 parity/reconcile_apple_terminal.py SERUM [PI]
+    python3 parity/reconcile_apple_terminal.py SERUM PI
 """
+import argparse
 import fcntl, http.server, json, os, pty, select, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
@@ -91,7 +92,11 @@ def run(binary, library, name, held, key):
 
 
 def main():
-    binaries = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("serum")
+    parser.add_argument("pi")
+    args = parser.parse_args()
+    binaries = [os.path.abspath(args.serum), os.path.abspath(args.pi)]
     failed = False
     with tempfile.TemporaryDirectory() as folder:
         library = os.path.join(folder, "answers.dylib")
@@ -99,8 +104,8 @@ def main():
         source.write_text(ANSWERS)
         subprocess.run(["clang", "-dynamiclib", "-o", library, str(source), "-framework", "CoreGraphics"], check=True)
         for case in CASES:
-            results = [run(os.path.abspath(binary), library, *case) for binary in binaries]
-            same = results[0] in OUTCOMES.values() and all(one == results[0] for one in results)
+            results = [run(binary, library, *case) for binary in binaries]
+            same = results[0] in OUTCOMES.values() and results[0] == results[1]
             failed |= not same
             print(f"{'same' if same else 'WRONG'}: {case[0]}, Shift {'held' if case[1] else 'not held'}, {case[2]!r}: {' | '.join(results)}")
     return failed
