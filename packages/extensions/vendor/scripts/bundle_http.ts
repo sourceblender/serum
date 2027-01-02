@@ -1,11 +1,11 @@
-// Makes node_http_parts.blood again, in packages/extensions: Node's own `http` and `https`, as they are in the version below.
+// Makes node_http_parts.blood again, in packages/extensions: Node's own `http`, `https` and `tls`, as they are in the version below.
 // What they ask for inside Node is in `node_http.blood`. Run it with `bun bundle_http.ts`; it reads from GitHub.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const VERSION = "v24.24.0";
-const FILES = ["_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing", "_http_server", "http", "https", "internal/http"];
+const FILES = ["_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing", "_http_server", "http", "https", "internal/http", "tls", "internal/tls/common", "internal/tls/secure-context", "internal/tls/wrap"];
 const out = process.env.OUT ?? join(import.meta.dir, "../..");
 const work = mkdtempSync(join(tmpdir(), "serum-http-"));
 const from = async (path: string) => {
@@ -23,7 +23,7 @@ try {
 	}));
 	const code = parts.join(",\n").replaceAll('"##', '"\\x23#');
 	writeFileSync(join(import.meta.dir, "LICENSE-node"), (await from("LICENSE")).split("\n\nThe Node.js license applies")[0].trim() + "\n");
-	writeFileSync(join(out, "node_http_parts.blood"), `/// Node's own \`http\` and \`https\`, ${VERSION}: a function that gives one for each file. Made by \`vendor/scripts/bundle_http.ts\`;
+	writeFileSync(join(out, "node_http_parts.blood"), `/// Node's own \`http\`, \`https\` and \`tls\`, ${VERSION}: a function that gives one for each file. Made by \`vendor/scripts/bundle_http.ts\`;
 /// not edited by hand. \`node_http.blood\` starts them.
 namespace serum.extensions
 
