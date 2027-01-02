@@ -1,0 +1,126 @@
+/// How the settings want the rows of the conversation: their margin, code blocks and links (pi `getMarkdownThemeWithSettings`
+/// and `outputPad` in `interactive-mode.ts`, and `resolveLinkUrl` in `utils/paths.ts`).
+namespace serum
+
+@derive(std.Eq)
+pub struct RowStyle {
+    /// The empty columns left and right of every row, 0 or 1.
+    pub pad: u64 = 1,
+    /// Stands before each line of a code block.
+    pub code_indent: str = "  ",
+    /// Print where a link leads even if the terminal opens it.
+    pub link_urls: bool = false,
+}
+
+fn SettingsLook.row_style(mut look: SettingsLook, whole: std.json.Value) -> RowStyle {
+    let usual = RowStyle {}
+    let markdown = look.group(whole, "", "markdown")
+    let pad = look.count(whole, "", "outputPad", usual.pad)
+    if pad > 1 { look.wrong.push("outputPad has to be 0 or 1") }
+    let indent = usual.code_indent.clone()
+    if given(markdown, "codeBlockIndent") is .Some(value) {
+        if value.as_str() is .Some(text) { indent = text.clone() } else { look.wrong.push("markdown.codeBlockIndent has to be text") }
+    }
+    RowStyle { pad: if pad == 0 { 0 } else { 1 }, code_indent: indent, link_urls: look.flag(markdown, "markdown.", "showLinkUrls", usual.link_urls) }
+}
+
+/// What `/settings` shows of it, in the order of its lines there.
+fn RowStyle.values(rows: RowStyle) -> Vec<str> { ["${rows.pad}", "${rows.link_urls}"] }
+
+/// Turns one of those to its next value, in the file and on the screen.
+fn ChatScreen.change_row_style(mut s: ChatScreen, index: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let next = s.look.rows.clone()
+    if index == 0 { next.pad = 1 - next.pad } else { next.link_urls = !next.link_urls }
+    let value = std.json.Value.parse(next.values()[index]) ?? return
+    let settings = Settings { file: s.preferences.file.clone() }
+    let trouble = if index == 0 { settings.save("outputPad", value) } else { settings.save_within("markdown", "showLinkUrls", value) }
+    s.preferences.error = trouble.clone() ?? ""
+    if trouble.is_some() { return }
+    s.preferences.keep_saved()
+    s.look.rows = next
+    // What was drawn before is drawn again.
+    s.look.version += 1
+}
+
+/// The columns for text in a window of `cols`. A scrollbar that always shows has one of its own.
+fn ChatScreen.row_width(screen: ChatScreen, cols: u64) -> u64 {
+    let pad = screen.look.rows.pad
+    let taken = pad * 2
+    if pad == 0 && screen.bar.mode is .Always { taken = 1 }
+    if cols > taken { cols - taken } else { 1 }
+}
+
+/// The files that links in the conversation lead to, as addresses a terminal can open.
+struct LinkedFiles {
+    cwd: str = "",
+    known: Map<str, str> = Map.new<str, str>(),
+    /// How many rows were looked through.
+    seen: u64 = 0,
+    /// What extensions made of rows since then, to look through as well.
+    reworded: Vec<str> = [],
+}
+
+/// The address of the file that `href` names from `cwd`, if it's there. Models add the line (`a.ts:12`, `a.ts#L12`), which no terminal opens.
+fn linked_file(href: str, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let name = without_line(href)
+    if name.is_empty() { return .None }
+    let path = serum.tools.resolve_path(name, serum.tools.Place { cwd: cwd.clone(), home: std.sys.Env.var("HOME") ?? "/" }) catch {
+        serum.agent.ToolError { .. } => return .None,
+    }
+    let is_there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !is_there { return .None }
+    let url = "file://"
+    std.enc.push_percent(mut url, path, std.enc.PercentSet.Path)
+    .Some(url)
+}
+
+/// `href` without `:12`, `:12:3`, `#L12` or `#L3-L5` at its end.
+fn without_line(href: str) -> str {
+    let hash = href.find("#L") ?? href.len()
+    if hash < href.len() {
+        let parts = href[hash + 2..href.len()].clone().split("-")
+        let last = if parts.len() == 2 && parts[1].starts_with("L") { parts[1][1..parts[1].len()].clone() } else { parts[parts.len() - 1].clone() }
+        if parts.len() < 3 && is_digits(parts[0]) && is_digits(last) { return href[0..hash].clone() }
+    }
+    let out = href.clone()
+    for _ in 0..2 {
+        let parts = out.split(":")
+        let last = parts[parts.len() - 1].clone()
+        if parts.len() < 2 || !is_digits(last) { break }
+        out = out[0..out.len() - last.len() - 1].clone()
+    }
+    out
+}
+
+fn is_digits(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
+}
+
+/// Looks for the files that new rows link to. Drawing asks nobody, so this comes before it.
+fn ChatScreen.find_linked_files(mut screen: ChatScreen) needs { std.sys.Env, std.sys.Fs } {
+    let texts = std.mem.take(mut screen.files.reworded)
+    if !screen.look.hyperlinks { return }
+    for at in screen.files.seen..screen.transcript.rows.len() {
+        texts.push(match screen.transcript.rows[at] {
+            .Message(serum.ai.Message.Assistant(reply)) => {
+                let texts: Vec<str> = []
+                for block in reply.content { if block is .Text { text } { texts.push(text.clone()) } }
+                std.text.join(texts, "\n\n")
+            },
+            .Message(serum.ai.Message.User(user)) => match user.content {
+                .Plain { text } => text.clone(),
+                .Blocks { blocks } => serum.ai.user_block_text(blocks),
+            },
+            _ => "",
+        })
+    }
+    screen.files.seen = screen.transcript.rows.len()
+    for text in texts {
+        if !text.contains("](") && !text.contains("]:") { continue }
+        for href in serum.markdown.link_targets(text) {
+            if screen.files.known.contains(href) { continue }
+            if linked_file(href, screen.files.cwd) is .Some(url) { screen.files.known.insert(href.clone(), url) }
+        }
+    }
+}
