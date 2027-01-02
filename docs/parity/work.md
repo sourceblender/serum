@@ -130,7 +130,7 @@ See [README.md](README.md) for how to read and update a row.
 | W80 | matched | `--no-builtin-tools` turns off built-in tools but keeps extension tools | extensions.md:2387 | ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W81 | matched | `--exclude-tools` removes named tools, including extension tools | - | ca/suite/regressions/5109-exclude-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W82 | matched | Tool results may carry images; they are shown in terminals that support it and sent to the model | - | ca/tool-result-images, ca/suite/agent-session-tool-result-images, ca/tool-execution-component | Shown: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. The request after it has the same picture as Pi's. |
-| W83 | todo | Toggling thinking display while a tool is running keeps the pending tool and its output on screen | - | ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/8611-thinking-toggle-pending-bash-output | terminal rendering |
+| W83 | matched | Toggling thinking display while a tool is running keeps the pending tool and its output on screen | - | ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/8611-thinking-toggle-pending-bash-output | serum/chat_thinking_tests "hiding it leaves a tool that runs, and what it said so far" |
 
 ## Agent loop
 
@@ -552,7 +552,7 @@ See [README.md](README.md) for how to read and update a row.
 | W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W403 | matched | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | Serum: `widgets: the words of an extension while it works` |
 | W404 | different | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | `extras: what moves while it works`. Nothing moves until an extension asks for it |
-| W405 | todo | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | - |
+| W405 | matched | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | serum/chat_thinking_tests "replies look as in Pi, with it, with its label and without one", serum/terminal_chat_tests "chat: an extension names the thinking that is hidden" |
 | W406 | matched | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | `widgets: lines stay above and below the prompt, ten of each at most` for lines, `stage: a header, a footer and widgets are drawn again when something changes` for components |
 | W407 | matched | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`, with the branch, statuses and number of providers from Serum |
 | W408 | matched | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`. It scrolls with the conversation, as in pi |
