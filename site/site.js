@@ -310,7 +310,7 @@ play.addEventListener("click", async () => {
 const TOOLS = [
   ["read", "reads text files and images", true], ["bash", "runs a command", true],
   ["edit", "replaces exact text in a file", true], ["write", "creates a file, or overwrites it", true],
-  ["grep", "searches inside files, needs ripgrep", false], ["find", "finds files by name, needs fd", false], ["ls", "lists a folder", false],
+  ["grep", "searches inside files", false], ["find", "finds files by name", false], ["ls", "lists a folder", false],
 ];
 $("switches").insertAdjacentHTML("beforeend", TOOLS.map(([name, does, on]) =>
   `<label><input type="checkbox" role="switch" id="tool-${name}"${on ? " checked" : ""}><span>${name}</span><span>${does}</span></label>`).join(""));

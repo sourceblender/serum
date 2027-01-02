@@ -13,6 +13,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Changed
 
 - the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
+- `grep` and `find` don't need `ripgrep` and `fd` anymore. they search with Blood itself, find the same things, and list them in the same order every time. a pattern they can't search for is an error that says why.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
@@ -32,8 +33,6 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
   in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
   model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
-- `grep` and `find` get `ripgrep` and `fd` by themselves when you don't have them: Serum downloads their newest release from GitHub
-  into `~/.serum/agent/bin`, and checks it first. `SERUM_OFFLINE=1` stops that.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - `sourceInfo` says where each command, skill, prompt and tool really came from: your folders, the project's, a list in the
   settings, a package with its name, or this run alone. Extensions and programs that use `--mode rpc` get it.

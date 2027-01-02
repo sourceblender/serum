@@ -241,8 +241,8 @@ tree without moving the conversation.
 | `bash` | runs a command | yes |
 | `edit` | replaces exact text in a file | yes |
 | `write` | creates a file or overwrites it | yes |
-| `grep` | searches inside files, with `ripgrep` | no |
-| `find` | finds files by name, with `fd` | no |
+| `grep` | searches inside files | no |
+| `find` | finds files by name | no |
 | `ls` | lists a folder | no |
 | `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
 | `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
@@ -256,10 +256,6 @@ tree without moving the conversation.
 | `--no-tools` | nothing. it can only talk |
 
 a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
-
-`ripgrep` and `fd` come from your `PATH`. if one isn't there, serum gets its newest release from GitHub when a chat opens, or when
-the tool is first used, and checks it against the checksum GitHub publishes. it goes to `~/.serum/agent/bin`, where the commands
-of `bash` find it too. that takes `curl` and `tar`. `SERUM_OFFLINE=1` stops it, and so does installing them yourself.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
 
@@ -1357,7 +1353,7 @@ Put this in a file named `Dockerfile.serum`:
 
 ```dockerfile
 FROM debian:12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fd-find git ripgrep
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git
 RUN curl -fsSL https://sourceblender.github.io/serum/install.sh | SERUM_CODING_AGENT_DIR=/opt/serum sh
 ENV PATH="/root/.local/bin:$PATH"
 WORKDIR /workspace
@@ -1421,7 +1417,7 @@ removing it leaves your settings, keys and conversations in `~/.serum/agent`. no
 | `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
 | text like `c0c/0c0c/0c0c` in the prompt, right after the start | tmux 3.6 (3.6a and 3.6b too) passes on what your terminal says of its colors as if you had typed it. upgrade to tmux 3.7. another theme doesn't help |
-| `ripgrep (rg) is not available and could not be downloaded`, or the same of `fd` | the chat says why when it opens. install it yourself, or leave `grep` and `find` off |
+| `Can't search for the pattern` | nothing. the model asked `grep` for something it can't do, is told what, and tries another way |
 
 to stop a run, press Ctrl-C. the command it was running stops too.
 
