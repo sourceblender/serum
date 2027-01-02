@@ -91,6 +91,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `\n` in it. Compaction and branch summaries say how to stop them too.
 - An extension can run a `bash` of its own, made with `createBashToolDefinition`, without a handler for its updates. It used to get
   the first update in place of the result.
+- When an extension closes the chat, the last answer is on the screen and in the terminal afterwards. It was only saved before.
+- A question that an extension asks before the chat opens keeps its line breaks.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level

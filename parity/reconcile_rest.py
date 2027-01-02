@@ -1843,6 +1843,29 @@ def w91_abort(k):
 
 
 @ch
+def w326_chat_shutdown(k):
+    """An extension ends the chat, from a command and while the last answer comes. What came last stays on the screen."""
+    r = []
+    for mode in ("fullscreen", "regular"):
+        for said in ("hi", "/bye"):
+            L = one(
+                k,
+                lambda b, i: text("ANSWER"),
+                settings={"tuiMode": mode, "quietStartup": True},
+                agentfiles={
+                    "extensions/s.ts": 'export default (pi:any)=>{pi.registerCommand("bye",{handler:async(_:any,ctx:any)=>{ctx.ui.notify("LAST WORD");ctx.shutdown()}});pi.on("turn_start",(_:any,ctx:any)=>ctx.shutdown())}'
+                },
+            )
+            c = Chat(L)
+            c.type(said, wait=3)
+            s = c.see()
+            r.append((mode, said, s.count("ANSWER"), s.count("LAST WORD"), re.findall(r"EXIT=\d+", s)))
+            c.end()
+            L.close()
+    return r
+
+
+@ch
 def c119_chat_repeat(k):
     r = []
     for sig in ("TERM", "HUP"):
