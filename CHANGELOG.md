@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
   search and `--list-models` go by both.
+- MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
+  calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
@@ -124,6 +126,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
+- Scrollbars and search highlights follow your theme. The current match is bold and inverted, and other matches are underlined.
 - Drag the scrollbar or click its track to navigate. Click `Jump to latest message`
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
@@ -145,6 +148,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
+  Added regression checks for JSON output, replayed summaries and print-mode failures.
+
 - A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
   extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
@@ -156,6 +162,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 - When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
   A question with a time limit counts down.
+- Extensions can bring a prompt editor of their own, such as one with Vim keys (`ctx.ui.setEditorComponent`), add to what Tab and
+  the list above the prompt offer (`addAutocompleteProvider`), and listen to every key (`onTerminalInput`). A component can say
+  what it waits for (`blocked`), and your terminal is told.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
