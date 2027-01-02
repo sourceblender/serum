@@ -15,6 +15,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
 
+### Fixed
+
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+
 ## [0.2.0] - 2027-01-02
 
 Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
