@@ -1,0 +1,174 @@
+/// Messages typed in the chat while an answer is being given, after pi's `custom-editor-keybindings.test.ts` and
+/// `interactive-mode-paste.test.ts`.
+namespace serum
+
+fn answering_chat(draft: str = "") -> ChatScreen {
+    let screen = ChatScreen { own_commands: ["model", "compact", "proof"], bindings: EditorBindings.parse("", "{}") }
+    screen.queue.answering = true
+    screen.transcript.running = true
+    screen.prompt.set_text(draft.clone())
+    screen
+}
+
+/// What was sent and what the chat has to hand over: `>` for the model's next request, `+` for when it's done, `<` to get all back.
+fn leaving_words(screen: ChatScreen) -> Vec<str> {
+    screen.queue.leaving.map { one => match one.how {
+        .Steer => ">${one.said.text}",
+        .FollowUp => "+${one.said.text}",
+        .Clear => "<",
+        .Ask { .. } => "?",
+    } }
+}
+
+test "chat queue: Enter steers the answer, Alt+Enter follows it, and the draft is gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = answering_chat("  look at b too ")
+        assert edit_prompt(mut screen, pressed(terminal.KEY_ENTER), [], sink, active) is .Redraw
+        assert screen.prompt.is_empty() && screen.working()
+        screen.prompt.set_text("then\nsum up")
+        let event = pressed(terminal.KEY_ENTER, terminal.MOD_ALT)
+        assert screen.queue_key(mut event, sink)
+        assert leaving_words(screen) == [">look at b too", "+then\nsum up"].to_vec()
+        // Nothing of it is a prompt of its own, and nothing is sent for an empty one.
+        assert prompts.try_recv().is_err()
+        assert screen.queue_key(mut event, sink) && screen.queue.leaving.len() == 2
+        // The history has both.
+        screen.browse(true)
+        assert screen.prompt.text() == "then\nsum up"
+    }
+}
+
+test "chat queue: without an answer Alt+Enter sends the prompt as Enter does" {
+    provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = ChatScreen { editing: true, bindings: EditorBindings.parse("", "{}") }
+        screen.prompt.set_text("hello")
+        let event = pressed(terminal.KEY_ENTER, terminal.MOD_ALT)
+        assert !screen.queue_key(mut event, sink)
+        assert event is .Key { code, mods, .. } && code == terminal.KEY_ENTER && mods == 0
+        assert screen.queue.sent.is_empty() && screen.prompt.text() == "hello"
+    }
+}
+
+test "chat queue: a suggested command is completed before it follows, and another suggestion is only completed" {
+    provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        for (draft, slash, left, sent) in [("/fi", true, "", ["+/fix"].to_vec()), ("@re", false, "@readme.md ", [])] {
+            let screen = answering_chat(draft)
+            let value = if slash { "fix" } else { "@readme.md" }
+            screen.menu = serum.completion.Menu { prefix: draft.clone(), slash, items: [serum.completion.Item { label: value.clone(), value: value.clone(), trigger: if slash { "" } else { "@" } }] }
+            let event = pressed(terminal.KEY_ENTER, terminal.MOD_ALT)
+            assert screen.queue_key(mut event, sink)
+            std.test.assert_msg(screen.menu.items.is_empty() && screen.prompt.text() == left && leaving_words(screen) == sent, "${screen.prompt.text()} ${std.text.join(leaving_words(screen), ",")}")
+        }
+    }
+}
+
+test "chat queue: what comes back stands above the draft, with all of a pasted block" {
+    provide { std.sys.MemFs } {
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let screen = answering_chat()
+        let event = pressed(terminal.KEY_UP, terminal.MOD_ALT)
+        assert screen.queue_key(mut event, sink) && screen.notice == "No queued messages to restore"
+        screen.forget_queue_notice()
+        assert screen.notice.is_empty() && screen.queue.leaving.is_empty()
+        let pasted = std.text.join(Vec.filled(20, "draft"), "\n")
+        screen.paste_prompt(pasted)
+        assert screen.prompt.text() != pasted
+        screen.queue.steering = ["first"]
+        screen.queue.follow_ups = ["queued follow-up"]
+        assert screen.queue_key(mut event, sink) && leaving_words(screen) == ["<"].to_vec()
+        screen.queue_taken(1, .Cleared { steering: ["first"], follow_ups: ["queued follow-up"] })
+        std.test.assert_msg(screen.expanded_prompt() == "first\n\nqueued follow-up\n\n$pasted", screen.expanded_prompt())
+        std.test.assert_msg(screen.notice == "Restored 2 queued messages to editor", screen.notice)
+        // Once nothing is being answered the conversation is asked in a command of its own.
+        screen.editing = true
+        assert screen.queue_key(mut event, sink) && prompts.try_recv() is .Ok(ChatCommand.TakeBack)
+    }
+}
+
+test "chat queue: what came too late for an answer is sent after it, unless it was wanted back" {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+    defer std.sync.Shared.release_mutex(move mail)
+    defer std.sync.Channel.release(move prompts)
+    defer std.sync.Sink.release(move sink)
+    for stops in [false, true] {
+        let screen = answering_chat("one")
+        screen.say_beside(false)
+        screen.prompt.set_text("two")
+        screen.say_beside(true)
+        screen.queue.hand_over(mail)
+        // The conversation took the first.
+        let _ = mail.with_mutex { letters => (try letters.remove(0)).ok() }
+        screen.queue_taken(1, .Queued)
+        if stops { screen.take_back(false, sink); screen.queue.hand_over(mail) }
+        let left = screen.queue.left_over(mail)
+        assert (mail.with_mutex { letters => letters.is_empty() })
+        screen.queue_over(left, sink)
+        if stops {
+            assert screen.later.is_empty() && screen.prompt.text() == "two" && prompts.try_recv() is .Ok(ChatCommand.TakeBack)
+        } else {
+            assert screen.later == ["two"].to_vec() && screen.prompt.is_empty() && prompts.try_recv().is_err()
+        }
+    }
+}
+
+test "chat queue: commands of the chat wait for the answer, and stay in the prompt" {
+    for text in ["/model", "/compact the tests", "/proof", "!ls"] {
+        let screen = answering_chat(text)
+        screen.say_beside(false)
+        assert screen.queue.sent.is_empty() && screen.prompt.text() == text && screen.notice.contains("has to wait")
+    }
+    // A template is for the model.
+    let screen = answering_chat("/fix it")
+    screen.say_beside(false)
+    assert leaving_words(screen) == [">/fix it"].to_vec()
+}
+
+test "chat queue: the prompt stays below the answer, under what waits" {
+    let screen = answering_chat("a draft")
+    screen.queue.steering = ["look at\nb"]
+    screen.queue.put(.FollowUp, "sum up")
+    let app = tui.TestApp.new<ChatEvent>(60, 20)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    let key = screen.bindings.hint("app.message.dequeue")
+    std.test.assert_msg(app.contains(" Steering: look at b\n Follow-up: sum up\n ↳ $key to edit all queued messages") && app.contains("a draft") && app.contains("Esc or Ctrl+C to cancel"), app.text())
+    // A low window keeps its rows for the conversation.
+    let low = tui.TestApp.new<ChatEvent>(60, 8)
+    low.draw { mut view => draw_chat(mut screen, mut view) }
+    std.test.assert_msg(low.contains("a draft") && !low.contains("Steering"), low.text())
+    assert screen.queue.lines("K", 2) == ["Steering: look at b", "… 1 more · K to edit all queued messages"].to_vec()
+}
+
+test "chat queue: the keys are pi's, with its others on Windows, and can be changed" {
+    for (text, windows, id, code, mods) in [
+        ("{}", false, "app.message.followUp", terminal.KEY_ENTER, terminal.MOD_ALT),
+        ("{}", false, "app.message.dequeue", terminal.KEY_UP, terminal.MOD_ALT),
+        ("{}", true, "app.message.followUp", 'q', terminal.MOD_CTRL),
+        ("{}", true, "app.message.dequeue", 'q', terminal.MOD_ALT),
+        ("{\"app.message.followUp\":\"ctrl+f\"}", false, "app.message.followUp", 'f', terminal.MOD_CTRL),
+    ] {
+        let keys = EditorBindings.for_platform("", text, windows)
+        assert keys.matches(id, pressed(code, mods))
+        assert windows == false || !keys.matches("app.message.followUp", pressed(terminal.KEY_ENTER, terminal.MOD_ALT))
+    }
+}

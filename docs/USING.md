@@ -85,11 +85,16 @@ serum
 serum "find the failing test and fix it"
 ```
 
-Enter sends the prompt. Shift+Enter, Alt+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
+Enter sends the prompt. Shift+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
 xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there.
-The editor comes back after each answer. Esc or Ctrl+C cancels a running answer and
-keeps the conversation open. In the editor, Esc closes the view and Ctrl+C clears
-the draft. Press Ctrl+C twice within half a second to close.
+
+you can go on typing while an answer is being given. Enter then steers it: the model gets your message with its next request,
+after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
+Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Commands, such as `/model`, and `!commands` have to
+wait until the answer is done.
+
+Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
+With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
 
 | Key | What it does |
 |---|---|
