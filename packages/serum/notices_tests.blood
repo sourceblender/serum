@@ -1,0 +1,232 @@
+/// The lines about money and lost reasoning. `pi_cache_notices.jsonl` has 45 made-up sessions, and under `want` every miss
+/// that real pi 1.12.0 found in them, with the line its chat showed for it, if any.
+namespace serum
+
+const CACHING_MODELS: str = r#"{"providers":{"thinker":{"baseUrl":"https://fake.test","api":"openai-responses","apiKey":"k","models":[{"id":"m"}]},"fake":{"baseUrl":"https://fake.test","api":"openai-completions","apiKey":"k","models":[{"id":"m","contextWindow":900000,"cost":{"input":3,"output":0,"cacheRead":0.3,"cacheWrite":0}}]}}}"#
+
+test "cache notices: the same misses get the same lines as in pi" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("packages/serum/test_data/pi_cache_notices.jsonl")?
+        provide { std.sys.MemFs } {
+            for line in text.lines() {
+                let case = std.json.Value.parse(line)?
+                let entries = saved_items(case, "entries").map { entry => entry.encode() }
+                std.sys.write_text("/one.jsonl", "${std.text.join(entries, "\n")}\n")?
+                let session = serum.sessions.open_session("/one.jsonl", serum.sessions.Folders { cwd: "/w", agent: "/w/.serum/agent" }, .None)?
+                let found = session.each_cache_miss({ _provider, model => if model == "m1" { 0.0000003 } else { 0.0 } })
+                let want = saved_items(case, "want")
+                std.test.assert_msg(found.len() == want.len(), "${found.len()} misses, not ${want.len()}: $line")
+                for at in 0..found.len() {
+                    let ours = found[at]
+                    let pis = want[at]
+                    std.test.assert_eq_str("entry", ours.entry, saved_text(pis, "entry"))
+                    assert ours.tokens == (saved_count(pis, "tokens") ?? 0) && ours.idle_ms == (saved_count(pis, "idle") ?? 1)
+                    assert ours.has_other_model == saved_flag(pis, "other")
+                    std.test.assert_eq_str("line for ${ours.cost}", cache_notice(ours) ?? "nothing", saved_word(pis, "text") ?? "nothing")
+                }
+            }
+        }
+    }
+}
+
+/// `finish` with what the request took.
+fn cached_turn(finish: str, prompt: u64, cached: u64) -> Vec<str> {
+    let turn: Vec<str> = if finish == "tool_calls" { calling([("read", r#"{"path":"nowhere"}"#)]) } else {
+        [sse(chunk_with_delta("c", "m", r#"{"role":"assistant","content":"hi"}"#)), sse("{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$finish\"}]}"), sse("[DONE]")].to_vec()
+    }
+    let usage = "{\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":$prompt,\"completion_tokens\":10,\"total_tokens\":${prompt + 10},\"prompt_tokens_details\":{\"cached_tokens\":$cached}}}"
+    let out = turn.slice(0, turn.len() - 1)
+    out.append_move([sse(usage), sse("[DONE]")])
+    out
+}
+
+/// The rows of `screen`, a word for each.
+fn kinds_of_rows(screen: ChatTranscript) -> str {
+    let out: Vec<str> = []
+    for row in screen.rows {
+        // Like the hint about a bug report.
+        if row is .Note(_) { continue }
+        out.push(match row {
+            .Message(.Assistant(_)) => "reply",
+            .Message(.User(_)) => "prompt",
+            .Message(_) => "message",
+            .Tool(_) => "tool",
+            .Warning(text) => "! $text",
+            _ => "other",
+        })
+    }
+    std.text.join(out, "\n")
+}
+
+layer Show.Kept(all: std.sync.Shared<std.sync.Mutex<Vec<TalkEvent>>>): Show {
+    fn show(event: TalkEvent) { all.with_mutex { mut all => all.push(event.clone()) } }
+}
+
+/// The rows that a chat with `settings` has after `prompts`, and those after it was opened again, or after `changed` settings.
+fn rows_told(settings: str, model: str, turns: Vec<Vec<str>>, prompts: Vec<str>, file: str = "", changed: str = "") -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk, serum.sessions.SessionError } {
+    let home = std.r#test.TempDir.with_prefix("serum-notices")?
+    defer { let _ = try home.close() }
+    let agent = "${home.path()}/.serum/agent"
+    std.sys.Fs.make_dir_all(agent)?
+    std.sys.write_text("$agent/models.json", CACHING_MODELS)?
+    std.sys.write_text("$agent/settings.json", settings)?
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let told: std.sync.Shared<std.sync.Mutex<Vec<TalkEvent>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move told)
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer { std.sync.Shared.release_mutex_with(move active) { move left => if move left is .Some(open) { std.tasks.CancelSource.close(move open) } } }
+    let again = ""
+    let vars = routers_env(home.path())?
+    provide { std.sys.Env.Fixed(vars.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), vars), Config.Fixed(LiteLLMConfig {}), Show.Kept(told) } {
+        let options = RunOptions { overrides: LiteLLMConfig { model: model.clone() }, no_mcp: true, session: SessionAsk { unsaved: true } }
+        let saved: Option<serum.sessions.Session> = .None
+        if !file.is_empty() {
+            std.sys.write_text("$agent/old.jsonl", file)?
+            saved = .Some(serum.sessions.open_session("$agent/old.jsonl", serum.sessions.Folders { cwd: agent.clone(), agent: agent.clone() }, .None)?)
+        }
+        let talk = open_talk(options, saved)?
+        let interrupt = Interrupt.watch()?
+        talk.watch()
+        for prompt in prompts { talk.submit(prompt, mut interrupt) }
+        let _ = interrupt.close()?
+        if !changed.is_empty() {
+            std.sys.write_text("$agent/settings.json", changed)?
+            talk.renew_notices()
+        }
+        again = kinds_of_rows(ChatTranscript.from_history(talk.shown()))
+    }
+    let live = ChatScreen {}
+    let events = told.with_mutex { all => all.clone() }
+    for event in events { show_chat(mut live, event.clone(), 0, active) }
+    (kinds_of_rows(live.transcript), again)
+}
+
+test "cache notices: one comes with the reply, and is still there when the conversation is opened again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let notice = "! Cache miss: 40k tokens re-billed (~$$0.11)"
+        for (settings, want) in [(r#"{"notices":{"cacheMisses":true}}"#, "prompt\nreply\nprompt\nreply\ntool\n$notice\nreply\nprompt\nreply"), ("{}", "prompt\nreply\nprompt\nreply\ntool\nreply\nprompt\nreply")] {
+            // The last one is refused: it has its own line, and none about the cache.
+            let turns = [cached_turn("stop", 40000, 30000), cached_turn("tool_calls", 41000, 0), cached_turn("stop", 42000, 41000), cached_turn("content_filter", 43000, 0)].to_vec()
+            let (live, again) = rows_told(settings, "fake/m", turns, ["one", "two", "three"].to_vec())?
+            std.test.assert_eq_str("live", live, want)
+            std.test.assert_eq_str("opened again", again, want)
+        }
+        // Switched while it's open.
+        let turns = [cached_turn("stop", 40000, 30000), cached_turn("stop", 41000, 0)].to_vec()
+        let (on, off) = (r#"{"notices":{"cacheMisses":true}}"#, r#"{"notices":{"cacheMisses":false}}"#)
+        let plain = "prompt\nreply\nprompt\nreply"
+        assert rows_told(off, "fake/m", turns, ["one", "two"].to_vec(), "", on)? == (plain.clone(), "$plain\n$notice")
+        assert rows_told(on, "fake/m", turns, ["one", "two"].to_vec(), "", off)? == ("$plain\n$notice", plain)
+    }
+}
+
+test "summary notices: a summary says what it cost, also when the conversation is opened again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // It ends inside a turn, so there are two summaries to pay for.
+        let notice = "! Compaction: 86k tokens billed (~$$0.26)"
+        for (is_on, lines) in [(true, "\n$notice"), (false, "")] {
+            let settings = "{\"notices\":{\"compactionCosts\":$is_on,\"cacheMisses\":true},\"compaction\":{\"keepRecentTokens\":1,\"reserveTokens\":1000}}"
+            let (live, again) = rows_told(settings, "fake/m", [cached_turn("stop", 40000, 30000), cached_turn("stop", 41000, 40000), cached_turn("stop", 43000, 0)].to_vec(), ["one", "two", "/compact"].to_vec())?
+            std.test.assert_eq_str("live", live, "prompt\nreply\nprompt\nreply$lines")
+            std.test.assert_eq_str("opened again", again, "prompt$lines\nreply")
+            // A branch that was summed up, and one by an extension that didn't say what it took.
+            let head = r#"{"type":"session","version":3,"id":"01a2d0d4-1b94-74c9-91a2-3181a5bd574b","timestamp":"2027-01-01T10:38:11.349Z","cwd":"/w"}"#
+            let usage = r#","usage":{"input":900,"output":50,"cacheRead":30,"cacheWrite":20,"totalTokens":1000,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0.004}}"#
+            let entry = r#"{"type":"branch_summary","id":"a0000001","parentId":null,"timestamp":"2027-01-01T10:38:11.352Z","fromId":"root","summary":"s"}"#
+            let next = entry.replace("a0000001", "a0000002").replace("null", "\"a0000001\"")
+            let empty = next.replace("a0000001", "a0000003").replace("a0000002", "a0000004").replace("a0000003", "a0000002").replace("\"s\"", "\"\"")
+            let (_, left) = rows_told(settings, "fake/m", [], [], "$head\n${entry[..entry.len() - 1]}$usage}\n$next\n${empty[..empty.len() - 1]}$usage}\n")?
+            std.test.assert_eq_str("branch", left, "prompt${if is_on { "\n! Branch summary: 1.0k tokens billed" } else { "" }}\nprompt")
+        }
+    }
+}
+
+fn reply_without(kind: str, changes: str) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { diagnostics: [serum.ai.Diagnostic { kind: kind.clone(), when: 1, details: parsed("{\"transformations\":$changes}") }] }
+}
+
+/// A reply of OpenAI's that lost the thoughts `lost`.
+fn forgetful_turn(lost: Vec<str>) -> Vec<str> {
+    let gone = lost.map { reason => "{\"type\":\"reasoning\",\"id\":\"rs\",\"action\":\"removed\",\"reason\":\"$reason\"}" }
+    [sse("{\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"input_transformations\":[${std.text.join(gone, ",")}]}}")].to_vec()
+}
+
+test "reasoning notices: lost thoughts are told once, and only with a new reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let said = "prompt\nreply\nprompt\nreply\nprompt\nreply\nprompt\nreply"
+        let want = "prompt\nreply\n! OpenAI dropped 1 reasoning item: prefix_mismatch (details in session)\nprompt\nreply\nprompt\nreply\n! OpenAI dropped 3 reasoning items: prefix_mismatch, model_mismatch (details in session)\nprompt\nreply"
+        for (is_on, want) in [(true, want), (false, said.clone())] {
+            let turns = [forgetful_turn(["prefix_mismatch"]), forgetful_turn(["prefix_mismatch"]), forgetful_turn(["prefix_mismatch", "model_mismatch", "prefix_mismatch"]), forgetful_turn([])].to_vec()
+            let (live, again) = rows_told("{\"notices\":{\"reasoningDrops\":$is_on}}", "thinker/m", turns, ["a", "b", "c", "d"].to_vec())?
+            std.test.assert_eq_str("live", live, want)
+            std.test.assert_eq_str("opened again", again, said)
+        }
+        // Another provider that left out more before doesn't hide it.
+        let claude = reply_without("anthropic_input_transformations", r#"[{"type":"thinking_dropped","reason":"prefix_binding_mismatch"},{"type":"thinking_dropped"},{"type":"other","reason":"x"}]"#)
+        let openai = reply_without("openai_input_transformations", r#"[{"type":"reasoning"}]"#)
+        std.test.assert_eq_str("claude", dropped_notice(claude, .Some(openai.clone())) ?? "", "Anthropic dropped 2 thinking blocks: prefix_binding_mismatch (details in session)")
+        std.test.assert_eq_str("openai", dropped_notice(openai, .Some(claude.clone())) ?? "", "OpenAI dropped 1 reasoning item (details in session)")
+        assert dropped_notice(claude, .Some(claude.clone())).is_none() && dropped_notice(reply_without("other", "[]"), .None).is_none()
+    }
+}
+
+test "notices: they're drawn as warnings, and pi's old switch turns all of them on" {
+    let look = ChatTheme { choice: .One("dark") }
+    look.settle()
+    let yellow = look.cell_color(.Warning)
+    let screen = ChatScreen { editing: true, look, transcript: ChatTranscript { rows: [.Warning("Cache miss: 40k tokens re-billed")] } }
+    let app = tui.TestApp.new<ChatEvent>(60, 20)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.text().contains("Cache miss: 40k tokens re-billed")
+    assert screen.painted.any({ row => row.1.spans.any({ span => span.style.foreground == yellow && span.text.contains("Cache miss") }) })
+    let on = [true, true, true, true]
+    for (text, want) in [("{}", [false, false, false, false]), (r#"{"showCacheMissNotices":true}"#, on), (r#"{"showCacheMissNotices":true,"notices":{"cacheMisses":false}}"#, [false, true, true, true]), (r#"{"notices":{"cacheMisses":true}}"#, [true, false, false, false])] {
+        std.test.assert_msg(settings_in(text, "s.json").notices == want, text)
+    }
+}
+
+test "notices: a switch in /settings redraws the conversation when the panel is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let asked = std.sync.Channel.unbounded<ChatCommand>()
+        defer std.sync.Channel.release(move asked)
+        let prompts = asked.sink()
+        defer std.sync.Sink.release(move prompts)
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer { std.sync.Shared.release_mutex_with(move active) { move left => if move left is .Some(open) { std.tasks.CancelSource.close(move open) } } }
+        let s = ChatScreen { editing: true, transcript: ChatTranscript { rows: [.Warning("old")] } }
+        s.preferences.file = .Some("/settings.json")
+        // Twice is as before.
+        for (times, tells) in [(2u64, false), (1, true), (0, false)] {
+            s.open_preferences()
+            s.preferences.query.set_text("notices")
+            s.preferences_key(pressed(terminal.KEY_ENTER))
+            for _ in 0..times { s.preferences_key(pressed(terminal.KEY_ENTER)) }
+            s.preferences_key(pressed(terminal.KEY_ESCAPE))
+            s.tell_notices(prompts, active)
+            assert asked.try_recv().is_err() && s.editing
+            s.preferences_key(pressed(terminal.KEY_ESCAPE))
+            s.tell_notices(prompts, active)
+            let heard = match asked.try_recv() { .Ok(.ShowNotices) => true, _ => false }
+            assert !s.preferences.open && heard == tells && s.editing != tells
+            if tells {
+                let _ = show_tree_event(mut s, ChatEvent.Redrawn([notice_message("new")]), active)
+                assert s.editing && kinds_of_rows(s.transcript) == "! new"
+            }
+        }
+    } }
+}
+
+test "notices: a project's own switches count once it's trusted" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings(r#"{"notices":{"cacheMisses":true}}"#)?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, overrides: LiteLLMConfig { model: "own/thinker" } })?
+        put(project_settings_file(talk.place.cwd), r#"{"notices":{"cacheMisses":false,"compactionCosts":true}}"#)?
+        for (trusted, want) in [(false, [true, false, false, false]), (true, [false, false, true, false])] {
+            talk.trusted = trusted
+            talk.renew_notices()
+            assert talk.shortening.settings.notices == want
+        }
+    } } }
+}

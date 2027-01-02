@@ -367,6 +367,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what Serum shows in place of its own prompt, such as a question, `/settings` or a running answer, hides an
     extension's editor too. Its text stays.
   - Different: three Ctrl+C in a row give back Serum's own prompt when an editor hangs.
+  - Different: what you type for a question of Serum itself, such as an API key in `/login`, reaches no extension. Key listeners
+    don't see it, and a question that an extension asks while the field is hidden waits until you're done. In pi listeners see every key.
   - Different: an error in a key listener is shown in the chat, and the key goes on. In pi it ends the program.
   - Different: in Serum's own prompt the list of an extension's completions looks like Serum's. In an extension's editor it's pi's.
 - 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
@@ -1146,7 +1148,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/sessions/totals.blood` and `appendUsage` in `packages/extensions/runtime.blood`: **what a session
   used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
   `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
-  came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
+  came out the same.
+- 2027-01-01 · `Session.each_cache_miss` in `packages/sessions/totals.blood` and `packages/serum/notices.blood`: **a line about
+  a reply that paid again for what was in the cache**, from `collectCacheMisses` and `addCacheMissNotice`, when `notices.cacheMisses`
+  is on. `test_data/pi_cache_notices.jsonl` has 45 made-up sessions with the 164 misses that pi 1.12.0 finds in them and its
+  line for each. Its neighbours are there too: what a summary cost (`addCompactionCostNotice`, `notices.compactionCosts`) and the
+  reasoning that Anthropic or OpenAI left out of a request (`maybeShowThinkingDropNotice`, `notices.reasoningDrops`). For the
+  last one a reply of OpenAI's now keeps the list, as pi's `appendReasoningRemovals` does. Pi's old `showCacheMissNotices` turns
+  all of them on. A switch in `/settings` redraws the open conversation once the panel is closed; in pi it does so behind the panel.
+  The notice about cache warming isn't there yet.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.
@@ -1846,6 +1856,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
   - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
   - Not there yet: Markdown transformers of extensions (T278) for this text.
+- 2027-01-01 · **No warning when the installation changes under an open chat**, where pi has `detectInstallChange` in `config.ts`
+  at `65caf26a5a`. pi loads code on demand, which fails once an update replaced it. Serum has everything in one file, and pi's
+  own single-file version doesn't warn either. What an update takes away is the changelog next to the program, for `/changelog`.
 - 2027-01-01 · `packages/serum/start_listing.blood`: **what was loaded, above the first message**, with `quietStartup` and
   `--verbose`, adapted from `listing.blood` of pi-blood at `29ad5c4`, and from pi's `showLoadedResources` and
   `getModelScopeNotice` in `modes/interactive/interactive-mode.ts` at `65caf26a5a`. The same files give the same list in pi 1.12.0.

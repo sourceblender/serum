@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
+  cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
+  what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
