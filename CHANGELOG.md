@@ -164,6 +164,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   the list above the prompt offer (`addAutocompleteProvider`), and listen to every key (`onTerminalInput`). A component can say
   what it waits for (`blocked`), and your terminal is told.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
+- Tool output in the chat no longer shows terminal color codes or fragments of links as plain text.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
