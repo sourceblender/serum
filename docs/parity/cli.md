@@ -164,7 +164,7 @@ See [README.md](README.md) for how to read and update a row.
 | C129 | todo | Downloads missing managed helper tools at startup, showing status, and reports the cause when a download fails. | - | ca/tools-manager | Refuses x86-64 binaries on other architectures |
 | C130 | different | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | No warning. pi's is for code that it loads on demand, and its own single-file version has none either (`detectInstallChange`). Serum is one file and goes on working without it: seen with the program deleted under an open chat |
 | C131 | todo | With PI_EXPERIMENTAL=1, the default agent directory and no settings.json, shows a first-time setup asking for analytics opt-in. | settings.md:170 | ca/first-time-setup, ca/first-time-setup-fork, ca/experimental | Skipped in forks; the settings doc only mentions it in passing |
-| C132 | todo | A question asked outside the TUI cleans up the terminal after an answer, end of input, Ctrl+C or cancellation. | - | ca/terminal-question | Open: the end of input, where Pi 1.12.0 was still waiting, so its terminal wasn't looked at afterwards, and cancellation, which nothing tries yet. After an answer and after Ctrl+C the terminal of `auth login groq` is as before in both |
+| C132 | matched | A question asked outside the TUI cleans up the terminal after an answer, end of input, Ctrl+C or cancellation. | - | ca/terminal-question | serum/auth_login_tests "nothing is saved unless every answer is there", serum/mcp_login_tests "signing in says how it went and gives the terminal back". `parity/reconcile_questions.py` compares `stty -a` from before and after, the exit status and the last line with Pi 1.12.0: a key, a question, a choice, and the address of `mcp login`, which the browser's answer and the time limit cancel too. Ctrl+D at a key: see docs/CLONE-MAP.md |
 
 ## Crash and bug reports
 
@@ -564,7 +564,7 @@ See [README.md](README.md) for how to read and update a row.
 | C444 | matched | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
 | C445 | matched | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | `serum/step_out_tests.blood`: "the setting goes before VISUAL, EDITOR and the platform's own". `parity/reconcile_step_out.py` starts its editor from `$VISUAL` |
 | C446 | matched | HTTP_PROXY and HTTPS_PROXY route outbound requests through a proxy. | environment-variables.md:75 | ca/http-dispatcher | `proxy_tests.blood`, `fetch_tests.blood` and `web_tests.blood`: model requests, sign-ins, lists and MCP servers |
-| C447 | todo | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | Undocumented |
+| C447 | matched | PI_EXPERIMENTAL=1 turns on experimental features. | - | ca/experimental | serum/easter_eggs_tests "experimental features: only 1 turns them on, and the footer says so". The variable is `SERUM_EXPERIMENTAL`. All that pi has behind it is C131 |
 
 ## Project trust
 
@@ -608,7 +608,7 @@ See [README.md](README.md) for how to read and update a row.
 | C473 | matched | `pi.changelogPath` points to another changelog inside the package, or `""` disables it. | packages.md:80 | ca/package-manager | Found as in pi (`resources/found_tests`), and shown as T301 |
 | C474 | matched | Installs a package's own dependencies for npm and git sources, without installing peer dependencies. | packages.md:100 | ca/package-manager | `resources/store_tests "packages are installed, updated and removed as in pi"`; npm, pnpm and Bun |
 | C475 | todo | Supplies pi-ai, pi-agent-core, pi-coding-agent, pi-tui and typebox to extensions at run time. | packages.md:100 | ca/extensions-discovery, ca/suite/regressions/11156-pi-ai-models-virtual-module | Relies on running TypeScript modules |
-| C476 | todo | Warns when a package lists host-provided packages in dependencies. | packages.md:100 | ca/resource-loader | - |
+| C476 | matched | Warns when a package lists host-provided packages in dependencies. | packages.md:100 | ca/resource-loader | serum/host_packages_tests "one that would install what serum brings is named" |
 | C477 | matched | A package entry in object form filters each resource type by list, `[]`, `!pattern`, `+path` and `-path`, only narrowing the manifest. | packages.md:118 | ca/package-manager | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
 | C478 | matched | A project entry replaces the same user package, or with `autoload: false` only adjusts it. | packages.md:147 | ca/package-manager | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
 | C479 | matched | Treats npm names, git URLs without ref and resolved local paths as identity, so SSH and HTTPS forms load once. | packages.md:147 | ca/package-manager, ca/package-manager-ssh | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |

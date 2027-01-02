@@ -17,9 +17,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
+- Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
@@ -39,6 +41,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
+- `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
@@ -52,11 +55,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
+  Bedrock asked again.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02

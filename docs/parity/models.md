@@ -593,7 +593,7 @@ See [README.md](README.md) for how to read and update a row.
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
 | M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
 | M465 | matched | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
-| M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
+| M466 | matched | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | serum/own_protocol_tests; 40 cases from pi |
 | M467 | matched | Parses SSE correctly for any chunking and line ending | - | ai/sse | ai/wire_tests |
 | M468 | matched | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | ai/streaming_json_tests; "a tool call that was never finished" in ai/anthropic_tests and ai/responses_tests |
 | M469 | matched | Tool arguments are validated and loosely typed values coerced, with errors listed by path | - | ai/validation, ai/validation-probes | packages/ai/README.md, Validating Tool Arguments; Serum: `agent/validate_args_tests.blood` |

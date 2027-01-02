@@ -564,7 +564,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
 | `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
 | `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Yes, for Amazon Bedrock. |
-| `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
+| `pi-messages` | `api/pi-messages.ts` | Yes, for providers in `models.json`. Radius itself isn't there yet. |
 
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
   one that speaks a protocol serum knows starts there.
