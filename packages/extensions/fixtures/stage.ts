@@ -69,6 +69,15 @@ export default function (pi: any) {
 			},
 		}));
 	});
+	pi.registerCommand("skills", {
+		description: "Load skills", handler: async () => {
+			pi.registerCommand("later", { description: "Came later", handler: async () => {}, getArgumentCompletions: () => "not-an-array" as any });
+		},
+		getArgumentCompletions: async (prefix) => {
+			await new Promise((over) => setTimeout(over, 5));
+			return prefix.startsWith("s") ? [{ value: "skill-a", label: "skill-a", description: "The first" }] : null;
+		},
+	});
 	command("default_prompt", async (_: string, ctx: any) => { ctx.ui.setEditorComponent(undefined); says([ctx.ui.getEditorComponent() ?? null, ctx.ui.getEditorText()]); });
 	command("themed", async (_: string, ctx: any) => says(await ctx.ui.custom((tui: any, theme: any, keys: any, done: any) => {
 		const box = new Container();
