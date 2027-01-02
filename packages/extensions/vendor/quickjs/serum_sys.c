@@ -5,7 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* What a script opened. It ends with the script at the latest. */
+struct File {
+    struct File *next;
+    int fd;
+};
+struct File **serum_js_files(JSContext *ctx);
+
 #ifdef _WIN32
+void serum_js_close_all(struct File *files) { (void)files; }
+
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self; (void)argc; (void)argv;
     return JS_Throw(ctx, JS_NewString(ctx, "ENOSYS"));
@@ -17,6 +26,7 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 #include <stdio.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -216,6 +226,72 @@ static JSValue program(JSContext *ctx) {
     return realpath(path, whole) ? JS_NewString(ctx, whole) : refuse(ctx, errno);
 }
 
+/* At most `most` bytes of an open file, from `at` or, when that's negative, from where it is. */
+static JSValue read_some(JSContext *ctx, int fd, long long at, size_t most) {
+    uint8_t *data = malloc(most ? most : 1);
+    if (!data) return refuse(ctx, ENOMEM);
+    ssize_t n;
+    do n = at < 0 ? read(fd, data, most) : pread(fd, data, most, (off_t)at); while (n < 0 && errno == EINTR);
+    int why = errno;
+    JSValue out = n < 0 ? refuse(ctx, why) : JS_NewArrayBufferCopy(ctx, data, (size_t)n);
+    free(data);
+    return out;
+}
+
+static JSValue write_some(JSContext *ctx, int fd, long long at, JSValueConst bytes) {
+    size_t len;
+    uint8_t *data = JS_GetArrayBuffer(ctx, &len, bytes);
+    if (!data && len) return JS_EXCEPTION;
+    ssize_t n;
+    do n = at < 0 ? write(fd, data, len) : pwrite(fd, data, len, (off_t)at); while (n < 0 && errno == EINTR);
+    return n < 0 ? refuse(ctx, errno) : JS_NewInt64(ctx, n);
+}
+
+/* Two times in milliseconds: last read and last changed. */
+static void times_of(const char *text, struct timeval out[2]) {
+    char *rest = (char *)text;
+    for (int i = 0; i < 2; i++) {
+        long long us = (long long)(strtod(rest, &rest) * 1000);
+        out[i].tv_sec = us / 1000000 - (us % 1000000 < 0);
+        out[i].tv_usec = us % 1000000 + (us % 1000000 < 0 ? 1000000 : 0);
+    }
+}
+
+static JSValue open_file(JSContext *ctx, const char *path, int flags, mode_t mode) {
+    struct File *file = malloc(sizeof *file), **files = serum_js_files(ctx);
+    if (!file) return refuse(ctx, ENOMEM);
+    file->fd = open(path, flags, mode);
+    if (file->fd < 0) {
+        int why = errno;
+        free(file);
+        return refuse(ctx, why);
+    }
+    file->next = *files;
+    *files = file;
+    return JS_NewInt32(ctx, file->fd);
+}
+
+/* Only what this script opened. */
+static JSValue close_file(JSContext *ctx, int fd) {
+    for (struct File **at = serum_js_files(ctx); *at; at = &(*at)->next) {
+        struct File *file = *at;
+        if (file->fd != fd) continue;
+        *at = file->next;
+        free(file);
+        return close(fd) < 0 ? refuse(ctx, errno) : JS_UNDEFINED;
+    }
+    return refuse(ctx, EBADF);
+}
+
+void serum_js_close_all(struct File *files) {
+    while (files) {
+        struct File *file = files;
+        files = file->next;
+        close(file->fd);
+        free(file);
+    }
+}
+
 static JSValue call(JSContext *ctx, const char *what, const char *a, const char *b, int number, JSValueConst bytes) {
 #define IS(name) (!strcmp(what, name))
 #define DONE(x) ((x) < 0 ? refuse(ctx, errno) : JS_UNDEFINED)
@@ -265,6 +341,21 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
         if (strlen(a) + 6 > PATH_MAX) return refuse(ctx, ENAMETOOLONG);
         snprintf(path, sizeof path, "%sXXXXXX", a);
         return mkdtemp(path) ? JS_NewString(ctx, path) : refuse(ctx, errno);
+    }
+    /* Never waits for the other end of a pipe. */
+    if (IS("open")) return open_file(ctx, a, number | O_CLOEXEC | O_NONBLOCK, (mode_t)atoi(b));
+    if (IS("close")) return close_file(ctx, number);
+    if (IS("read some")) return read_some(ctx, number, atoll(a), (size_t)atoll(b));
+    if (IS("write some")) return write_some(ctx, number, atoll(a), bytes);
+    if (IS("fstat")) return fstat(number, &st) < 0 ? refuse(ctx, errno) : stat_of(ctx, &st);
+    if (IS("ftruncate")) return DONE(ftruncate(number, (off_t)atoll(a)));
+    if (IS("fsync")) return DONE(fsync(number));
+    if (IS("fchmod")) return DONE(fchmod(number, (mode_t)atoi(a)));
+    if (IS("link")) return DONE(link(a, b));
+    if (IS("utimes") || IS("futimes")) {
+        struct timeval times[2];
+        times_of(b, times);
+        return DONE(IS("utimes") ? utimes(a, times) : futimes(number, times));
     }
     return refuse(ctx, EINVAL);
 #undef DONE

@@ -182,6 +182,15 @@ session file is off limits.
 
 `serum --export talk.jsonl` does the same for a saved session without opening it. put a path after it to say where.
 
+`/share` puts that page where others can see it, and gives you the link. logged in to [Radius](PROVIDERS.md), it uploads the
+branch you're on, along with the system prompt and the list of tools, and your organization there can read it. otherwise the
+[GitHub CLI](https://cli.github.com/) makes a secret gist under your account. secret means nobody finds it by looking: whoever has
+the link can read it. `gh gist delete` takes it back. escape stops an upload, though what already arrived stays there.
+
+"Session share destination" in `/settings` picks one for good (`sessionShareDestination`: `auto`, `gist` or `radius`). with `radius`
+it never falls back to a gist. the link to a gist opens in Pi's viewer, which reads the gist in your browser.
+`SERUM_SHARE_VIEWER_URL` names another viewer.
+
 read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
 a message links to on the web load when somebody opens it.
 
@@ -548,6 +557,26 @@ export default function (pi) {
   });
 }
 ```
+
+pi's own functions come along, too. this command sums up your last message and everything after it, without touching the conversation:
+
+```ts
+import { generateSummary } from "@earendil-works/pi-coding-agent";
+
+export default function (pi) {
+  pi.registerCommand("catch-me-up", {
+    async handler(_args, ctx) {
+      const messages = ctx.sessionManager.getBranch().filter((entry) => entry.type === "message").map((entry) => entry.message);
+      const from = messages.findLastIndex((message) => message.role === "user");
+      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+      ctx.ui.notify(await generateSummary(messages.slice(from), ctx.model, 2000, auth.apiKey, auth.headers));
+    },
+  });
+}
+```
+
+`SessionManager`, `SettingsManager`, `loadSkills`, the parts of the chat's screen and more are there as well. what only makes sense for
+a program around pi, such as `createAgentSession`, isn't.
 
 `node:crypto` has hashes, HMACs and random values, but no encryption or signatures. hashing is slow for big files: a few megabytes
 take a second or more.
