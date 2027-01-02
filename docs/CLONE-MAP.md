@@ -1126,7 +1126,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   line for each. Its neighbours are there too: what a summary cost (`addCompactionCostNotice`, `notices.compactionCosts`) and the
   reasoning that Anthropic or OpenAI left out of a request (`maybeShowThinkingDropNotice`, `notices.reasoningDrops`). For the
   last one a reply of OpenAI's now keeps the list, as pi's `appendReasoningRemovals` does. Pi's old `showCacheMissNotices` turns
-  all of them on. The notice about cache warming isn't there yet, and neither are the switches in `/settings`.
+  all of them on. A switch in `/settings` redraws the open conversation once the panel is closed; in pi it does so behind the panel.
+  The notice about cache warming isn't there yet.
 - 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
   of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
   than 4.

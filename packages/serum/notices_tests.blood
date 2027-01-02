@@ -62,8 +62,8 @@ layer Show.Kept(all: std.sync.Shared<std.sync.Mutex<Vec<TalkEvent>>>): Show {
     fn show(event: TalkEvent) { all.with_mutex { mut all => all.push(event.clone()) } }
 }
 
-/// The rows that a chat with `settings` has after `prompts`, and those after it was opened again.
-fn rows_told(settings: str, model: str, turns: Vec<Vec<str>>, prompts: Vec<str>, file: str = "") -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk, serum.sessions.SessionError } {
+/// The rows that a chat with `settings` has after `prompts`, and those after it was opened again, or after `changed` settings.
+fn rows_told(settings: str, model: str, turns: Vec<Vec<str>>, prompts: Vec<str>, file: str = "", changed: str = "") -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk, serum.sessions.SessionError } {
     let home = std.r#test.TempDir.with_prefix("serum-notices")?
     defer { let _ = try home.close() }
     let agent = "${home.path()}/.serum/agent"
@@ -83,13 +83,17 @@ fn rows_told(settings: str, model: str, turns: Vec<Vec<str>>, prompts: Vec<str>,
         let saved: Option<serum.sessions.Session> = .None
         if !file.is_empty() {
             std.sys.write_text("$agent/old.jsonl", file)?
-            saved = .Some(serum.sessions.open_session("$agent/old.jsonl", serum.sessions.Folders { cwd: agent.clone(), agent }, .None)?)
+            saved = .Some(serum.sessions.open_session("$agent/old.jsonl", serum.sessions.Folders { cwd: agent.clone(), agent: agent.clone() }, .None)?)
         }
         let talk = open_talk(options, saved)?
         let interrupt = Interrupt.watch()?
         talk.watch()
         for prompt in prompts { talk.submit(prompt, mut interrupt) }
         let _ = interrupt.close()?
+        if !changed.is_empty() {
+            std.sys.write_text("$agent/settings.json", changed)?
+            talk.renew_notices()
+        }
         again = kinds_of_rows(ChatTranscript.from_history(talk.shown()))
     }
     let live = ChatScreen {}
@@ -108,6 +112,12 @@ test "cache notices: one comes with the reply, and is still there when the conve
             std.test.assert_eq_str("live", live, want)
             std.test.assert_eq_str("opened again", again, want)
         }
+        // Switched while it's open.
+        let turns = [cached_turn("stop", 40000, 30000), cached_turn("stop", 41000, 0)].to_vec()
+        let (on, off) = (r#"{"notices":{"cacheMisses":true}}"#, r#"{"notices":{"cacheMisses":false}}"#)
+        let plain = "prompt\nreply\nprompt\nreply"
+        assert rows_told(off, "fake/m", turns, ["one", "two"].to_vec(), "", on)? == (plain.clone(), "$plain\n$notice")
+        assert rows_told(on, "fake/m", turns, ["one", "two"].to_vec(), "", off)? == ("$plain\n$notice", plain)
     }
 }
 
@@ -170,8 +180,39 @@ test "notices: they're drawn as warnings, and pi's old switch turns all of them 
     app.draw { mut view => draw_chat(mut screen, mut view) }
     assert app.text().contains("Cache miss: 40k tokens re-billed")
     assert screen.painted.any({ row => row.1.spans.any({ span => span.style.foreground == yellow && span.text.contains("Cache miss") }) })
-    let all = Notices { cache_misses: true, summary_costs: true, lost_reasoning: true }
-    for (text, want) in [("{}", Notices {}), (r#"{"showCacheMissNotices":true}"#, all.clone()), (r#"{"showCacheMissNotices":true,"notices":{"cacheMisses":false}}"#, Notices { cache_misses: false, ..all }), (r#"{"notices":{"cacheMisses":true}}"#, Notices { cache_misses: true })] {
+    let on = [true, true, true, true]
+    for (text, want) in [("{}", [false, false, false, false]), (r#"{"showCacheMissNotices":true}"#, on), (r#"{"showCacheMissNotices":true,"notices":{"cacheMisses":false}}"#, [false, true, true, true]), (r#"{"notices":{"cacheMisses":true}}"#, [true, false, false, false])] {
         std.test.assert_msg(settings_in(text, "s.json").notices == want, text)
     }
+}
+
+test "notices: a switch in /settings redraws the conversation when the panel is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs } {
+        let asked = std.sync.Channel.unbounded<ChatCommand>()
+        defer std.sync.Channel.release(move asked)
+        let prompts = asked.sink()
+        defer std.sync.Sink.release(move prompts)
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer { std.sync.Shared.release_mutex_with(move active) { move left => if move left is .Some(open) { std.tasks.CancelSource.close(move open) } } }
+        let s = ChatScreen { editing: true, transcript: ChatTranscript { rows: [.Warning("old")] } }
+        s.preferences.file = .Some("/settings.json")
+        // Twice is as before.
+        for (times, tells) in [(2u64, false), (1, true), (0, false)] {
+            s.open_preferences()
+            s.preferences.query.set_text("notices")
+            s.preferences_key(pressed(terminal.KEY_ENTER))
+            for _ in 0..times { s.preferences_key(pressed(terminal.KEY_ENTER)) }
+            s.preferences_key(pressed(terminal.KEY_ESCAPE))
+            s.tell_notices(prompts, active)
+            assert asked.try_recv().is_err() && s.editing
+            s.preferences_key(pressed(terminal.KEY_ESCAPE))
+            s.tell_notices(prompts, active)
+            let heard = match asked.try_recv() { .Ok(.ShowNotices) => true, _ => false }
+            assert !s.preferences.open && heard == tells && s.editing != tells
+            if tells {
+                let _ = show_tree_event(mut s, ChatEvent.Redrawn([notice_message("new")]), active)
+                assert s.editing && kinds_of_rows(s.transcript) == "! new"
+            }
+        }
+    } }
 }
