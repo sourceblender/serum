@@ -1,0 +1,235 @@
+/// serum — the commands that change the session in a chat: `/new`, `/clone`, `/fork`, `/import` and `/name`, and what to do with a
+/// session whose folder is gone (pi `interactive-mode.ts`, `core/agent-session-runtime.ts`, `core/session-cwd.ts`). They run on the
+/// side of the conversation, where extensions and the user can be asked.
+namespace serum
+
+const SESSION_COMMANDS: [str; 5] = ["/new", "/clone", "/fork", "/import", "/name"]
+const KEPT_OPEN: str = "An extension keeps this conversation open"
+const FORK_TITLE: str = "Fork from Message"
+
+/// Whether `text` is one of them. Only `/import` and `/name` take something after them.
+fn is_session_command(text: str) -> bool {
+    SESSION_COMMANDS.to_vec().contains(text) || text.starts_with("/import ") || text.starts_with("/name ") || text.starts_with("/name\n")
+}
+
+/// What a command came to: another session, or something to tell.
+enum SessionStep {
+    Goes(RpcMove),
+    Says(ChatEvent),
+}
+
+/// Something went wrong, and the chat goes on as it was.
+fn session_trouble(message: str) -> SessionStep needs { Show } {
+    Show.show(TalkEvent.Trouble { message: message.clone() })
+    .Says(.Stays(""))
+}
+
+fn session_request(command: str, field: str = "", value: str = "") -> RpcRequest {
+    let asked = Obj {}
+    if !field.is_empty() { asked.set(field, json_string(value)) }
+    RpcRequest { id: .None, command: command.clone(), value: std.json.Value.parse(asked.text()) ?? std.json.Value.Null }
+}
+
+/// Asks the extensions about `request`. One of them can keep the conversation open.
+fn Talk.lets(mut t: Talk, request: RpcRequest, mut interrupt: Interrupt) -> bool needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let extensions = t.extensions.clone()
+    let (name, event) = before_move(request)
+    let heard = while_looking(mut t.record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
+    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+    t.record.save_notes(extensions)
+    !saved_flag(heard.value, "cancel")
+}
+
+/// Goes on with what `request` asks for, unless an extension minds.
+fn Talk.go_for(mut t: Talk, request: RpcRequest, notice: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if !t.lets(request, mut interrupt) { return .Says(.Stays(KEPT_OPEN)) }
+    if interrupt.stopped { return .Says(.Stays("Cancelled")) }
+    let change = t.next_session(request) catch { serum.sessions.SessionError { message } => return session_trouble(message) }
+    change.notice = .Some(notice.clone())
+    .Goes(change)
+}
+
+/// Does what the user typed: one of [[SESSION_COMMANDS]].
+fn Talk.session_command(mut t: Talk, text: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Inquiry, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if text == "/new" { return t.go_for(session_request("new_session"), "✓ New session started", mut interrupt) }
+    if text == "/clone" {
+        let .Some(leaf) = t.record.session.leaf.clone() else { return .Says(.Stays("Nothing to clone yet")) }
+        return t.go_for(RpcRequest { entry: .Some(leaf.clone()), ..session_request("clone", "entryId", leaf) }, "Cloned to new session", mut interrupt)
+    }
+    if text == "/fork" { return t.fork_command(mut interrupt) }
+    if text.starts_with("/name") { return t.name_command(serum.schema.js_trimmed(text[5..]), mut interrupt) }
+    t.import_command(text, mut interrupt)
+}
+
+/// What the user said so far, to go back to one of them.
+fn Talk.fork_command(mut t: Talk, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Inquiry, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let said = user_messages(t.record.session)
+    if said.is_empty() { return .Says(.Stays("No messages to fork from")) }
+    let rows: Vec<str> = []
+    // The number also tells apart two that say the same.
+    for at in 0..said.len() { rows.push("${at + 1}/${said.len()}  ${one_line(said[at].1.replace("\n", " ").trim())}") }
+    let title = "$FORK_TITLE\nSelect a user message to copy the active path up to that point into a new session"
+    let .Some(at) = choose_one(title, rows, mut interrupt) else { return .Says(.Stays("")) }
+    t.go_for(session_request("fork", "entryId", said[at].0), "Forked to new session", mut interrupt)
+}
+
+/// Names the session, or says its name.
+fn Talk.name_command(mut t: Talk, name: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if name.is_empty() {
+        return if t.record.session.name is .Some(now) { .Says(.Told("Session name: $now")) } else { .Says(.Stays("Usage: /name <name>")) }
+    }
+    t.rename(name, mut interrupt) catch { serum.sessions.SessionError { message } => return session_trouble("Failed to rename: $message") }
+    let now = t.record.session.name ?? name
+    let changed = if now == name { "" } else { "Session name was normalized from ${json_string(name)} to ${json_string(now)}\n" }
+    .Says(.Told("${changed}Session name set: $now"))
+}
+
+/// Where sessions of this conversation's folder are.
+fn Talk.folders(t: Talk) -> serum.sessions.Folders needs { std.sys.Env } { chat_folders(t.record.session, t.place.cwd) }
+
+/// Copies a saved session to the others and goes on with it. One that is there already is only opened.
+fn Talk.import_command(mut t: Talk, text: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Inquiry, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(typed) = export_path(text) else { return session_trouble("Usage: /import <path.jsonl>") }
+    let question = serum.extensions.Ask.Confirm { title: "Import session", message: "Replace current session with $typed?" }
+    if !(Inquiry.ask(question, false, mut interrupt) is .Yes) { return .Says(.Stays("Import cancelled")) }
+    let path = serum.tools.resolve_path(typed, t.place) catch { serum.agent.ToolError { message } => return session_trouble("Failed to import session: $message") }
+    if !can_see(path) { return session_trouble("Failed to import session: File not found: $path") }
+    let folders = t.folders()
+    let folder = folders.custom ?? serum.sessions.default_folder(t.place.cwd, folders.agent)
+    let target = free_name(folder, path)
+    if !t.lets(session_request("switch_session", "sessionPath", target), mut interrupt) { return .Says(.Stays("Import cancelled")) }
+    let is_copy = target != path
+    if is_copy {
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return session_trouble("Failed to import session: $path can't be read") }
+        if write_new(folder, target, bytes) is .Some(why) { return session_trouble("Failed to import session: $why") }
+    }
+    let session = serum.sessions.open_session(target, folders, .None) catch {
+        serum.sessions.SessionError { message } => {
+            if is_copy { drop_file(target) }
+            return session_trouble("Failed to import session: $message")
+        },
+    }
+    let notice = "Session imported from: $typed"
+    if can_see(session.cwd) { return .Goes(session_move(target, session, notice)) }
+    // Nothing is left behind when the user doesn't want it.
+    match t.ask_for_folder(session.cwd, mut interrupt) {
+        .Continues => {
+            let here = serum.sessions.open_session(target, folders, .Some(t.place.cwd.clone())) catch { serum.sessions.SessionError { message } => return session_trouble("Failed to import session: $message") }
+            .Goes(session_move(target, here, notice))
+        },
+        .Forks => {
+            let step = t.fork_here(path, "Import cancelled", mut interrupt)
+            if is_copy { drop_file(target) }
+            step
+        },
+        .Cancels => {
+            if is_copy { drop_file(target) }
+            .Says(.Stays("Import cancelled"))
+        },
+    }
+}
+
+/// Goes on with the session in `file`, which the user chose from the list.
+fn Talk.resume_step(mut t: Talk, file: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Inquiry, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let free = t.may_switch(file, mut interrupt)
+    if interrupt.stopped { return .Says(.Stays("Cancelled")) }
+    if !free { return .Says(.Stays(KEPT_OPEN)) }
+    let folders = t.folders()
+    // What else is wrong with it is said when it's opened.
+    let session = serum.sessions.open_session(file, folders, .None) catch { serum.sessions.SessionError { .. } => return .Says(.MaySwitch(file.clone())) }
+    if can_see(session.cwd) { return .Says(.MaySwitch(file.clone())) }
+    match t.ask_for_folder(session.cwd, mut interrupt) {
+        .Continues => {
+            let here = serum.sessions.open_session(file, folders, .Some(t.place.cwd.clone())) catch { serum.sessions.SessionError { message } => return session_trouble(message) }
+            .Goes(session_move(file, here, "Resumed session in ${t.place.cwd}"))
+        },
+        .Forks => t.fork_here(file, KEPT_OPEN, mut interrupt),
+        .Cancels => .Says(.Stays("Resume cancelled")),
+    }
+}
+
+/// Copies the session in `file` to one of this folder. Without the extensions' leave the copy goes away again.
+fn Talk.fork_here(mut t: Talk, file: str, refused: str, mut interrupt: Interrupt) -> SessionStep needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let fork = serum.sessions.fork_session(file, t.folders(), serum.sessions.NewSession {}) catch { serum.sessions.SessionError { message } => return session_trouble(message) }
+    let path = fork.file.clone() ?? ""
+    if !t.lets(session_request("switch_session", "sessionPath", path), mut interrupt) {
+        drop_file(path)
+        return .Says(.Stays(refused.clone()))
+    }
+    .Goes(session_move(path, fork, "Forked into new session ${fork.id} in ${t.place.cwd}"))
+}
+
+fn session_move(file: str, session: serum.sessions.Session, notice: str) -> RpcMove {
+    RpcMove { request: session_request("switch_session", "sessionPath", file), session: session.clone(), reason: "resume", notice: .Some(notice.clone()) }
+}
+
+/// How to open a session whose folder is gone.
+@derive(std.Eq, Copy)
+enum FolderChoice { Continues, Forks, Cancels }
+
+const FOLDER_CHOICES: [FolderChoice; 3] = [.Continues, .Forks, .Cancels]
+
+fn folder_question(gone: str) -> str { "Session cwd does not exist: $gone" }
+
+fn folder_options(cwd: str) -> Vec<str> { ["Continue in $cwd (asks again next time)", "Fork into $cwd (new session ID, original kept)", "Cancel"] }
+
+fn Talk.ask_for_folder(t: Talk, gone: str, mut interrupt: Interrupt) -> FolderChoice needs { Inquiry } {
+    let .Some(at) = choose_one(folder_question(gone), folder_options(t.place.cwd), mut interrupt) else { return .Cancels }
+    FOLDER_CHOICES[at]
+}
+
+/// Opens the session in `file` from a folder that is there, as the user chose at the start. It gets its `--name` now.
+fn open_gone(file: str, choice: FolderChoice, ask: SessionAsk, here: serum.tools.Place) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { NoSession } {
+    try {
+        let folders = session_folders(SessionAsk { usual_folder: read_settings().session_folder_in(here.cwd), ..ask.clone() }, here)?
+        let session = if choice == FolderChoice.Forks { serum.sessions.fork_session(file, folders, serum.sessions.NewSession {})? } else { serum.sessions.open_session(file, folders, .Some(here.cwd.clone()))? }
+        if ask.given().name is .Some(name) { let _ = session.rename(name)? }
+        session
+    } catch {
+        serum.sessions.SessionError { message } => fail NoSession { message },
+        serum.agent.ToolError { message } => fail NoSession { message },
+    }
+}
+
+fn can_see(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+/// Where a copy of `path` goes in `folder`. It never takes the place of another file.
+fn free_name(folder: str, path: str) -> str needs { std.sys.Fs } {
+    let parts = path.split("/")
+    let whole = parts[parts.len() - 1].clone()
+    let target = std.path.join(folder, whole)
+    if target == path { return target }
+    let pieces = whole.split(".")
+    let ending = if pieces.len() < 2 || pieces[0].is_empty() && pieces.len() == 2 { "" } else { ".${pieces[pieces.len() - 1]}" }
+    let name = whole[..whole.len() - ending.len()].clone()
+    let number: u64 = 1
+    while can_see(target) {
+        target = std.path.join(folder, "$name-$number$ending")
+        number += 1
+    }
+    target
+}
+
+/// Takes away a copy that nobody goes on with.
+fn drop_file(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+/// Writes `bytes` to a file that isn't there yet, or says why not. Extensions were asked about `target` in the meantime, so
+/// another program may have made it. Then that file stays as it is.
+fn write_new(folder: str, target: str, bytes: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let made = false
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let file = std.sys.Fs.open(target, .CreateNew)?
+        made = true
+        defer { let _ = try std.sys.Fs.close(move file) }
+        std.sys.Fs.write_all(file, bytes)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if made { drop_file(target) }
+            .Some(if kind == std.sys.IoKind.Exists { "$target was made by another program meanwhile. Try again" } else { "$target can't be written" })
+        },
+    }
+}
