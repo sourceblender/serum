@@ -22,16 +22,33 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
+#include <pwd.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
+#include <net/if_dl.h>
+#include <sys/mount.h>
+#include <sys/sysctl.h>
+#else
+#include <netpacket/packet.h>
+#include <sys/statfs.h>
+#include <sys/sysinfo.h>
 #endif
 
 extern char **environ;
@@ -44,7 +61,7 @@ static JSValue refuse(JSContext *ctx, int why) {
 #define E(x) { x, #x }
         E(EACCES), E(EAGAIN), E(EBADF), E(EBUSY), E(EEXIST), E(EFBIG), E(EINVAL), E(EIO), E(EISDIR), E(ELOOP), E(EMFILE),
         E(ENAMETOOLONG), E(ENFILE), E(ENOENT), E(ENOMEM), E(ENOSPC), E(ENOTDIR), E(ENOTEMPTY), E(ENXIO), E(EPERM),
-        E(EROFS), E(ETXTBSY), E(EXDEV),
+        E(EROFS), E(ESRCH), E(ENOTSUP), E(EDQUOT), E(ESTALE), E(ETXTBSY), E(EXDEV),
 #undef E
     };
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
@@ -292,6 +309,196 @@ void serum_js_close_all(struct File *files) {
     }
 }
 
+/* The numbers that this system has for errors and signals, `["ENOENT", 2, ...]`. */
+#define N(name) { #name, name },
+static const struct { const char *name; int number; } ERRORS[] = {
+    N(E2BIG) N(EACCES) N(EADDRINUSE) N(EADDRNOTAVAIL) N(EAFNOSUPPORT) N(EAGAIN) N(EALREADY) N(EBADF) N(EBADMSG)
+    N(EBUSY) N(ECANCELED) N(ECHILD) N(ECONNABORTED) N(ECONNREFUSED) N(ECONNRESET) N(EDEADLK) N(EDESTADDRREQ) N(EDOM)
+    N(EDQUOT) N(EEXIST) N(EFAULT) N(EFBIG) N(EHOSTUNREACH) N(EIDRM) N(EILSEQ) N(EINPROGRESS) N(EINTR) N(EINVAL) N(EIO)
+    N(EISCONN) N(EISDIR) N(ELOOP) N(EMFILE) N(EMLINK) N(EMSGSIZE) N(EMULTIHOP) N(ENAMETOOLONG) N(ENETDOWN)
+    N(ENETRESET) N(ENETUNREACH) N(ENFILE) N(ENOBUFS) N(ENODATA) N(ENODEV) N(ENOENT) N(ENOEXEC) N(ENOLCK) N(ENOLINK)
+    N(ENOMEM) N(ENOMSG) N(ENOPROTOOPT) N(ENOSPC) N(ENOSR) N(ENOSTR) N(ENOSYS) N(ENOTCONN) N(ENOTDIR) N(ENOTEMPTY)
+    N(ENOTSOCK) N(ENOTSUP) N(ENOTTY) N(ENXIO) N(EOPNOTSUPP) N(EOVERFLOW) N(EPERM) N(EPIPE) N(EPROTO)
+    N(EPROTONOSUPPORT) N(EPROTOTYPE) N(ERANGE) N(EROFS) N(ESPIPE) N(ESRCH) N(ESTALE) N(ETIME) N(ETIMEDOUT) N(ETXTBSY)
+    N(EWOULDBLOCK) N(EXDEV)
+}, SIGNALS[] = {
+    N(SIGHUP) N(SIGINT) N(SIGQUIT) N(SIGILL) N(SIGTRAP) N(SIGABRT) N(SIGIOT) N(SIGBUS) N(SIGFPE) N(SIGKILL) N(SIGUSR1)
+    N(SIGSEGV) N(SIGUSR2) N(SIGPIPE) N(SIGALRM) N(SIGTERM) N(SIGCHLD) N(SIGCONT) N(SIGSTOP) N(SIGTSTP) N(SIGTTIN)
+    N(SIGTTOU) N(SIGURG) N(SIGXCPU) N(SIGXFSZ) N(SIGVTALRM) N(SIGPROF) N(SIGWINCH) N(SIGIO)
+#ifdef SIGSTKFLT
+    N(SIGSTKFLT)
+#endif
+#ifdef SIGPOLL
+    N(SIGPOLL)
+#endif
+#ifdef SIGPWR
+    N(SIGPWR)
+#endif
+#ifdef SIGINFO
+    N(SIGINFO)
+#endif
+    N(SIGSYS)
+};
+#undef N
+
+static JSValue numbers_of(JSContext *ctx, int of_errors) {
+    JSValue out = JS_NewArray(ctx);
+    size_t n = of_errors ? sizeof ERRORS / sizeof *ERRORS : sizeof SIGNALS / sizeof *SIGNALS;
+    for (size_t i = 0; i < n; i++) {
+        JS_SetPropertyUint32(ctx, out, (uint32_t)(2 * i), JS_NewString(ctx, of_errors ? ERRORS[i].name : SIGNALS[i].name));
+        JS_SetPropertyUint32(ctx, out, (uint32_t)(2 * i + 1), JS_NewInt32(ctx, of_errors ? ERRORS[i].number : SIGNALS[i].number));
+    }
+    return out;
+}
+
+/* What the system has and this program takes: memory, processors, loads, seconds it runs, this program's memory and time. */
+static JSValue usage(JSContext *ctx) {
+    double all = 0, unused = 0, up = 0, mine = 0, loads[3] = { 0, 0, 0 };
+    struct rusage used;
+#ifdef __APPLE__
+    uint64_t bytes = 0;
+    size_t len = sizeof bytes;
+    if (!sysctlbyname("hw.memsize", &bytes, &len, NULL, 0)) all = (double)bytes;
+    vm_statistics_data_t pages;
+    mach_msg_type_number_t count = HOST_VM_INFO_COUNT;
+    if (host_statistics(mach_host_self(), HOST_VM_INFO, (host_info_t)&pages, &count) == KERN_SUCCESS) unused = (double)pages.free_count * (double)sysconf(_SC_PAGESIZE);
+    struct timeval started, now;
+    len = sizeof started;
+    if (!sysctlbyname("kern.boottime", &started, &len, NULL, 0) && !gettimeofday(&now, NULL)) up = (double)(now.tv_sec - started.tv_sec);
+    struct mach_task_basic_info task;
+    count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&task, &count) == KERN_SUCCESS) mine = (double)task.resident_size;
+#else
+    struct sysinfo info;
+    if (!sysinfo(&info)) { all = (double)info.totalram * info.mem_unit; unused = (double)info.freeram * info.mem_unit; up = (double)info.uptime; }
+    FILE *file = fopen("/proc/meminfo", "r");
+    if (file) {
+        char line[128];
+        unsigned long long kb;
+        while (fgets(line, sizeof line, file)) if (sscanf(line, "MemAvailable: %llu", &kb) == 1) unused = (double)kb * 1024;
+        fclose(file);
+    }
+    if ((file = fopen("/proc/self/statm", "r"))) {
+        unsigned long long size, held;
+        if (fscanf(file, "%llu %llu", &size, &held) == 2) mine = (double)held * (double)sysconf(_SC_PAGESIZE);
+        fclose(file);
+    }
+#endif
+    (void)getloadavg(loads, 3);
+    memset(&used, 0, sizeof used);
+    getrusage(RUSAGE_SELF, &used);
+    const double values[] = {
+        all, unused, (double)sysconf(_SC_NPROCESSORS_ONLN), loads[0], loads[1], loads[2], up, mine,
+        (double)used.ru_utime.tv_sec * 1e6 + used.ru_utime.tv_usec, (double)used.ru_stime.tv_sec * 1e6 + used.ru_stime.tv_usec,
+        (double)used.ru_maxrss, (double)used.ru_minflt, (double)used.ru_majflt, (double)used.ru_inblock, (double)used.ru_oublock, (double)used.ru_nvcsw, (double)used.ru_nivcsw,
+    };
+    JSValue out = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < sizeof values / sizeof *values; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, values[i]));
+    return out;
+}
+
+/* Who runs this: the numbers of the user and the group, both as they are and as they count, and of the parent program. Then
+ * name, home and shell. */
+static JSValue person(JSContext *ctx) {
+    JSValue out = JS_NewArray(ctx);
+    const int64_t ids[] = { getuid(), getgid(), geteuid(), getegid(), getppid() };
+    for (uint32_t i = 0; i < 5; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewInt64(ctx, ids[i]));
+    struct passwd about, *found = NULL;
+    char text[4096];
+    if (!getpwuid_r(getuid(), &about, text, sizeof text, &found) && found) {
+        JS_SetPropertyUint32(ctx, out, 5, JS_NewString(ctx, found->pw_name));
+        JS_SetPropertyUint32(ctx, out, 6, JS_NewString(ctx, found->pw_dir));
+        JS_SetPropertyUint32(ctx, out, 7, JS_NewString(ctx, found->pw_shell));
+    }
+    return out;
+}
+
+/* Each processor: its name, MHz, and the milliseconds it spent for users, nice ones, the system, idle and on interrupts. */
+static JSValue processors(JSContext *ctx) {
+    JSValue out = JS_NewArray(ctx);
+    uint32_t at = 0;
+#ifdef __APPLE__
+    char name[256] = "unknown";
+    size_t len = sizeof name;
+    sysctlbyname("machdep.cpu.brand_string", name, &len, NULL, 0);
+    uint64_t hz = 0;
+    len = sizeof hz;
+    if (sysctlbyname("hw.cpufrequency", &hz, &len, NULL, 0)) hz = 2400000000;
+    natural_t count;
+    processor_cpu_load_info_data_t *loads;
+    mach_msg_type_number_t size;
+    if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, (processor_info_array_t *)&loads, &size) != KERN_SUCCESS) return out;
+    const double tick = 1000.0 / (double)sysconf(_SC_CLK_TCK);
+    for (natural_t i = 0; i < count; i++) {
+        const double values[] = { (double)(hz / 1000000), loads[i].cpu_ticks[0] * tick, loads[i].cpu_ticks[3] * tick, loads[i].cpu_ticks[1] * tick, loads[i].cpu_ticks[2] * tick, 0 };
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, name));
+        for (int j = 0; j < 6; j++) JS_SetPropertyUint32(ctx, out, at++, JS_NewFloat64(ctx, values[j]));
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)loads, size * sizeof(integer_t));
+#else
+    /* The names stand in another file, which `node_more.blood` reads. */
+    FILE *file = fopen("/proc/stat", "r");
+    if (!file) return out;
+    char line[512];
+    const double tick = 1000.0 / (double)sysconf(_SC_CLK_TCK);
+    while (fgets(line, sizeof line, file)) {
+        unsigned long long user, nice, system, idle, wait, irq;
+        /* The first line, "cpu  1 2 3", is all of them together. */
+        if (strncmp(line, "cpu", 3) || line[3] < '0' || line[3] > '9') continue;
+        if (sscanf(line, "cpu%*u %llu %llu %llu %llu %llu %llu", &user, &nice, &system, &idle, &wait, &irq) != 6) continue;
+        const double values[] = { 0, user * tick, nice * tick, system * tick, idle * tick, irq * tick };
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, "unknown"));
+        for (int j = 0; j < 6; j++) JS_SetPropertyUint32(ctx, out, at++, JS_NewFloat64(ctx, values[j]));
+    }
+    fclose(file);
+#endif
+    return out;
+}
+
+/* Each address of this computer that is up: interface, family, address, netmask, whether it's only for this computer, scope.
+ * Of family 0 is the address of the hardware itself. */
+static JSValue interfaces(JSContext *ctx) {
+    struct ifaddrs *all;
+    if (getifaddrs(&all) < 0) return refuse(ctx, errno);
+    JSValue out = JS_NewArray(ctx);
+    uint32_t at = 0;
+    for (struct ifaddrs *one = all; one; one = one->ifa_next) {
+        if (!one->ifa_addr || !(one->ifa_flags & IFF_UP) || !(one->ifa_flags & IFF_RUNNING)) continue;
+        char address[NI_MAXHOST] = "", mask[NI_MAXHOST] = "";
+        int family = one->ifa_addr->sa_family == AF_INET ? 4 : one->ifa_addr->sa_family == AF_INET6 ? 6 : 0;
+        double scope = 0;
+        if (family) {
+            const socklen_t len = family == 4 ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+            getnameinfo(one->ifa_addr, len, address, sizeof address, NULL, 0, NI_NUMERICHOST);
+            if (one->ifa_netmask) {
+                one->ifa_netmask->sa_family = one->ifa_addr->sa_family;
+                getnameinfo(one->ifa_netmask, len, mask, sizeof mask, NULL, 0, NI_NUMERICHOST);
+            }
+            if (family == 6) scope = ((struct sockaddr_in6 *)one->ifa_addr)->sin6_scope_id;
+        } else {
+            const unsigned char *bytes = NULL;
+#ifdef __APPLE__
+            const struct sockaddr_dl *link = (const struct sockaddr_dl *)one->ifa_addr;
+            if (link->sdl_family == AF_LINK && link->sdl_alen == 6) bytes = (const unsigned char *)LLADDR(link);
+#else
+            const struct sockaddr_ll *link = (const struct sockaddr_ll *)one->ifa_addr;
+            if (link->sll_family == AF_PACKET && link->sll_halen == 6) bytes = link->sll_addr;
+#endif
+            if (!bytes) continue;
+            snprintf(address, sizeof address, "%02x:%02x:%02x:%02x:%02x:%02x", bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+        }
+        address[strcspn(address, "%")] = 0;
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, one->ifa_name));
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewInt32(ctx, family));
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, address));
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewString(ctx, mask));
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewBool(ctx, one->ifa_flags & IFF_LOOPBACK));
+        JS_SetPropertyUint32(ctx, out, at++, JS_NewFloat64(ctx, scope));
+    }
+    freeifaddrs(all);
+    return out;
+}
+
 static JSValue call(JSContext *ctx, const char *what, const char *a, const char *b, int number, JSValueConst bytes) {
 #define IS(name) (!strcmp(what, name))
 #define DONE(x) ((x) < 0 ? refuse(ctx, errno) : JS_UNDEFINED)
@@ -306,6 +513,49 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
         uint8_t bytes[256];
         return getentropy(bytes, sizeof bytes) < 0 ? refuse(ctx, errno) : JS_NewArrayBufferCopy(ctx, bytes, sizeof bytes);
     }
+    if (IS("errors")) return numbers_of(ctx, 1);
+    if (IS("signals")) return numbers_of(ctx, 0);
+    if (IS("usage")) return usage(ctx);
+    if (IS("person")) return person(ctx);
+    /* What has become of a promise: 0 nothing yet, 1 a value, 2 an error. */
+    if (IS("promise")) {
+        const int state = JS_PromiseState(ctx, bytes);
+        if (state < 0) return refuse(ctx, EINVAL);
+        JSValue out = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, out, 0, JS_NewInt32(ctx, state));
+        JS_SetPropertyUint32(ctx, out, 1, state ? JS_PromiseResult(ctx, bytes) : JS_UNDEFINED);
+        return out;
+    }
+    if (IS("groups")) {
+        gid_t all[256];
+        const int count = getgroups(256, all);
+        if (count < 0) return refuse(ctx, errno);
+        JSValue out = JS_NewArray(ctx);
+        for (int i = 0; i < count; i++) JS_SetPropertyUint32(ctx, out, (uint32_t)i, JS_NewInt64(ctx, all[i]));
+        return out;
+    }
+    if (IS("processors")) return processors(ctx);
+    if (IS("interfaces")) return interfaces(ctx);
+    if (IS("clock")) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        return JS_NewBigInt64(ctx, (int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
+    }
+    if (IS("kill")) return DONE(kill((pid_t)atoll(a), number));
+    /* Asking changes it for a moment, so it's put back. */
+    if (IS("kernel")) { struct utsname u; return uname(&u) < 0 ? refuse(ctx, errno) : JS_NewString(ctx, u.version); }
+    if (IS("umask")) { const mode_t old = umask(number < 0 ? 022 : (mode_t)number); if (number < 0) umask(old); return JS_NewInt32(ctx, old); }
+    if (IS("chown")) return DONE(chown(a, (uid_t)atoll(b), (gid_t)number));
+    if (IS("lchown")) return DONE(lchown(a, (uid_t)atoll(b), (gid_t)number));
+    if (IS("statfs")) {
+        struct statfs s;
+        if (statfs(a, &s) < 0) return refuse(ctx, errno);
+        const double all[] = {(double)s.f_type, (double)s.f_bsize, (double)s.f_blocks, (double)s.f_bfree, (double)s.f_bavail, (double)s.f_files, (double)s.f_ffree};
+        JSValue out = JS_NewArray(ctx);
+        for (uint32_t i = 0; i < 7; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, all[i]));
+        return out;
+    }
+    if (IS("fchown")) return DONE(fchown(number, (uid_t)atoll(a), (gid_t)atoll(b)));
     if (IS("pid")) return JS_NewInt64(ctx, getpid());
     if (IS("decode")) {
         size_t len;

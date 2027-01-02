@@ -1672,6 +1672,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
   - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
+- 2027-01-02 · `packages/extensions/node_more.blood`, `events.blood` and `node_parts.blood`, **Node's streams, `events`, `util`, `assert`
+  and more**, for npm packages in extensions. Streams, `util.inspect`, `util.parseArgs` and `url.parse` are Node's own code, from the
+  packages in `vendor/scripts/bundle_node.ts` (all MIT), changed where Node 24 is newer. The rest is ours, written after Node 24's
+  documentation and answers: `events` with `EventTarget`, the rest of `util`, `assert`, `fs`'s streams, `cp`, `glob`, `opendir` and
+  `statfs`, the rest of `os` and `process`, `timers/promises`, `stream/consumers`, `querystring`, `perf_hooks`,
+  `diagnostics_channel`, the cursor's part of `readline`, and the web's `WritableStream` and `TransformStream`. `AbortSignal` is an
+  `EventTarget`, and a program's `stdin`, `stdout` and `stderr` are streams.
+  - `fixtures/node_streams.txt`, `node_events.txt`, `node_rest.txt` and `node_edges.txt` are what Node 24 answers to about 330 small uses,
+    and Serum's is the same.
+  - Of 101 well-known npm packages, each used for something small in pi 1.12.0 and in Serum, 83 give the same. It was 41 before. The
+    others need `Intl`, `zlib`, an `http` client or `AsyncLocalStorage`.
+  - `NODE_NAMES` lists what Node 24 has in each module. A name that isn't here yet can be imported and says so when it's used. What Node
+    doesn't have either is `undefined`, since packages look around for that.
+  - Different: `process.stdin` gives nothing, because the keys are the chat's. `process.exit` and `chdir` aren't there. An open file's
+    number is only good if the extension opened it. `cp` with `dereference` and `preserveTimestamps` copies as Node does, but files
+    over 128 MiB are refused as everywhere. `util.types.isProxy` is always `false`.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.

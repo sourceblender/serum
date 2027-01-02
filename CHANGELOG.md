@@ -18,6 +18,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Many more npm packages work in extensions: Node's streams, `events`, `util`, `assert`, the rest of `fs`, `os` and `process`,
+  `timers/promises` and the web's `WritableStream` and `TransformStream` are there. `execa`, `winston`, `pino` and `fs-extra` are some of them.
 - Sign in to Meta with a Muse plan: `serum auth login meta` or `/login`. Serum shows a code, gets a key that lasts a day, and asks
   for the next one by itself.
 - Extensions can wait for a program with `execSync`, `execFileSync` and `spawnSync`, and lend it the terminal with `tui.stop()` and
@@ -90,6 +92,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- In extensions, `os.cpus()` on Linux no longer counts one processor too many.
+- In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.
+- In extensions, `fs.open` with a callback gives the number of the open file, as in Node, and not a `FileHandle`.
 - Extensions: fields of TypeScript classes get their values as in Pi. A field that a class declares again without a
   value, and one that a `static {}` block sets, came out differently. `??` next to `yield`, minified modules and names in quotes
   (`export { ui as "left-hand" }`) load too, so packages such as `glob` and `rimraf` work.
