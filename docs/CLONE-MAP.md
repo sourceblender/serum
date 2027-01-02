@@ -994,8 +994,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   schema is made from pi's own by a script. 73 files were given to pi, and Serum takes and refuses the same ones for the
   same settings (`test_data/pi_models_files.jsonl`). Different on purpose:
   - The complaints are in our schema checker's words, name every missing setting, and don't stop after eight.
-  - A new provider without an `apiKey` is a mistake. In pi its models are missing until someone types a key into `/login`,
-    which Serum doesn't have yet.
+  - Who asks for a model of a provider that has no key is told so after "not found". pi opens the chat with that model,
+    and says it when the first message is sent. Only a provider that can be meant is named, and none to
+    whoever brings a key with `--api-key`.
   - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
   - A model that says no `cost` has an unknown one, not none.
   - 2027-01-01 · `rank` and `label` of a model come from extensions alone, as in pi: in `models.json` they do nothing. A
@@ -2044,3 +2045,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     place.
   - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
     Pi's packages is still on the checklist.
+- 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
+  that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
+  - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
+  - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
+  - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).

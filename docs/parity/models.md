@@ -200,7 +200,7 @@ See [README.md](README.md) for how to read and update a row.
 | M160 | matched | Setting only baseUrl on a built-in provider routes it through a proxy and keeps its models and auth | models.md:45 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models" |
 | M161 | matched | Opening /model reloads models.json without a restart | models.md:45 | ca/suite/regressions/6999-models-json-hot-reload, ca/model-registry | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: models that came and went while the chat was open |
 | M162 | matched | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: print, JSON, RPC and the list. In the chat of both, looked at by hand, once too. serum/models_file_tests "a broken models.json is told of once, whether there's a model or not" |
-| M163 | matched | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | serum/models_file_tests "a provider is there when its key can be" |
+| M163 | matched | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | serum/models_file_tests "a provider is there when its key can be", "a provider without a key is no mistake" |
 | M164 | matched | If a compatible server rejects a request, the api type and compat fields in models.json adjust the request | models.md:282, models-configuration.md:216 | ca/model-registry, ai/compat-schema | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: 18 settings of `api` and `compat`, the same requests. ai/compat_tests |
 
 ## Models.json
