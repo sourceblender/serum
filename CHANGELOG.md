@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Changed
 
+- the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
@@ -24,6 +25,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   extensions suggest arguments for their commands with `getArgumentCompletions`.
 - An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
   `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
+- On Linux with X11, Ctrl+V pastes text and pictures without `xclip` or `xsel`. When the program that has the clipboard doesn't
+  answer, the chat says so after two or three seconds, and you can type meanwhile. Copying still needs one of the two.
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.

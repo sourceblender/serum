@@ -1507,7 +1507,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     unattended `serum run` such a tool waits until Ctrl+C. `pi -p` ends at once, without an answer.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
-  - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
+  - `getSettings()` has old names in their new form, as in pi.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
 - 2027-01-01, `packages/ai/responses.blood` and `gpt.blood`: **what changes in a conversation, told to OpenAI in its place**, from
   pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
@@ -1994,6 +1994,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: key names in the hints start with a capital, as elsewhere in Serum. pi writes `ctrl+s` there.
   - Different: forks that name each other as parents are still in the list. pi leaves them out.
   - Not there yet: sessions that appear while others are still being read.
+  - 2027-01-02: the rows here and in `terminal_tree.blood` have the theme's colors, from `session-selector.ts` and `tree-selector.ts`.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
@@ -2039,7 +2040,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
   from pi's `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts`, `wsl.ts`, `components/auth-url.ts` and
   `handleClipboardPaste` at `65caf26a5a`, by way of pi-blood's `clipboard.blood`, `images.blood` and `tui.blood` at
-  `29ad5c4` (MIT). `parity/reconcile_clipboard.py` compares both in terminals, on a pasteboard of its own.
+  `29ad5c4` (MIT). `parity/reconcile_clipboard.py` compares both in terminals, on a pasteboard of its own, and
+  `parity/reconcile_clipboard_linux.py` on an X server of its own.
   - Different: macOS is asked through `osascript` and `pbcopy`. pi has a module in C for it. A paste takes about 0.2
     seconds, and the keys work meanwhile.
   - Different: the file with a pasted picture is `serum-clipboard-*`, and only you can read it. pi's is `pi-clipboard-*`
@@ -2047,11 +2049,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when a prompt is sent, cleared or replaced before the clipboard answers, nothing is pasted. pi puts it
     into the next one.
   - Different: the hint at a sign-in says "to copy the address", next to what the other keys do.
-  - Not there: pi's reading of X11 without a program (`xclip` or `xsel` has to be installed), pasting with the right
-    mouse button on Windows, and `alt+v` as the key on WSL.
+  - Different: where pi reads X11 through a module in C and `libxcb`, `x11_clipboard.blood` speaks the protocol itself. The
+    types, the two seconds and the 50 MiB are pi's. Like pi, it only reads: a copy still needs `xclip` or `xsel`.
+  - Not there: pasting with the right mouse button on Windows, and `alt+v` as the key on WSL.
   - Not there yet: Ctrl+V while an answer is being written, since the prompt is closed then. The sign-ins that
     extensions bring don't show their address, so there is nothing to copy.
-  - Not tried: real WSL, Termux, Wayland and X11. The tests have their programs answer from a list.
+  - Not tried: real WSL and Termux. The tests have their programs answer from a list.
 - 2027-01-01 · `packages/serum/export_colors.blood`, **exported pages in the theme's colors**, from `generateThemeVars` in pi's
   `core/export-html/index.ts` at `65caf26a5a`. `pi_page_colors.jsonl` has what pi gives its own themes, made-up terminals and made-up files.
   - Different: without a theme and a word of the terminal about its colors, as in `serum rpc`, pi's page is
@@ -2227,8 +2230,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
     the cursor on. Blood doesn't tell that apart from a new size.
   - Different: `terminal.clearOnShrink` is in `settings.json` and `PI_CLEAR_ON_SHRINK`, and not in `/settings`.
+- 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
+  `install.sh`, with everything in it. So there's no npm package, Nix flake, Bun workaround, `piConfig`, package folder or module in C
+  to find. The images for Docker Sandboxes and OpenShell have Pi in them, the Gondolin example needs Node.js, and the gallery is
+  Pi's website.
+  - In plain Docker it runs like pi does (C457, docs/USING.md).
 - 2027-01-02 · Shifted symbols without a Kitty alternate key (T38).
   - Different: Blood decodes Kitty `CSI 43;6u` and xterm `CSI 27;6;43~` to identical key events. The chat receives
     the input bytes for a whole batch, so it cannot reliably attribute a report to an individual key. Serum keeps
     xterm compatibility and accepts both `ctrl++` and `ctrl+shift++` for either event. Pi 1.12.0 requires
     `ctrl+shift++` for this Kitty report. Kitty `CSI 61:43;6u` still carries the physical key and the shifted symbol.
+- 2027-01-02 · **No warning about paid Anthropic usage.** pi warns once that a Claude plan's login is billed per token
+  (`maybeWarnAboutAnthropicSubscriptionAuth` in `interactive-mode.ts` at `65caf26a5a`), and `warnings.anthropicExtraUsage` turns
+  that off.
+  - Different: Serum refuses a plan's tokens before anything is sent. So there is nothing to warn about, no such setting, and no
+    "Warnings" in `/settings`.
