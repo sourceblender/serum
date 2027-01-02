@@ -102,3 +102,48 @@ test "a chat without a model opens, says how to get one, and goes on after the l
         std.test.assert_msg(text.contains(NOTHING_SET_UP) && text.split("Saved API key for Groq.").len() == 3 && text.split("Selected groq/$GROQS").len() == 2 && text.split("reply: ").len() == 2, text)
     }
 }
+
+test "a login with the gateway counts at once, and so does the next one and a logout" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // What the environment says, and who answers after the logout.
+        for (base, key) in [("", ""), ("https://usual.test", "sk-usual")] {
+            let home = std.r#test.TempDir.with_prefix("serum-first")?
+            defer { let _ = try home.close() }
+            let folder = std.path.join(home.path(), ".serum/agent")
+            let auth = std.path.join(folder, "auth.json")
+            std.sys.Fs.make_dir_all(folder)?
+            let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?
+            let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let script = serum.ai.wire_script_turns([])
+            defer std.sync.Shared.release_mutex(move script)
+            let usual = LiteLLMConfig { api_base: base.clone(), api_key: key.clone() }
+            let start = provide { Config.Fixed(usual.clone()), std.sys.Env.Fixed(env.clone()) } { gateway_config(LiteLLMConfig {}) }
+            provide {
+                std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned([listed()], asked.share()), serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+                serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(start, serum.extensions.no_extensions(), env), Config.Fixed(usual), Show.Afterwards,
+            } {
+                let talk = open_talk(RunOptions { no_mcp: true, session: SessionAsk { unsaved: true }, may_lack_model: true, mode: "tui" })?
+                let cancel = std.tasks.CancelSource.new()
+                defer cancel.close()
+                let interrupt = Interrupt.for_token(cancel.token())
+                defer { let _ = interrupt.close() catch { std.sys.IoError { .. } => .None } }
+                for (host, secret) in [("one", "sk-one"), ("two", "sk-two")] {
+                    std.sys.write_text(auth, "{\"litellm\":{\"type\":\"api_key\",\"key\":\"$secret\",\"env\":{\"LITELLM_API_BASE\":\"https://$host.test\"}}}")?
+                    talk.accounts_changed("litellm")
+                    let (found, _) = talk.look_for_models(mut interrupt, cancel)
+                    let theirs = found.of("litellm")
+                    std.test.assert_eq_str("listed", std.text.join(theirs.map { model => model.id.clone() }, ","), "A,b")
+                    // The model that's in use goes along by itself.
+                    if host == "one" { assert talk.choose_entry(theirs[1], "", false, mut interrupt) is .ModelChosen }
+                    std.test.assert_eq_str("in use", "${talk.config.api_base} ${talk.config.api_key} ${talk.config.refusal}", "https://$host.test $secret ")
+                    let script = Models.reach("litellm", "b", cancel.token())
+                    std.test.assert_eq_str("for extensions", if script is .Some(one) { one.config.api_key.clone() } else { "nobody" }, secret)
+                }
+                std.sys.write_text(auth, "{}")?
+                talk.accounts_changed("litellm")
+                std.test.assert_eq_str("after the logout", "${talk.config.api_base} ${talk.config.api_key} ${talk.config.refusal}", if base.is_empty() { "  Provider is not configured: litellm" } else { "$base $key " })
+            }
+        }
+    }
+}

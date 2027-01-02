@@ -18,6 +18,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Fixed
 
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02
 
