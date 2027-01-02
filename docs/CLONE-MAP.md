@@ -1909,3 +1909,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a chosen theme that an extension brings is put on once it's there. pi says at the start that it's missing, and
     uses `system` until the next conversation.
   - Different: pages of `--mode rpc` can have these themes too. pi only knows the user's own folder there.
+- 2027-01-01 · `Store.fetch_for_run` in `packages/serum/resources/store.blood`: **packages for one run** (`-e npm:…`, `-e git:…`),
+  from pi's `core/package-manager.ts` at `65caf26a5a`. `pi_run_packages.jsonl` is what pi's own package manager ran, left
+  behind and found in sixty setups, with a pretend npm and git.
+  - Different: an address with a password or token in it is refused, as `serum install` does.
+  - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.
