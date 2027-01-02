@@ -1842,26 +1842,61 @@ const RUNTIME: str = r##"(function (send) {
 			post("done", { result });
 		} catch (error) { post("done", { why: about(error) }); }
 	};
+	// pi `displayUrl`: nothing in an address can steer the terminal.
+	const shownPage = (address) => {
+		const isWeb = /^https?:\/\//i.test(address);
+		return String(address).replace(/[\x00-\x1f\x7f-\x9f]/g, (one) => isWeb ? encodeURIComponent(one) : " ");
+	};
 	// Signing in with a provider that an extension brought (pi `adaptOAuth`). It asks like `ctx.ui`. What it only shows
 	// stays with the questions that follow, as in pi's dialog. `{ why }` is the answer when it fails.
 	const signIn = async (post, name) => {
-		const { oauth, path } = providers.get(name) ?? {}, { signal } = post, shown = [];
+		const { oauth, path } = providers.get(name) ?? {}, stop = new AbortController(), cancel = () => stop.abort();
+		let shown = [], code;
+		if (post.signal.aborted) cancel();
+		post.signal.addEventListener("abort", cancel, { once: true });
+		// A sign-in that doesn't listen to its signal isn't waited for.
+		const stopped = new Promise((_, fail) => {
+			if (stop.signal.aborted) fail(new Error("Login cancelled"));
+			stop.signal.addEventListener("abort", () => fail(new Error("Login cancelled")), { once: true });
+		});
+		stopped.catch(() => {});
 		const show = (...lines) => {
 			const text = lines.filter((line) => line !== undefined && line !== "").join("\n");
 			shown.push(text);
 			logs.push(text);
 		};
 		const ask = async (what) => {
-			const answer = await question(path, signal, { ...what, title: [...shown, what.title].join("\n") });
-			if (answer === null) throw new Error("Login cancelled");
+			code?.abort();
+			const answer = await question(path, stop.signal, { ...what, title: [...shown, what.title].join("\n") }, { blockedKind: "auth" });
+			if (answer === null) { cancel(); throw new Error("Login cancelled"); }
 			return answer;
 		};
-		const line = (title, placeholder) => ask({ kind: "line", title: String(title), placeholder: String(placeholder ?? "") });
+		const line = async (title, placeholder) => {
+			const answer = await ask({ kind: "line", title: String(title), placeholder: String(placeholder ?? "") });
+			shown.push(String(title), `> ${answer}`);
+			return answer;
+		};
+		// A page to open starts anew, as in pi's dialog.
+		const showPage = (...lines) => { code?.abort(); shown = []; show(...lines); };
+		// The code stays there while the extension asks its service. Only giving up answers it.
+		const showCode = ({ userCode, verificationUri, openBrowserOnConfirm: opens = true, copyCodeOnConfirm: copies = true }) => {
+			if (stop.signal.aborted) return;
+			const page = shownPage(verificationUri);
+			showPage(page, `Enter code: ${userCode}`);
+			if (!facts.dialogs) return;
+			const mine = code = new AbortController();
+			question(path, mine.signal, { kind: "code", title: shown.join("\n"), page, code: String(userCode), opens: !!opens, copies: !!copies }, { blockedKind: "auth" })
+				.then(() => { if (!mine.signal.aborted) cancel(); });
+		};
 		try {
 			if (!oauth) throw new Error(`There is no sign-in for ${name}`);
-			const credential = await oauth.login({
-				onAuth({ url, instructions }) { show(`Sign in at ${url}`, instructions); post("update", { page: String(url) }); },
-				onDeviceCode: ({ userCode, verificationUri }) => show(`Open ${verificationUri} and enter the code ${userCode}`),
+			const credential = await Promise.race([stopped, oauth.login({
+				onAuth({ url, instructions }) {
+					if (stop.signal.aborted) return;
+					showPage(`Sign in at ${url}`, instructions);
+					post("update", { page: String(url) });
+				},
+				onDeviceCode: showCode,
 				onInfo: (lines) => show(...lines),
 				onProgress: (text) => logs.push(String(text)),
 				onPrompt: ({ message, placeholder }) => line(message, placeholder),
@@ -1870,11 +1905,14 @@ const RUNTIME: str = r##"(function (send) {
 					const labels = options.map(({ label }) => String(label));
 					return options[labels.indexOf(await ask({ kind: "choose", title: String(message), options: labels }))]?.id;
 				},
-				signal,
-			});
-			if (signal.aborted) throw new Error("Login cancelled");
+				signal: stop.signal,
+			})]);
+			if (stop.signal.aborted) throw new Error("Login cancelled");
 			post("done", { credential: { ...credential, type: "oauth" } });
-		} catch (error) { post("done", { why: error?.message ?? String(error) }); }
+		} catch (error) { post("done", { why: error?.message ?? String(error) }); } finally {
+			code?.abort();
+			post.signal.removeEventListener("abort", cancel);
+		}
 	};
 	// The key for a request out of a login, with the login renewed first if Serum says it's time. A renewed one is told
 	// before anything else can fail: the old one may be used up.
