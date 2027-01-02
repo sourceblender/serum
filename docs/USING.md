@@ -231,6 +231,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
+| `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |

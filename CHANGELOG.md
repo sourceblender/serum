@@ -126,6 +126,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 - `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
   shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
+- The chat starts with a list of the instructions, skills, prompt files and extensions it loaded, and the models to choose between.
+  Ctrl+O or `--verbose` shows every path. `"quietStartup": true` or `"header"` in the settings hides it.
 
 ### Fixed
 
