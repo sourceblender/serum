@@ -2327,3 +2327,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+- 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
+  - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
+    only Escape, and Ctrl+C never leaves.
