@@ -857,7 +857,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Not there yet: signing in with a browser or device code, its MCP server, and `/share` to it.
 - 2027-01-02 · `packages/serum/radius_billing.blood`: who pays for a Radius model, from pi's `core/radius.ts`. The warning that the
   membership's credits are used up goes to the chat, and to an RPC client as the `extension_ui_request` with `notify` that pi sends.
-  What an answer said counts for its session only, also when a client starts another one.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
