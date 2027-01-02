@@ -1499,7 +1499,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and a call before that says so.
   - Different: of an `env` in the options only the key counts. With anything else in it, Serum says that it doesn't have that yet.
   - Different: pi crashes on a provider called `toString`.
-  - Not there yet: the APIs `openai-codex-responses` and `google-interactions`, the lists for image and decision
+  - Not there yet: the API `google-interactions`, the lists for image and decision
     models, `registerFauxProvider` and the rest of what `pi-ai` exports. Each says so by name.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
@@ -2340,6 +2340,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
+  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+- 2027-01-02 · `packages/ai/codex.blood`: **the API of a ChatGPT plan**, `openai-codex-responses`, from pi's
+  `api/openai-codex-responses.ts` at `65caf26a5a`. The address, the account in the token and the words for a used-up plan come from
+  [pi-blood's `codex.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex.blood) at `29ad5c4`.
+  - Different: Serum says it's `serum` in `originator`, where pi says `pi`.
+  - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
+    this API: a second at first, not half a second, and never for a quota that is used up.
+  - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
+  - Not there yet: WebSockets, which pi tries first. Serum always does what pi does with `"transport": "sse"`.
+  - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
+    speak this API, with a token as its key. It was only tried against a local server with a made-up one.
+  - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
+    `reasoningSummary` of an extension's own requests.
   - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
     analytics and never asks, and `enableAnalytics` does nothing (C131, C406, T257).
 - 2027-01-02 · `packages/serum/resources/source_info.blood`: **where each extension, skill and prompt came from** (`sourceInfo`),
