@@ -1866,7 +1866,11 @@ def c132_question(k):
                 sent = True
         time.sleep(0.3)
         kept = [(L.cwd / f).read_text().strip() if (L.cwd / f).exists() else None for f in ("before", "after", "code")]
-        r.append((name, kept[2], "as before" if kept[0] == kept[1] else "changed", said.decode(errors="replace")))
+        if None in kept:
+            left = "not known: still waiting"
+        else:
+            left = "as before" if kept[0] == kept[1] else "changed"
+        r.append((name, kept[2], left, said.decode(errors="replace")))
         try:
             os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
