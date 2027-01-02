@@ -1,0 +1,67 @@
+/// Waiting until somebody entered a code on another device (pi `ai/src/auth/oauth/device-code.ts`, RFC 8628). Which service
+/// is asked, and how, is up to the caller.
+namespace serum.mcp
+
+const LEAST_POLL_MS: u64 = 1_000
+/// For a service that doesn't say how often it may be asked.
+const USUAL_POLL_MS: u64 = 5_000
+/// What `slow_down` adds when the service names no new pace.
+const SLOWER_MS: u64 = 5_000
+
+/// What a service says about a code.
+pub enum CodeState<T> {
+    /// Nobody entered it yet.
+    Pending,
+    /// Ask less often: every so many seconds, or a little slower than now.
+    SlowDown(Option<f64>),
+    Done(T),
+    /// It was turned down or ran out, or the service can't be asked.
+    Over(Failed),
+}
+
+/// How long a code is good for, and how often the service wants to be asked. Both in seconds, as it says them.
+pub struct CodePace {
+    pub interval: Option<f64> = .None,
+    pub expires_in: Option<f64> = .None,
+    /// Whether the first question waits as well.
+    pub waits_first: bool = false,
+}
+
+/// Asks with `ask` until the code was entered. Fails when it ran out or was turned down, and gives up once `stop` is cancelled.
+pub fn wait_for_code<T>(pace: CodePace, stop: std.tasks.CancelToken, ask: () -> CodeState<T>) -> T needs { std.sys.Clock, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let began = std.sys.Clock.now()
+    let limit_ms: Option<u64> = pace.expires_in.map { move seconds => whole_ms(seconds) }
+    let every_ms = std.num.max<u64>(LEAST_POLL_MS, match pace.interval { .Some(seconds) => whole_ms(seconds), .None => USUAL_POLL_MS })
+    let slowed = false
+    let waits = pace.waits_first
+    loop {
+        if waits && stop.wait_timeout(std.num.min<u64>(every_ms, left_ms(began, limit_ms)) * 1_000_000) || stop.is_cancelled() {
+            fail GaveUp {}
+        }
+        waits = true
+        if left_ms(began, limit_ms) == 0 {
+            fail Failed { reason: Reason.TimedOut, why: if slowed { "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again." } else { "Device flow timed out" } }
+        }
+        match move ask() {
+            .Done(value) => return value,
+            .Over(failed) => if stop.is_cancelled() { fail GaveUp {} } else { fail failed },
+            .Pending => {}
+            .SlowDown(seconds) => {
+                slowed = true
+                every_ms = if seconds is .Some(said) && said > 0.0 && said.is_finite() { std.num.max<u64>(LEAST_POLL_MS, whole_ms(said)) } else { every_ms + SLOWER_MS }
+            }
+        }
+    }
+}
+
+/// What is left of `limit_ms`. Without a limit that's a day, so that no wait is too long to count.
+fn left_ms(began: u64, limit_ms: Option<u64>) -> u64 needs { std.sys.Clock } {
+    let .Some(limit) = limit_ms else { return 86_400_000 }
+    let gone = (std.sys.Clock.now() - began) / 1_000_000
+    if gone >= limit { 0 } else { limit - gone }
+}
+
+/// `seconds` in milliseconds: none below zero, and a year at the most.
+fn whole_ms(seconds: f64) -> u64 {
+    if seconds > 0.0 { std.num.min<f64>(seconds * 1000.0, 31_536_000_000.0).to_u64() } else { 0 }
+}
