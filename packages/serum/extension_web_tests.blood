@@ -1,0 +1,120 @@
+/// `fetch` in extensions, against a server on this machine. `parity/reconcile_fetch.py` does more of it in pi as well.
+namespace serum
+
+/// Answers one caller after the other until `over`. Each says in its path what it wants: `/echo` is told what it sent.
+fn web_server(listener: std.os.Fd, over: std.tasks.CancelToken) needs { std.sys.Net, std.tasks.Tasks } {
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    while !over.is_cancelled() {
+        let came = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(caller) = move came else {
+            let _ = over.wait_timeout(1_000_000)
+            continue
+        }
+        let _ = try answer_web(caller, over)
+        std.sys.Net.close_quiet(move caller)
+    }
+}
+
+fn answer_web(caller: std.os.Fd, over: std.tasks.CancelToken) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(caller, false)?
+    let bytes = std.bytes.Bytes.new()
+    let heard = ""
+    while !heard.contains("\r\n\r\n") || heard.contains("content-length: 4") && !heard.ends_with("body") {
+        if std.sys.Net.recv_upto(caller, mut bytes, 4_096)? == 0 { return }
+        heard = std.text.lower(std.text.from_utf8_lossy(bytes.view_of()))
+    }
+    let asked = heard.lines()[0].split(" ")
+    let (head, body) = match asked[1] {
+        "/echo" => ("200 OK\r\nx-two: 1\r\nx-two: 2", "${asked[0]} ${if heard.contains("x-own: mine") { "mine" } else { "-" }} ${if heard.ends_with("body") { "body" } else { "-" }}"),
+        "/models" => ("200 OK\r\ncontent-type: application/json", r#"{"data":[{"id":"one"},{"id":"€"}]}"#),
+        "/moved" => ("302 Found\r\nlocation: /echo", ""),
+        "/hangs" => ("", ""),
+        _ => ("404 Not Found", "nothing here"),
+    }
+    if head.is_empty() {
+        // The answer begins, and then nothing comes.
+        std.sys.Net.send(caller, "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhalf")?
+        let _ = over.wait_timeout(20_000_000_000)
+        return
+    }
+    std.sys.Net.send(caller, "HTTP/1.1 $head\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body")?
+}
+
+/// What an extension finds out while it loads: `code` tells it with `tell`, and has the server's address in `AT`.
+fn fetched(code: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, serum.extensions.JsSys } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let at = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let folder = std.r#test.TempDir.with_prefix("serum-fetch")?
+    defer { let _ = try folder.close() }
+    let file = "${folder.path()}/x.ts"
+    std.sys.write_text(file, "const AT = \"$at\", said: string[] = [], tell = (...all: any[]) => said.push(all.map((one) => typeof one === \"string\" ? one : JSON.stringify(one)).join(\" \"));\nexport default async () => {\n$code\nthrow new Error(said.join(\"\\n\"));\n};\n")?
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let over = stop.token()
+    let told = provide { http.LiteralLookup, http.TlsNone, serum.proxy.Proxies.None, serum.extensions.Engine.QuickJs } {
+        scope {
+            let server = fork { web_server(listener, over) }
+            let sending = fork { send_for_extensions() }
+            let loaded = serum.extensions.load_extensions([file.clone()])
+            serum.extensions.Engine.end_web()
+            sending.join_ok()
+            stop.cancel()
+            server.join_ok()
+            std.text.join(loaded.problems, "\n")
+        }
+    }
+    // It's the error of an extension that didn't load.
+    told.replace("Failed to load extension \"$file\": ", "")
+}
+
+test "fetch: an extension asks for models while it loads, sends something, and follows to another place" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = fetched(r#"
+const models = await fetch(`${AT}/models`);
+tell(models.ok, models.status, models.statusText, models.headers.get("Content-Type"), (await models.json() as any).data);
+const posted = await fetch(new URL("/echo", AT), { method: "POST", headers: { "X-Own": "mine", "Content-Type": "text/plain" }, body: "body" });
+tell(await posted.text(), posted.headers.get("x-two"));
+const moved = await fetch(`${AT}/moved`, { method: "POST", headers: { "X-Own": "mine" }, body: "body" });
+tell(moved.redirected, moved.url === `${AT}/echo`, await moved.text());
+const lost = await fetch(`${AT}/lost`);
+tell(lost.ok, lost.status, lost.statusText, await lost.text());"#)?
+        std.test.assert_eq_str("told", told, r#"true 200 OK application/json [{"id":"one"},{"id":"€"}]
+post mine body 1, 2
+true true get mine -
+false 404 Not Found nothing here"#)
+    }
+}
+
+test "fetch: what comes is there at once, and an AbortSignal ends the wait for the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let began = std.sys.Clock.now()
+        let told = fetched(r#"
+const stop = new AbortController(), answer = await fetch(`${AT}/hangs`, { signal: stop.signal }), reader = answer.body!.getReader();
+let text = "";
+while (text.length < 4) text += new TextDecoder().decode((await reader.read()).value);
+tell(text);
+setTimeout(() => stop.abort(), 50);
+await reader.read().catch((e) => tell(e.name, e.message));
+await fetch(`${AT}/models`, { signal: stop.signal }).catch((e) => tell(e.name));"#)?
+        std.test.assert_eq_str("told", told, "half\nAbortError This operation was aborted\nAbortError")
+        assert std.sys.Clock.now() - began < 5_000_000_000
+    }
+}
+
+test "fetch: a request that nobody waits for doesn't hold the end up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let began = std.sys.Clock.now()
+        std.test.assert_eq_str("told", fetched("void (await fetch(AT + \"/hangs\")).text().catch(() => {});\ntell(\"left\");")?, "left")
+        assert std.sys.Clock.now() - began < 5_000_000_000
+    }
+}
+
+test "fetch: what can't be sent fails as in Node" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = fetched(r#"
+for (const [at, options] of [["http://127.0.0.1:2/", {}], ["http://127.0.0.1:22/", {}], ["/models", {}], ["file:///etc/hosts", {}], ["ftp://h/", {}], [`${AT}/echo`, { body: "x" }]] as any)
+	await fetch(at, options).catch((e) => tell(e.name, e.message, e.cause?.code ?? e.cause?.message ?? "-"));"#)?
+        std.test.assert_eq_str("told", told, "TypeError fetch failed ECONNREFUSED\nTypeError fetch failed bad port\nTypeError Failed to parse URL from /models ERR_INVALID_URL\nTypeError fetch failed not implemented... yet...\nTypeError fetch failed unknown scheme\nTypeError Request with GET/HEAD method cannot have body. -")
+    }
+}

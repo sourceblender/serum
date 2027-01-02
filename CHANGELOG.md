@@ -45,6 +45,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
   folder or environment of `bash`.
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
+- Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` and
+  `ReadableStream`. So the examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 

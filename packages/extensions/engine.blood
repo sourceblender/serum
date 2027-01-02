@@ -52,6 +52,10 @@ pub shareable service Engine {
     fn tool_asks(vm: Vm) -> Vec<str>;
     /// The same for what extensions ask about models: `["model",…]` and `["unmodel",…]`.
     fn model_asks(vm: Vm) -> Vec<str>;
+    /// The next thing that an extension wants of the web. Waits for it, until `end_web`.
+    fn web_ask() -> Option<WebAsk>;
+    /// Nobody asks the web any more: whoever waits for the next thing hears that there is none.
+    fn end_web();
     /// What extensions brought last, as JSON, and a number that grows whenever it changes: "servers" for MCP, or "providers"
     /// of models. 0 when there never were any.
     fn brought(vm: Vm, what: str) -> (u64, str);
@@ -106,6 +110,10 @@ pub layer Engine.None: Engine {
         []
     }
 
+    fn web_ask() -> Option<WebAsk> { .None }
+
+    fn end_web() {}
+
     fn brought(vm: Vm, what: str) -> (u64, str) {
         (0, "[]")
     }
@@ -136,6 +144,8 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
     defer forget_replies(move served)
     let replies: std.sync.Shared<std.sync.Mutex<Vec<(u64, u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, u64, str)>>([])
     defer forget_replies(move replies)
+    let web: std.sync.Channel<(u64, str)> = std.sync.Channel.unbounded()
+    defer forget_web(move web)
     let handing: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex(())
     defer forget_turns(move handing)
 
@@ -168,6 +178,13 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
     fn model_asks(vm: Vm) -> Vec<str> {
         questions.with_mutex { all => taken_from(mut all, vm.h) }
     }
+
+    fn web_ask() -> Option<WebAsk> {
+        let (h, text) = web.recv() catch { std.sync.ChannelClosed => return .None }
+        .Some(WebAsk.read(Vm { h }, text))
+    }
+
+    fn end_web() { std.sync.Channel.close(web) }
 
     fn brought(vm: Vm, what: str) -> (u64, str) {
         served.with_mutex { all => if all.find_index({ one => one.0 == vm.h && one.2.starts_with("[\"$what\",") }) is .Some(at) { (all[at].1, all[at].2.clone()) } else { (0, "[]") } }
@@ -234,6 +251,8 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
                 calls.with_mutex { all => all.push((vm.h, message.clone())) }
             } else if message.starts_with("[\"model\",") || message.starts_with("[\"unmodel\",") {
                 questions.with_mutex { all => all.push((vm.h, message.clone())) }
+            } else if message.starts_with("[\"web\",") || message.starts_with("[\"unweb\",") || message.starts_with("[\"took\",") {
+                let _ = web.try_send((vm.h, message.clone()))
             } else if message.starts_with("[\"servers\",") || message.starts_with("[\"providers\",") || message.starts_with("[\"virtuals\",") {
                 let kind = message[..message.find(",") ?? 0]
                 served.with_mutex { all =>
@@ -259,9 +278,38 @@ pub struct Threw {
 }
 
 /// It reaches the host through `__send(text)`, and files through `__node`. It is reached through `globalThis.__recv(text)`.
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Vm {
     priv h: u64,
+}
+
+/// A request that an extension makes with `fetch`, or news about the earlier one `id`.
+pub struct WebAsk {
+    pub vm: Vm,
+    pub id: u64,
+    pub what: WebWish,
+}
+
+pub enum WebWish {
+    /// `method`, `url`, `headers` as pairs, and `body` in base64.
+    Send { request: std.json.Value },
+    /// So many bytes of the answer have been read.
+    Took { bytes: u64 },
+    /// Nobody wants the answer any more.
+    Stop,
+}
+
+fn WebAsk.read(vm: Vm, text: str) -> WebAsk {
+    let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+    let id = if parts.len() > 1 { parts[1].as_u64() ?? 0 } else { 0 }
+    let what = if parts.len() < 3 {
+        WebWish.Stop
+    } else if text.starts_with("[\"took\",") {
+        WebWish.Took { bytes: parts[2].as_u64() ?? 0 }
+    } else {
+        WebWish.Send { request: parts[2].clone() }
+    }
+    WebAsk { vm, id, what }
 }
 
 /// The oldest text the VM sent, taken from its queue.
@@ -287,6 +335,10 @@ fn taken_from(mut all: Vec<(u64, str)>, h: u64) -> Vec<str> {
     let mine = all.filter({ one => one.0 == h }).map { one => one.1.clone() }
     all = all.filter { one => one.0 != h }
     mine
+}
+
+fn forget_web(move web: std.sync.Channel<(u64, str)>) {
+    std.sync.Channel.release(move web)
 }
 
 fn forget_turns(move turns: std.sync.Shared<std.sync.Mutex<()>>) {

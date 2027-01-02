@@ -519,6 +519,25 @@ and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second
 
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
 
+an extension can ask the web with `fetch()`, also while it loads:
+
+```ts
+export default async function (pi) {
+  const answer = await fetch("http://localhost:1234/v1/models");
+  const { data } = await answer.json();
+  pi.registerProvider("local", {
+    baseUrl: "http://localhost:1234/v1", apiKey: "none", api: "openai-completions",
+    models: data.map(({ id }) => ({
+      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
+  });
+}
+```
+
+it goes [through your proxy](#go-through-a-proxy), like what serum sends itself. as in pi, an extension may reach any address, also on
+your own network and without encryption, and nobody asks you first. so only run extensions you trust.
+
 an extension can also watch what happens and step in. this one keeps your agent off production:
 
 ```ts
