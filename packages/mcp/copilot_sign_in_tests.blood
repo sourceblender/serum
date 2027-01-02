@@ -1,0 +1,89 @@
+/// pi's sign-in to GitHub Copilot against a pretend GitHub (`copilot_cases_tests.blood`): what was asked when, and
+/// what came of it.
+namespace serum.mcp
+
+/// What a request says, as the file has it. Headers go by their name.
+fn told_request(ask: Ask, at: u64) -> str {
+    let headers = ask.headers.map { header => "${std.text.lower(header.0)}: ${header.1}" }
+    headers.sort()
+    "$at ${if ask.method == http.Method.Get { "GET" } else { "POST" }} ${ask.url} ${ask.body} ${std.text.join(headers, ", ")}"
+}
+
+/// Gives the answers of a case one after another, and notes what was asked and when.
+layer Desk.AsGitHub(answers: Vec<std.json.Value>, asked: std.sync.Channel<str>, began: u64): Desk needs { std.sys.Clock } {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn send(ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        let _ = asked.send(told_request(ask, (std.sys.Clock.now() - began + 500_000_000) / 1_000_000_000))
+        let at = count.with { mut n => n += 1; n - 1 }
+        let .Some(answer) = answers.get_cloned(at) else { fail Failed { reason: Reason.Broken, why: "nothing more to say" } }
+        Reply { status: (member(answer, "status").as_u64() ?? 0).to_u16(), body: text_at(answer, "body"), retry_after: text_at(answer, "after") }
+    }
+}
+
+/// What came of it, in the members that pi writes down.
+fn told_login(login: AccountLogin) -> str {
+    let out = "${login.access} ${login.refresh} ${login.ends_at} ${login.company}"
+    for list in [login.chat_models.clone(), login.deciding_models.clone()] { out.push(" [${std.text.join(list ?? ["none"], ",")}]") }
+    out
+}
+
+fn items_in(value: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let (list, out) = (member(value, name), no_values())
+    for at in 0..list.len() { out.push(list.at(at) ?? std.json.Value.Null) }
+    out
+}
+
+fn no_values() -> Vec<std.json.Value> { [] }
+
+const TEST_EDITOR: Vec<(str, str)> = [("User-Agent", "GitHubCopilotChat/0.35.0"), ("Editor-Version", "vscode/1.107.0"), ("Editor-Plugin-Version", "copilot-chat/0.35.0"), ("Copilot-Integration-Id", "vscode-chat")]
+
+test "GitHub Copilot is signed in to as pi does it, step by step" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        for line in PI_COPILOT_LOGINS.split("\n") {
+            let case = json_in(line)
+            let (name, theirs) = (text_at(case, "name"), member(case, "result"))
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+            let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let over = std.tasks.CancelSource.new()
+            let ended = provide { Desk.AsGitHub(items_in(case, "answers"), asked, std.sys.Clock.now()), Person.Elsewhere(errands, typed) } {
+                copilot_told(text_at(case, "typed"), ["gpt-6.1-sol", "claude-opus-5.5", "claude-sonnet-5", "gpt-6.2-sol"], over.token())
+            }
+            over.close()
+            std.sync.Channel.release(move typed)
+            let wanted = if theirs.is_null() { text_at(case, "error") } else {
+                told_login(AccountLogin { access: text_at(theirs, "access"), refresh: text_at(theirs, "refresh"), ends_at: member(theirs, "expires").as_u64() ?? 0, company: text_at(theirs, "enterpriseUrl"), chat_models: .Some(texts_in(theirs, "availableModelIds")), deciding_models: .Some(texts_in(theirs, "availableClassifierModelIds")) })
+            }
+            std.test.assert_eq_str(name, ended, wanted)
+            let pis = items_in(case, "asked").map { one =>
+                let headers: Vec<(str, str)> = []
+                for name in names_of(member(one, "headers")) { headers.push((name.clone(), text_at(member(one, "headers"), name))) }
+                told_request(Ask { method: if text_at(one, "method") == "GET" { http.Method.Get } else { http.Method.Post }, url: text_at(one, "url"), headers, body: text_at(one, "body") }, member(one, "at").as_u64() ?? 0)
+            }
+            std.test.assert_eq_str(name, std.text.join(std.sync.Channel.into_vec(move asked), "\n"), std.text.join(pis, "\n"))
+            let shown: Vec<str> = []
+            for errand in std.sync.Channel.into_vec(move errands) {
+                if errand is .ShowCode { page, code } { shown.push("$page $code") }
+            }
+            assert shown == texts_in(case, "shown").filter { one => one != "Enabling models..." }
+        }
+    }
+}
+
+fn copilot_told(typed: str, known: Vec<str>, stop: std.tasks.CancelToken) -> str needs { Desk, Person, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        told_login(CopilotService { domain: company_at(typed)?, editor: TEST_EDITOR.clone(), known: known.clone() }.login(stop)?)
+    } catch {
+        GaveUp {} => "gave up",
+        Failed { why, .. } => why.clone(),
+    }
+}
+
+test "Copilot answers only at a place that can be a host" {
+    for (token, there) in [("a;proxy-ep=proxy.x.com;b", "https://api.x.com"), ("proxy-ep=y.com", "https://y.com"), ("proxy-ep=evil.com/?", COPILOT_USUAL), ("proxy-ep=", COPILOT_USUAL), ("no-proxy-ep=z.com", COPILOT_USUAL)] {
+        std.test.assert_eq_str(token, copilot_at(AccountLogin { access: token.clone() }), there)
+    }
+    std.test.assert_eq_str("company", copilot_at(AccountLogin { access: "t", company: "https://Acme.ghe.com/x" }), "https://copilot-api.acme.ghe.com")
+    for typed in ["a b", "https://", "ab\u{0}c"] { assert (try company_at(typed)).is_err() }
+}

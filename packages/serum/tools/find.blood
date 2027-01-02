@@ -1,4 +1,4 @@
-/// serum.tools — `find`: finding files by name with fd (pi `core/tools/find.ts`).
+/// serum.tools — `find`: finding files by name (pi `core/tools/find.ts`, without fd).
 namespace serum.tools
 
 const FIND_DEFAULT_LIMIT: f64 = 1000.0
@@ -23,64 +23,53 @@ struct FindDetails {
     truncation: Option<TruncationResult> = .None,
 }
 
-/// `search_path` is where `fd` is looked for.
+/// `config_home` is `XDG_CONFIG_HOME`: git's own settings there, and fd's, can name files to leave out.
 pub fn find_files(
     args: std.json.Value,
     place: Place,
-    search_path: str,
+    config_home: str,
     signal: Option<std.tasks.CancelToken>,
-) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
+) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.tasks.Tasks } fails { serum.agent.ToolError } {
     let root = searched_path(args, place)?
     let limit = whole_part(number_argument(args, "limit") ?? FIND_DEFAULT_LIMIT, 1.0)
-    // Debian calls it `fdfind`.
-    let here = find_program("fd", search_path)
-    let .Some(fd) = if here.is_some() { here } else { find_program("fdfind", search_path) } else {
-        fail serum.agent.ToolError { message: "fd is not installed" }
-    }
-    let options: Vec<str> = ["--color=never", "--hidden"]
-    // Outside a repository fd would skip .gitignore files. Inside one it knows where each applies.
-    if !in_repository(root) {
-        options.push("--no-require-git")
-    }
-    // One more than the limit tells whether there are more.
-    for option in ["--glob", "--max-results", "${limit + 1}"] {
-        options.push(option.clone())
-    }
     let pattern = after_dot_slash(text_argument(args, "pattern"))
-    if pattern.contains("/") {
-        // With a folder in the pattern fd compares whole paths, so the pattern becomes one.
-        options.push("--full-path")
-        if !pattern.starts_with("/") {
-            // The case of the letters above the searched folder must not count.
-            if std.text.lower(pattern) == pattern {
-                options.push("--ignore-case")
-            }
-            pattern = "${escape_glob(folder_prefix(root))}$pattern"
-        }
+    check_glob(pattern)?
+    check_running(signal)?
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root)) catch { e => fail not_a_folder(root) }
+    if info.kind != std.sys.FileKind.Dir {
+        fail not_a_folder(root)
     }
-    options.push("--")
-    options.push(pattern)
-    options.push(root.clone())
-    if signal is .Some(token) && token.is_cancelled() {
-        fail aborted()
+    let options = walk.Options {
+        hidden: true,
+        enter_git: true,
+        tool: .FdIgnore,
+        // Outside a repository a .gitignore counts too. Inside one the walk knows where each applies.
+        gitignore: if in_repository(root) { .RepoOnly } else { .Always },
+        global_ignore: walk.resolve_global_ignore(place.home, config_home),
+        ..walk.Options.from_strs([root.clone()])
     }
-
-    let prefix = folder_prefix(root)
+    let walking = walk.Walk.new(options)
+    let config = if config_home.is_empty() { std.path.join(place.home, ".config") } else { config_home.clone() }
+    if walk.read_ignore_file_fs(std.path.join(config, "fd/ignore")) is .Ok { data } {
+        walking.ig.add_bytes_tiered("", .UnderRoot, data.view_of(), .Ignore)
+    }
+    let wanted = NameGlob { glob: pattern, prefix: folder_prefix(root) }
     let found = Listing {}
     let more = false
-    let end = run_program("fd", fd, options, place.cwd, signal, { line =>
+    while !more {
+        check_running(signal)?
+        let .Some(entry) = walking.next() else { break }
+        if !wanted.matches(entry) {
+            continue
+        }
         if found.count == limit {
             more = true
-        } else if !line.is_empty() {
-            found.add(if line.starts_with(prefix) { line[prefix.len()..].clone() } else { line.clone() })
+        } else {
+            let name = entry.rel.to_str_lossy()
+            found.add(if entry.kind == std.sys.FileKind.Dir { "$name/" } else { name })
         }
-        true
-    })?
+    }
     if found.count == 0 {
-        if end.code is .Some(code) && code != 0 {
-            let reason = end.errors.trim()
-            fail serum.agent.ToolError { message: if reason.is_empty() { "fd exited with code $code" } else { reason.clone() } }
-        }
         return listing_result("No files found matching pattern", [], "")
     }
     let cut = found.cut()
@@ -95,6 +84,30 @@ pub fn find_files(
         details.truncation = .Some(cut.clone())
     }
     listing_result(cut.content, notices, std.json.encode(details))
+}
+
+fn not_a_folder(path: str) -> serum.agent.ToolError {
+    serum.agent.ToolError { message: "Search path '$path' is not a directory" }
+}
+
+/// Which files are wanted, as fd takes it: without a `/` the glob is for the name alone, and only
+/// capital letters in it make the case count.
+struct NameGlob {
+    glob: str,
+    /// What the whole paths start with.
+    prefix: str,
+}
+
+fn NameGlob.matches(n: NameGlob, entry: walk.Entry) -> bool {
+    let has_capitals = std.text.lower(n.glob) != n.glob || n.glob.contains("[:upper:]")
+    let case = if !has_capitals { walk.CaseMode.Insensitive } else { walk.CaseMode.Sensitive }
+    if !n.glob.contains("/") {
+        return n.glob.is_empty() || walk.glob_at_bytes(n.glob, entry.name.view_of(), case)
+    }
+    if n.glob.starts_with("/") {
+        return walk.glob_at_bytes(n.glob, entry.path.view_of(), case)
+    }
+    walk.glob_at_bytes(n.glob, entry.rel.view_of(), case)
 }
 
 /// Whether `folder` or one above it has a `.git`.
@@ -115,17 +128,4 @@ fn in_repository(folder: str) -> bool needs { std.sys.Fs } {
 /// What the paths in `folder` start with.
 fn folder_prefix(folder: str) -> str {
     if folder.ends_with("/") { folder.clone() } else { "$folder/" }
-}
-
-/// `path` as a glob that matches only itself.
-fn escape_glob(path: str) -> str {
-    let escaped = ""
-    let from: u64 = 0
-    for i in 0..path.len() {
-        if path.byte(i) is '\\' | '*' | '?' | '[' | ']' | '{' | '}' {
-            escaped.push("${path[from..i]}\\")
-            from = i
-        }
-    }
-    "$escaped${path[from..]}"
 }

@@ -1,0 +1,242 @@
+/// serum.tools — the lines of one file that match, read piece by piece as ripgrep reads it.
+namespace serum.tools
+
+/// How much of a file is read at once at first. A piece grows until a whole line fits.
+/// Ripgrep looks for a NUL in pieces of this size, and what it finds before one depends on it.
+const PIECE: u64 = 65536
+
+/// A line for the model.
+struct FoundLine {
+    number: u64,
+    text: str,
+    is_match: bool,
+    was_cut: bool,
+}
+
+/// What a search found in one file.
+struct FileSearch {
+    context: u64,
+    /// After this many matches only what belongs to them is taken, and whether there is another.
+    limit: u64,
+    lines: Vec<FoundLine> = [],
+    matches: u64 = 0,
+    /// The number of the last line before the piece.
+    passed: u64 = 0,
+    /// The last line taken, and the last one that belongs to a match.
+    shown: u64 = 0,
+    wanted: u64 = 0,
+    /// The lines before the piece that can still be context.
+    before: Vec<FoundLine> = [],
+    done: bool = false,
+}
+
+/// Searches the file at `path`. One that the walk came by is left at the first NUL, because it isn't text.
+fn search_file(path: std.path.OsPath, pattern: Pattern, context: u64, limit: u64, was_named: bool, signal: Option<std.tasks.CancelToken>) -> FileSearch needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let search = FileSearch { context, limit }
+    let scratch = pattern.matcher.scratch()
+    let file = std.sys.Fs.open_os(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move file)
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let space = PIECE
+    let first = true
+    loop {
+        if signal is .Some(token) && token.is_cancelled() {
+            return search
+        }
+        // Ripgrep reads three bytes first, to see what the text is written in.
+        let held = piece.len()
+        let wanted = if first { 3 } else { space }
+        let ended = false
+        while piece.len() < wanted && !ended {
+            ended = std.sys.Fs.read_some_max(file, mut piece, wanted - piece.len())? == 0
+        }
+        if first {
+            first = false
+            if wide_order(piece.view_of()) is .Some(big) {
+                let rest = piece.clone()
+                while std.sys.Fs.read_some_max(file, mut rest, PIECE)? > 0 {}
+                let text = from_wide(rest.view_of()[2..], big)
+                let end = if was_named { text.len() } else { std.bytes.find_byte(text.view_of(), 0, text.len(), 0) }
+                if end == text.len() {
+                    search.take_piece(text.view_of(), pattern, mut scratch)
+                }
+                return search
+            }
+            if std.bytes.starts_with(piece.view_of(), [0xEF, 0xBB, 0xBF]) {
+                piece.clear()
+                continue
+            }
+        }
+        let all = piece.view_of()
+        if !was_named && std.bytes.find_byte(all, held, all.len, 0) < all.len {
+            return search
+        }
+        // Only whole lines are searched, until there is no more.
+        let end = if ended { Option.Some(all.len) } else { std.bytes.rfind_byte(all, '\n').map { move at => at + 1 } }
+        match end {
+            .Some(end) => {
+                search.take_piece(all[0..end], pattern, mut scratch)
+                if ended || search.done {
+                    return search
+                }
+                piece.consume(end)
+            }
+            .None => if piece.len() >= space { space *= 3 },
+        }
+    }
+}
+
+/// Searches the next whole lines of the file.
+fn FileSearch.take_piece(mut s: FileSearch, lines: [u8], pattern: Pattern, mut scratch: regex.Scratch) {
+    let at: u64 = 0
+    // The number of the line before `at`.
+    let number = s.passed
+    while at < lines.len && !s.done {
+        let hit = pattern.next_line(lines, at, mut scratch)
+        let stop = hit ?? lines.len
+        // What comes after the last match.
+        while at < stop && number < s.wanted {
+            number += 1
+            s.add(number, next_text(lines, mut at), false)
+        }
+        if hit is .None {
+            break
+        }
+        let skipped = std.bytes.count_byte(lines[at..stop], '\n')
+        s.add_before(lines, at, stop, number, number + skipped)
+        number += skipped + 1
+        at = stop
+        let text = next_text(lines, mut at)
+        s.matches += 1
+        if s.matches <= s.limit {
+            s.wanted = number + s.context
+            s.add(number, text, true)
+        } else {
+            // One more than wanted tells that there are more. It can also be context.
+            s.add(number, text, true)
+            s.done = number >= s.wanted
+        }
+    }
+    if !s.done {
+        s.keep_before(lines, at, number)
+    }
+    s.passed = number + count_lines(lines[at..])
+    s.done = s.done || (s.matches > s.limit && s.passed >= s.wanted)
+}
+
+/// Adds the context before the match that starts at `stop`. `at` is the line after `number`, the match the one after `last`.
+fn FileSearch.add_before(mut s: FileSearch, lines: [u8], at: u64, stop: u64, number: u64, last: u64) {
+    let least = std.num.max(s.shown, std.u64.saturating_sub(last, s.context))
+    for line in s.before {
+        if line.number > least {
+            s.shown = line.number
+            s.lines.push(line.clone())
+        }
+    }
+    s.before = []
+    let from = at
+    let passed = number
+    if least > number && s.context > 0 {
+        from = last_lines(lines, at, stop, last - least)
+        passed = least
+    }
+    while from < stop && passed < last && s.context > 0 {
+        passed += 1
+        s.add(passed, next_text(lines, mut from), false)
+    }
+}
+
+/// Keeps the lines from `at` on that can be context of a match in the next piece.
+fn FileSearch.keep_before(mut s: FileSearch, lines: [u8], at: u64, number: u64) {
+    if s.context == 0 {
+        return
+    }
+    let last = number + count_lines(lines[at..])
+    let least = std.num.max(number, std.u64.saturating_sub(last, s.context))
+    s.before = s.before.filter { line => line.number > std.u64.saturating_sub(last, s.context) }
+    let from = last_lines(lines, at, lines.len, last - least)
+    while from < lines.len {
+        least += 1
+        s.before.push(found_line(least, next_text(lines, mut from), false))
+    }
+}
+
+fn FileSearch.add(mut s: FileSearch, number: u64, text: [u8], is_match: bool) {
+    s.shown = number
+    s.lines.push(found_line(number, text, is_match))
+}
+
+fn found_line(number: u64, text: [u8], is_match: bool) -> FoundLine {
+    // The carriage return before a line's end goes. One inside a line is content, as in `read`.
+    let end = if text.len > 0 && text[text.len - 1] == '\r' { text.len - 1 } else { text.len }
+    // No character takes more than four bytes, so the rest of a very long line isn't needed.
+    let near = std.num.min(end, GREP_MAX_LINE_LENGTH * 4 + 4)
+    let cut = truncate_line(std.text.from_utf8_lossy(text[0..near]), GREP_MAX_LINE_LENGTH)
+    FoundLine { number, text: cut.text, is_match, was_cut: cut.was_truncated }
+}
+
+/// The line at `at`, without its end. Moves `at` to the next one.
+fn next_text(lines: [u8], mut at: u64) -> [u8] {
+    let from = at
+    let end = std.bytes.find_byte(lines, from, lines.len, '\n')
+    at = std.num.min(end + 1, lines.len)
+    lines[from..end]
+}
+
+fn count_lines(lines: [u8]) -> u64 {
+    let ends = std.bytes.count_byte(lines, '\n')
+    if lines.len > 0 && lines[lines.len - 1] != '\n' { ends + 1 } else { ends }
+}
+
+/// Where the last `count` lines of `lines[from..to]` start.
+fn last_lines(lines: [u8], from: u64, to: u64, count: u64) -> u64 {
+    let at = to
+    for _ in 0..count {
+        if at <= from {
+            break
+        }
+        at = line_start(lines, from, at - 1)
+    }
+    at
+}
+
+/// Whether a file starts with the mark of UTF-16, and then whether the big half of a character comes first.
+fn wide_order(start: [u8]) -> Option<bool> {
+    if start.len < 2 {
+        return .None
+    }
+    match (start[0], start[1]) {
+        (0xFF, 0xFE) => .Some(false),
+        (0xFE, 0xFF) => .Some(true),
+        _ => .None,
+    }
+}
+
+/// UTF-16 as UTF-8. Half a character becomes a replacement character.
+fn from_wide(bytes: [u8], big: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len)
+    let high: u32 = 0
+    for i in 0..bytes.len / 2 {
+        let (a, b) = (bytes[2 * i].to_u32(), bytes[2 * i + 1].to_u32())
+        let unit = if big { a * 256 + b } else { b * 256 + a }
+        let is_low = unit >= 0xDC00 && unit < 0xE000
+        if high != 0 {
+            if is_low {
+                out.push_scalar(0x10000 + (high - 0xD800) * 1024 + (unit - 0xDC00))
+                high = 0
+                continue
+            }
+            out.push_scalar(0xFFFD)
+            high = 0
+        }
+        if unit >= 0xD800 && unit < 0xDC00 {
+            high = unit
+        } else {
+            out.push_scalar(if is_low { 0xFFFD } else { unit })
+        }
+    }
+    if high != 0 || bytes.len % 2 == 1 {
+        out.push_scalar(0xFFFD)
+    }
+    out
+}

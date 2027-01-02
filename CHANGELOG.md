@@ -15,11 +15,16 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - the session list and the session tree wear your theme now. so does the list that `serum --resume` opens with. the row you're on gets its own background instead of inverted colors.
 - Typing stays quick in very long conversations, also while a reply comes in, and each turn in them takes less than half the
   processor time it did.
+- `grep` and `find` don't need `ripgrep` and `fd` anymore. they search with Blood itself, find the same things, and list them in the same order every time. a pattern they can't search for is an error that says why.
 - CI checks the merged changelog against the base branch so new entries stay out of released versions.
 
 ### Added
 
-- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`. Signing in to it comes later.
+- Extensions can wait for a program with `execSync`, `execFileSync` and `spawnSync`, and lend it the terminal with `tui.stop()` and
+  `tui.start()`. With Pi's example `interactive-shell.ts`, `!vim notes.txt` opens `vim` from the chat.
+- GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
+- Sign in to GitHub Copilot: `serum auth login github-copilot` or `/login`, also at your company's GitHub Enterprise. Serum
+  shows a code, turns on the models that your plan leaves undecided, and lists only those that the plan has.
 - iTerm2 shows pictures between the text in regular mode, also those that extensions draw.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
@@ -30,6 +35,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - Sign in to xAI with SuperGrok or X Premium, and to Kimi Code: `serum auth login xai`, `serum auth login kimi-coding` or
   `/login`. Serum shows a code to enter in a browser on any device, and renews the login by itself.
+- OpenAI Codex is a provider, for a ChatGPT Plus or Pro plan: `serum auth login openai-codex` or `/login`, in the browser or with a
+  code (`--no-browser`). It has GPT-5.6 and GPT-6 models and needs no API key.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.

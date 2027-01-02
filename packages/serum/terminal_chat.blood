@@ -107,6 +107,8 @@ enum ChatEvent {
     Branch(Option<str>),
     /// The extensions have started.
     Begun,
+    /// An extension wants the terminal for something else.
+    Lend,
     /// The skills and prompt files, now that extensions brought theirs.
     Listed { skills: Vec<StartEntry>, prompts: Vec<StartEntry> },
     /// The extensions have nothing against the session in that file.
@@ -1600,7 +1602,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Over => (),
         ChatEvent.Close => return .Quit,
         ChatEvent.Painted | ChatEvent.Frame => return .None,
-        ChatEvent.Pictures => return .None,
+        ChatEvent.Pictures | .Lend => return .None,
     }
     if screen.quits && screen.editing { .Quit } else { .Redraw }
 }
@@ -1858,7 +1860,7 @@ fn watch_chat(
     gone: std.tasks.CancelToken,
     // The file that stands for this chat (`OpenChat`).
     open_chat: str,
-) -> u8 needs { std.sys.Fs, std.sys.Signals, std.sys.Clock, std.sys.Process, std.tasks.Tasks, terminal.TermWakeSys } {
+) -> u8 needs { serum.extensions.Engine, std.sys.Fs, std.sys.Signals, std.sys.Clock, std.sys.Process, std.tasks.Tasks, terminal.TermWakeSys } {
     let interrupt = Interrupt.watch() catch {
         std.sys.IoError { .. } => {
             let _ = ready.try_send(false)
@@ -1871,8 +1873,16 @@ fn watch_chat(
     let closing = false
     let gone_at: Option<u64> = .None
     let next_tick: u64 = 0
+    let lent = 0i32
     while !inbox.is_closed() {
+        let wish = serum.extensions.Engine.wanted()
+        // The program that Ctrl+C ended may have given it back since.
+        interrupt.spares = wish != 0 || lent != 0
         interrupt.look()
+        if wish != 0 && wish != lent { send_chat_event(.Lend, output, waker) }
+        lent = wish
+        // With a program there it's for that. Otherwise an extension left the user without a chat.
+        if std.mem.replace(mut interrupt.spared, false) && !serum.extensions.Engine.has_programs() { serum.extensions.Engine.end_lending() }
         let now = std.sys.Clock.now()
         if now >= next_tick || (scrolling.with_mutex { fast => fast }) {
             let _ = output.try_send(ChatEvent.Tick(now))
@@ -1887,6 +1897,7 @@ fn watch_chat(
         }
         if interrupt.got.is_some() && !closing {
             closing = true
+            serum.extensions.Engine.end_lending()
             forget_open_chat(open_chat)
             // The servers have to be gone before that deadline.
             hurry.cancel()
@@ -2682,6 +2693,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let watching = ""
         let redraws = RedrawLog.from_variables(folders.agent)
         let result = 0i32
+        serum.extensions.Engine.draws(true)
         loop {
             result = tui.run(mut runtime, mut state, chat_display(signs.title(), state.regular.on), wake, inbox,
                 { mut screen, mut view =>
@@ -2753,6 +2765,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         screen.place_cursor()
                         return tui.Action.None
                     }
+                    if event is .Lend {
+                        if serum.extensions.Engine.wanted() == 0 { return tui.Action.None }
+                        screen.errand = .Some(.Lent)
+                        return screen.pictures.leave(.Quit)
+                    }
                     let begun = event is .Begun
                     let moves = event is .Tick
                     let over = event is .Over
@@ -2804,6 +2821,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             runtime = chat_runtime(chat_display(signs.title(), state.regular.on), caps, waker)
             key_protocol = KeyProtocol {}
         }
+        serum.extensions.Engine.draws(false)
         std.sync.Channel.close(theme_paths)
         std.tasks.Task.join_ok(move themes)
         std.sync.Sink.release(move draw_sink)
