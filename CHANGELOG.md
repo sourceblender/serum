@@ -14,6 +14,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - Providers can tell that a request comes from Serum: it has a user agent with the version, and OpenRouter, NVIDIA and OpenCode
   get Serum's name as well. Headers in `models.json` go first.
+- `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
+  session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
+- When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
 - A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
@@ -166,7 +169,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
 - When a reply reaches its output limit, the chat keeps the partial reply and explains that it was cut short.
+- In a terminal that doesn't say how big it is, Serum goes by `COLUMNS` and `LINES`.
+- When drawing takes long, the chat draws news less often, ten times a second at least. What you type still shows at once.
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer keeps accents and joined emoji together when shortening text. Markdown now counts the Malayalam
+  dot reph correctly and distinguishes `❤️‍🔥` (two columns) from `❤️‍🔥‍😀` (three), as Pi does. The terminal grid
+  can still differ from Pi for some characters.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
