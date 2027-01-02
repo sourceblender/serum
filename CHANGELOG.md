@@ -17,9 +17,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
+  and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
 - The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
-  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session, and RPC clients are told too.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
@@ -65,6 +67,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions can run an agent of their own with `@earendil-works/pi-agent-core`, on your models or on a made-up one for tests. They
   also get the rest of `pi-ai` that Serum can serve, `typebox/value`, `typebox/compile`, and `node:crypto` for
   hashes and random values.
+- Extensions can import most of `@earendil-works/pi-coding-agent` now: `generateSummary`, `compact` and what goes with them,
+  `SessionManager`, `SettingsManager`, `loadSkills`, `parseArgs`, `generateDiffString` and 23 of the chat's components, such as
+  `ToolExecutionComponent` and `TreeSelectorComponent`. `Buffer` has all that Node's has, and `node:fs` can open files and read or
+  write parts of them.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
@@ -84,6 +90,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Bedrock asked again.
 - Shift+Enter starts a new line in Apple's Terminal, which sends the same for it as for Enter. It used to send the prompt.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- With `app.clear` on another key, Ctrl+C no longer closes the chat at the first press. The line on screen names the key that stops an answer.
+- `/hotkeys` shows your own key for `app.interrupt`. It always said Escape.
+- When a gateway is on plain `http://` or a private network, the message says to add `--allow-http` or `--allow-private`.
 - A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 

@@ -854,7 +854,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, the notice about pay-as-you-go, and `/share` to it.
+  Not there yet: signing in with a browser or device code.
+- 2027-01-02 · `packages/serum/radius_billing.blood`: who pays for a Radius model, from pi's `core/radius.ts`. The warning that the
+  membership's credits are used up goes to the chat, and to an RPC client as the `extension_ui_request` with `notify` that pi sends.
+- 2027-01-02 · `packages/serum/share.blood`: **`/share`**, from pi's `modes/interactive/session-share.ts` at `65caf26a5a`. With the same
+  made-up `gh`, pi 1.12.0 and Serum ran the same commands and gave the same links and messages, with a gist made, refused and stopped,
+  and without a login. The upload to Radius was only tried against made-up answers. Nothing real was uploaded.
+  - Different: Serum says who can read what was shared, and how to delete a gist.
+  - Different: the page of a gist goes through a folder that only the user can open. It's gone afterwards.
+  - Different: `RADIUS_API_KEY` and a saved login aren't used when `models.json` has `radius` at another address. It's a gist then.
+  - Different: a link has to be a web address in plain characters, or the upload counts as failed.
+  - Different: the viewer's address is in `SERUM_SHARE_VIEWER_URL`. pi has `PI_SHARE_VIEWER_URL`. Without it both use pi's own.
+  - Different: a conversation that isn't being saved (`--no-session`) can be shared too. pi refuses.
+  - Different: an artifact is called "Serum session". Its last entry keeps pi's type, `pi.share`, which pi's viewer reads.
 - 2027-01-01 · `packages/serum/radius_mcp.blood`: **Radius's MCP server comes with the login**, from pi's `core/radius-mcp.ts` and
   `cli/auth-login.ts`. `serum auth login radius` adds it to the global `mcp.json`, or makes an entry with that address use the
   login.
@@ -1544,7 +1556,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
     after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
-  - Not there yet: the mark for pay-as-you-go accounts, which only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
@@ -1630,6 +1641,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from `getApiKey` and with the registry's ends the same in both.
   - Different: an `identity` other than an agent's default is refused by name. Serum says itself who it is.
   - Not there yet: Codex's and Google's Interactions API, `pi-ai/providers/all`, and 90 names of `@earendil-works/pi-coding-agent`.
+  - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
+  - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
+- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
+  `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
+  `core/skills.ts`, `core/tools/edit-diff.ts`, `core/trust-manager.ts`, `cli/args.ts`, `modes/rpc/rpc-client.ts` and
+  `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
+  Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
+  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`).
+  - Different: a component shows its keys also over RPC, where pi leaves the place empty.
+  - Not there: what runs a whole session (`createAgentSession`, `AgentSession`, `ModelRuntime`, `main`, the modes), since Serum isn't
+    a library. Not there yet: `resizeImage`, `convertToPng`, `copyToClipboard`, `readStoredCredential`, `loadProjectContextFiles`,
+    the folders of pi's docs, PowerShell's tools and the three functions that make pi's own extensions.
+- 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
+  (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
+  Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
+  - Different: `allocUnsafe` gives zeros.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -1867,7 +1894,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and the chat has none yet.
   - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
   - Different: results of MCP tools, and calls of built-in tools besides bash, read, write, edit and ls, are drawn by the page, not as in the chat.
-  - Not there yet: `--export`, `/share` and `/import`. During a run, `export_html` is answered when the run ends, as other commands are.
+  - During a run, `export_html` is answered when the run ends, as other commands are.
 - 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
   Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`

@@ -1,0 +1,121 @@
+/// `/share`: puts the conversation where others can see it, and says where (pi `modes/interactive/session-share.ts`). With a
+/// login to Radius that's an artifact for its organization, and else a secret gist, which the GitHub CLI makes.
+namespace serum
+
+const SHARE_STOPPED: str = "Share cancelled"
+/// Shows the `session.html` of a gist. What follows the `#` stays in the browser.
+const SHARE_VIEWER: str = "https://pi.dev/session/"
+const RADIUS_ARTIFACTS: str = "${serum.ai.RADIUS_GATEWAY}/v1/artifacts?visibility=organization&title=Serum%20session"
+
+struct NoShare {
+    message: str,
+}
+
+/// Uploads the conversation. Gives what to say, and whether it worked. `colors` are for the page.
+fn Talk.share(t: Talk, colors: str, mut interrupt: Interrupt) -> (bool, str) needs { serum.extensions.Engine, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let stop = interrupt.token()
+    try {
+        if !t.record.session.all().any({ entry => entry.kind == "message" }) { fail NoShare { message: "Nothing to share yet - start a conversation first" } }
+        let wanted = t.shortening.settings.destination
+        // Whoever wants a gist isn't asked for a key.
+        let key = if wanted == "gist" { "" } else { radius_key(stop) }
+        if stop.is_cancelled() { return (false, SHARE_STOPPED) }
+        if !key.is_empty() { return (true, t.share_on_radius(key, stop)?) }
+        if wanted == "radius" { fail NoShare { message: "Radius authentication is not configured. Run '/login radius' first." } }
+        (true, t.share_as_gist(colors, stop)?)
+    } catch {
+        NoShare { message } => (false, if stop.is_cancelled() { SHARE_STOPPED } else { message }),
+    }
+}
+
+/// The key for Radius itself, or nothing when `models.json` has the provider somewhere else.
+fn radius_key(stop: std.tasks.CancelToken) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let file = read_models_file()
+    if key_origins(serum.ai.RADIUS, file.settings_of(serum.ai.RADIUS)) != key_origins(serum.ai.RADIUS, std.json.Value.Null) { return "" }
+    let .Some(provider) = named_provider(login_providers(file), serum.ai.RADIUS) else { return "" }
+    provide { Config.Env } { standing_of(move provider, file, true, .Some(stop)).key }
+}
+
+fn Talk.share_on_radius(t: Talk, key: str, stop: std.tasks.CancelToken) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Random } fails { NoShare } {
+    let request = serum.ai.FetchRequest { url: RADIUS_ARTIFACTS, api_key: key.clone(), lines: t.shared_lines(random_name(4)?, serum.agent.now_ms()), is_slow: true }
+    let reply = serum.ai.Fetch.get(request, .Some(stop))
+    let said = std.json.Value.parse(reply.body) ?? std.json.Value.Null
+    let url = if said.get_view("artifact") is .Some(artifact) { web_address(serum.ai.field_text(artifact, "canonical_url") ?? "") } else { "" }
+    if reply.failure.is_some() || reply.status < 200 || reply.status >= 300 || url.is_empty() {
+        let why = serum.ai.field_text(said, "error") ?? reply.failure ?? "HTTP ${reply.status}"
+        fail NoShare { message: "Failed to upload Radius artifact: ${one_line(why)}" }
+    }
+    "Share URL: $url\nYour Radius organization can read it."
+}
+
+/// The branch as the lines of a session, and one more with what the model was told and could use, for the viewer.
+fn Talk.shared_lines(t: Talk, id: str, now: i64) -> str {
+    let sections = prompt_sections(t.resources, t.tools, t.model, t.place.cwd, t.hidden_tools())
+    let data = Obj {}
+    data.set("systemPrompt", json_string(std.text.join(sections.map { section => section.text.clone() ?? "" }, "\n\n")))
+    data.set("tools", json_array(t.tools.map { tool =>
+        let one = Obj {}
+        one.set("name", json_string(tool.name))
+        one.set("description", json_string(tool.description))
+        one.set("parameters", tool.parameters.encode())
+        one.text()
+    }))
+    let last = Obj {}
+    last.set("type", json_string("custom"))
+    last.set("customType", json_string("pi.share"))
+    last.set("id", json_string(id))
+    last.set("parentId", if t.record.session.leaf is .Some(leaf) { json_string(leaf) } else { "null" })
+    last.set("timestamp", json_string(serum.sessions.iso_time(now)))
+    last.set("data", data.text())
+    "${t.record.session.branch_lines(now)}${last.text()}\n"
+}
+
+fn Talk.share_as_gist(t: Talk, colors: str, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { NoShare } {
+    let .Some(gh) = serum.tools.find_program("gh", t.shell.search_path) else {
+        fail NoShare { message: "GitHub CLI (gh) is not installed. Install it from https://cli.github.com/" }
+    }
+    let (known, _, _) = t.ask_github(gh, ["auth", "status"], stop)?
+    if known != 0 { fail NoShare { message: "GitHub CLI is not logged in. Run 'gh auth login' first." } }
+    let folder = std.path.join(std.sys.temp_dir(), "serum-share-${random_name(8)?}")
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch {
+        std.sys.IoError { kind, .. } => fail NoShare { message: "Failed to export session: ${kind.message()}: $folder" },
+    }
+    // Only from here on is it ours to remove.
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let page = export_page(t.record.session, drawn_calls(t.record.session.all(), t.extensions), colors)
+    // The viewer looks for this name.
+    let file = std.path.join(folder, "session.html")
+    write_private(file, std.bytes.of_str(page)) catch {
+        std.sys.IoError { kind, .. } => fail NoShare { message: "Failed to export session: ${kind.message()}: $folder" },
+    }
+    let (code, out, errors) = t.ask_github(gh, ["gist", "create", "--public=false", file], stop)?
+    if code != 0 { fail NoShare { message: "Failed to create gist: ${if errors.trim().is_empty() { "Unknown error" } else { errors.trim().clone() }}" } }
+    let gist = web_address(out)
+    let parts = gist.split("/")
+    let id = parts.pop() ?? ""
+    if id.is_empty() { fail NoShare { message: "Failed to parse gist ID from gh output" } }
+    let viewer = std.sys.Env.var("SERUM_SHARE_VIEWER_URL") ?? ""
+    "Share URL: ${if viewer.is_empty() { SHARE_VIEWER } else { viewer }}#$id\nGist: $gist\nAnyone with one of these links can read it. To take it back: gh gist delete $id"
+}
+
+fn random_name(bytes: u64) -> str needs { std.sys.Random } fails { NoShare } {
+    std.enc.hex_str(std.sys.Random.bytes(bytes) catch { _ => fail NoShare { message: "Failed to export session: no random name" } })
+}
+
+/// The exit code, and what it said on both sides.
+fn Talk.ask_github(t: Talk, gh: str, args: Vec<str>, stop: std.tasks.CancelToken) -> (u64, str, str) needs { std.sys.Process, std.tasks.Tasks } fails { NoShare } {
+    let out = ""
+    let end = serum.tools.run_program("gh", gh, args, t.place.cwd, .Some(stop), { line =>
+        out.push("$line\n")
+        true
+    }) catch { serum.agent.ToolError { message } => fail NoShare { message } }
+    (end.code ?? 1, out, end.errors)
+}
+
+/// The last line of `text` if that's an address on the web, and else nothing. It's shown, and it may come from anywhere.
+fn web_address(text: str) -> str {
+    let lines = text.trim().split("\n")
+    let last = lines[lines.len() - 1].trim().clone()
+    let is_plain = (last.starts_with("https://") || last.starts_with("http://")) && !std.bytes.of_str(last).any { byte => byte <= 32 || byte >= 127 }
+    if is_plain { last } else { "" }
+}

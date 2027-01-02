@@ -1,0 +1,240 @@
+/// The rest of Node's `Buffer`: numbers in it, searching, comparing and filling. `node.blood` has its beginning.
+/// What goes wrong is said as in Node 24.
+namespace serum.extensions
+
+const BUFFERS: str = r##"(function (Buffer, chance) {
+	"use strict";
+	const { seen } = chance;
+	const coded = (Kind, code, message) => Object.assign(new Kind(message), { code });
+	const wrong = (name, kinds, value) => coded(TypeError, "ERR_INVALID_ARG_TYPE", `The "${name}" argument must be ${kinds}. Received ${seen(value)}`);
+	const BYTES = "an instance of Buffer or Uint8Array";
+	// Big numbers are shown in groups.
+	const received = (value) => {
+		const isBig = typeof value === "bigint", size = isBig ? (value < 0n ? -value : value) : Math.abs(value);
+		return (isBig || Number.isInteger(value)) && size > 2 ** 32 ? String(value).replace(/\B(?=(\d{3})+$)/g, "_") + (isBig ? "n" : "") : typeof value === "bigint" ? `${value}n` : typeof value === "string" ? `'${value}'` : String(value);
+	};
+	const outside = (name, rule, value) => coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "${name}" is out of range. It must be ${rule}. Received ${received(value)}`);
+	const number = (name, value) => { if (typeof value !== "number") throw wrong(name, "of type number", value); };
+	const beyond = (value, last, name = "offset") => {
+		number(name, value);
+		if (Math.floor(value) !== value) return outside(name, "an integer", value);
+		if (last < 0) return coded(RangeError, "ERR_BUFFER_OUT_OF_BOUNDS", "Attempt to access memory outside buffer bounds");
+		return outside(name, `>= ${name === "offset" ? 0 : 1} and <= ${last}`, value);
+	};
+	// Where `size` bytes are to be found.
+	const spot = (buffer, offset, size) => {
+		number("offset", offset);
+		const last = buffer.length - size;
+		if (!Number.isInteger(offset) || offset < 0 || offset > last) throw beyond(offset, last);
+		return offset;
+	};
+	const check = (value, least, most, size) => {
+		if (!(value < least) && !(value > most)) return;
+		const n = typeof least === "bigint" ? "n" : "";
+		throw outside("value", size <= 4 ? `>= ${least}${n} and <= ${most}${n}` : least == 0 ? `>= 0${n} and < 2${n} ** ${size * 8}${n}` : `>= -(2${n} ** ${size * 8 - 1}${n}) and < 2${n} ** ${size * 8 - 1}${n}`, value);
+	};
+	// `readUInt8` is `readUint8`, too.
+	const own = {}, add = (name, run) => { own[name] = own[name.replace("UInt", "Uint")] = run; };
+	const view = (buffer) => new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+	for (const [name, size, kind] of [["Int8", 1], ["Int16", 2], ["Int32", 4], ["Float", 4, "Float32"], ["Double", 8, "Float64"], ["BigInt64", 8]])
+		for (const sign of kind ? [""] : ["", "U"]) for (const end of size === 1 ? [""] : ["BE", "LE"]) {
+			const isBig = name === "BigInt64", full = isBig ? `Big${sign}Int64` : sign + name, type = kind ?? (isBig ? `Big${sign ? "Uint" : "Int"}64` : sign ? name.replace("Int", "Uint") : name);
+			const two = isBig ? 2n : 2, bits = isBig ? BigInt(size * 8) : size * 8, one = isBig ? 1n : 1;
+			const least = -(two ** (bits - one)), most = (sign ? two ** bits : two ** (bits - one)) - one;
+			add(`read${full}${end}`, function (offset = 0) { return view(this)[`get${type}`](spot(this, offset, size), end === "LE"); });
+			add(`write${full}${end}`, function (value, offset = 0) {
+				if (kind) value = +value;
+				else {
+					if (!isBig) { value = +value; if (size === 1) number("offset", offset); }
+					check(value, sign ? (isBig ? 0n : 0) : least, most, size);
+				}
+				spot(this, offset, size);
+				view(this)[`set${type}`](offset, isBig || kind ? value : Math.trunc(value), end === "LE");
+				return offset + size;
+			});
+		}
+	const width = (size) => { if (size === undefined) throw wrong("byteLength", "of type number", size); if (![1, 2, 3, 4, 5, 6].includes(size)) throw beyond(size, 6, "byteLength"); };
+	for (const sign of ["", "U"]) for (const end of ["BE", "LE"]) {
+		add(`read${sign}Int${end}`, function (offset, size) {
+			if (offset === undefined) throw wrong("offset", "of type number", offset);
+			width(size);
+			spot(this, offset, size);
+			let out = 0;
+			for (let i = 0; i < size; i++) out = out * 256 + this[end === "BE" ? offset + i : offset + size - 1 - i];
+			return !sign && out >= 2 ** (size * 8 - 1) ? out - 2 ** (size * 8) : out;
+		});
+		add(`write${sign}Int${end}`, function (value, offset, size) {
+			width(size);
+			value = +value;
+			if (size === 1) number("offset", offset);
+			check(value, sign ? 0 : -(2 ** (size * 8 - 1)), 2 ** (sign ? size * 8 : size * 8 - 1) - 1, size);
+			spot(this, offset, size);
+			let left = Math.trunc(value) || 0;
+			for (let i = 0; i < size; i++) { this[end === "LE" ? offset + i : offset + size - 1 - i] = left % 256; left = Math.floor(left / 256); }
+			return offset + size;
+		});
+	}
+
+	const whole = (value, usual) => { value = Math.floor(+value); return Number.isSafeInteger(value) ? value : usual; };
+	const compare = (a, b) => {
+		for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+		return Math.sign(a.length - b.length);
+	};
+	// Where `what` begins in `all`. An offset counts from the end when it's below 0.
+	const find = (all, what, offset, encoding, isLast) => {
+		if (typeof offset === "string") [offset, encoding] = [undefined, offset];
+		offset = offset > 0x7fffffff ? 0x7fffffff : offset < -0x80000000 ? -0x80000000 : +offset;
+		if (Number.isNaN(offset)) offset = isLast ? all.length : 0;
+		offset = Math.trunc(offset);
+		let bytes;
+		if (typeof what === "number") bytes = [what & 255];
+		else if (typeof what === "string") bytes = Buffer.from(what, encoding);
+		else if (what instanceof Uint8Array) bytes = what;
+		else throw wrong("value", "one of type number or string or an instance of Buffer or Uint8Array", what);
+		// In UTF-16 only whole characters count.
+		const step = typeof what !== "number" && /^(ucs-?2|utf-?16le)$/i.test(encoding ?? "") ? 2 : 1, size = bytes.length - bytes.length % step;
+		if (offset < 0) offset += all.length;
+		if (offset < 0) { if (isLast && size) return -1; offset = 0; }
+		if (!bytes.length) return Math.min(offset, all.length - all.length % step);
+		if (!size || !isLast && offset + bytes.length > all.length) return -1;
+		if (isLast) offset = Math.min(offset, all.length - size);
+		for (let at = offset - offset % step; isLast ? at >= 0 : at + size <= all.length; at += isLast ? -step : step) {
+			let same = 0;
+			while (same < size && all[at + same] === bytes[same]) same++;
+			if (same === size) return at;
+		}
+		return -1;
+	};
+	const swap = (size) => function () {
+		if (this.length % size) throw coded(RangeError, "ERR_INVALID_BUFFER_SIZE", `Buffer size must be a multiple of ${size * 8}-bits`);
+		for (let at = 0; at < this.length; at += size) this.subarray(at, at + size).reverse();
+		return this;
+	};
+	const limit = (name, value, usual, most) => {
+		if (value === undefined) return usual;
+		number(name, value);
+		if (!Number.isInteger(value)) throw outside(name, "an integer", value);
+		if (value < 0 || value > most) throw outside(name, `>= 0 && <= ${most}`, value);
+		return value;
+	};
+	Object.assign(own, {
+		equals(other) {
+			if (!(other instanceof Uint8Array)) throw wrong("otherBuffer", BYTES, other);
+			return this === other || this.length === other.length && !compare(this, other);
+		},
+		compare(target, from, to, start, end) {
+			if (!(target instanceof Uint8Array)) throw wrong("target", BYTES, target);
+			from = limit("targetStart", from, 0, Number.MAX_SAFE_INTEGER);
+			to = limit("targetEnd", to, target.length, target.length);
+			start = limit("sourceStart", start, 0, Number.MAX_SAFE_INTEGER);
+			end = limit("sourceEnd", end, this.length, this.length);
+			if (start >= end) return from >= to ? 0 : -1;
+			if (from >= to) return 1;
+			return compare(this.subarray(start, end), target.subarray(from, to));
+		},
+		copy(target, at, start, end) {
+			if (!(target instanceof Uint8Array)) throw wrong("target", BYTES, target);
+			at = at === undefined ? 0 : whole(at, 0);
+			if (at < 0) throw outside("targetStart", ">= 0", at);
+			start = start === undefined ? 0 : whole(start, 0);
+			if (start < 0 || start > this.length) throw outside("sourceStart", `>= 0 && <= ${this.length}`, start);
+			end = end === undefined ? this.length : whole(end, 0);
+			if (end < 0) throw outside("sourceEnd", ">= 0", end);
+			if (at >= target.length || start >= end) return 0;
+			const size = Math.min(end - start, this.length - start, target.length - at);
+			target.set(Uint8Array.prototype.subarray.call(this, start, start + size), at);
+			return size;
+		},
+		fill(value, offset, end, encoding) {
+			if (typeof value === "string") {
+				if (offset === undefined || typeof offset === "string") [encoding, offset, end] = [offset, 0, this.length];
+				else if (typeof end === "string") [encoding, end] = [end, this.length];
+				if (encoding !== undefined && typeof encoding !== "string") throw wrong("encoding", "of type string", encoding);
+				if (encoding !== undefined && !Buffer.isEncoding(encoding)) throw coded(TypeError, "ERR_UNKNOWN_ENCODING", `Unknown encoding: ${encoding}`);
+			}
+			if (offset === undefined) { offset = 0; end = this.length; }
+			else {
+				offset = limit("offset", offset, 0, Number.MAX_SAFE_INTEGER);
+				end = limit("end", end, this.length, this.length);
+				if (offset >= end) return this;
+			}
+			const part = Uint8Array.prototype.subarray.call(this, offset, end);
+			if (typeof value !== "string" && !(value instanceof Uint8Array)) { Uint8Array.prototype.fill.call(part, typeof value === "boolean" ? +value : value & 255); return this; }
+			if (!part.length) return this;
+			const bytes = typeof value === "string" ? value ? Buffer.from(value, encoding) : [0] : value;
+			if (!bytes.length) throw coded(TypeError, "ERR_INVALID_ARG_VALUE", `The argument 'value' is invalid. Received ${typeof value === "string" ? `'${value.replaceAll("\0", "\\x00")}'` : "<Buffer >"}`);
+			for (let i = 0; i < part.length; i++) part[i] = bytes[i % bytes.length];
+			return this;
+		},
+		write(text, offset, length, encoding) {
+			if (typeof text !== "string") throw coded(TypeError, "ERR_INVALID_ARG_TYPE", "argument must be a string");
+			if (offset === undefined) length = encoding = undefined;
+			else if (length === undefined && typeof offset === "string") [offset, encoding] = [undefined, offset];
+			offset = limit("offset", offset, 0, this.length);
+			const room = this.length - offset;
+			if (typeof length === "string") [length, encoding] = [undefined, length];
+			length = Math.min(limit("length", length, room, this.length), room);
+			const bytes = Buffer.from(text, encoding);
+			let size = Math.min(length, bytes.length);
+			// No half characters.
+			if (/^utf-?8$/i.test(encoding ?? "utf8")) while (size < bytes.length && size > 0 && (bytes[size] & 0xc0) === 0x80) size--;
+			if (/^(ucs-?2|utf-?16le)$/i.test(encoding ?? "")) size -= size % 2;
+			this.set(Uint8Array.prototype.subarray.call(bytes, 0, size), offset);
+			return size;
+		},
+		indexOf(what, offset, encoding) { return find(this, what, offset, encoding, false); },
+		lastIndexOf(what, offset, encoding) { return find(this, what, offset, encoding, true); },
+		includes(what, offset, encoding) { return find(this, what, offset, encoding, false) >= 0; },
+		swap16: swap(2), swap32: swap(4), swap64: swap(8),
+		toLocaleString(...args) { return this.toString(...args); },
+	});
+	for (const [name, value] of Object.entries(own)) Object.defineProperty(Buffer.prototype, name, { value, writable: true, configurable: true });
+	Object.defineProperty(Buffer.prototype, "parent", { get() { return this.buffer; }, configurable: true });
+	Object.defineProperty(Buffer.prototype, "offset", { get() { return this.byteOffset; }, configurable: true });
+	const sized = (size) => {
+		number("size", size);
+		if (!(size >= 0 && size <= Number.MAX_SAFE_INTEGER)) throw outside("size", ">= 0 && <= 9007199254740991", size);
+		return new Buffer(Math.trunc(size));
+	};
+	const { concat } = Buffer;
+	Object.assign(Buffer, {
+		concat(list, size) {
+			if (!Array.isArray(list)) throw wrong("list", "an instance of Array", list);
+			list.forEach((one, i) => { if (!(one instanceof Uint8Array)) throw wrong(`list[${i}]`, BYTES, one); });
+			return concat.call(Buffer, list, size === undefined ? size : limit("length", size, 0, Number.MAX_SAFE_INTEGER));
+		},
+		poolSize: 65536, allocUnsafe: sized, allocUnsafeSlow: sized,
+		alloc(size, fill, encoding) {
+			const out = sized(size);
+			return fill === undefined || fill === 0 || !out.length ? out : typeof encoding === "string" && typeof fill === "string" ? out.fill(fill, encoding) : out.fill(fill);
+		},
+		compare(a, b) {
+			if (!(a instanceof Uint8Array)) throw wrong("buf1", BYTES, a);
+			if (!(b instanceof Uint8Array)) throw wrong("buf2", BYTES, b);
+			return compare(a, b);
+		},
+		copyBytesFrom(from, offset = 0, length) {
+			const part = from.subarray(offset, length === undefined ? undefined : offset + length);
+			return Buffer.from(Uint8Array.from(new Uint8Array(part.buffer, part.byteOffset, part.byteLength)));
+		},
+	});
+})(Buffer, __chance);
+// QuickJS has no `Intl`, so numbers are written as in English: 12,345.68.
+Object.defineProperty(Number.prototype, "toLocaleString", { configurable: true, writable: true, value: { toLocaleString(locale, options) {
+	const value = Number(this), least = options?.minimumFractionDigits ?? 0, most = options?.maximumFractionDigits ?? Math.max(3, least);
+	if (Number.isNaN(value)) return "NaN";
+	if (!Number.isFinite(value)) return value < 0 ? "-∞" : "∞";
+	const size = Math.abs(value);
+	// `toFixed` rounds what's in memory and this rounds what's written, so 1.005 becomes 1.01.
+	let [whole, part = ""] = (size < 1e21 && !/e/.test(String(size)) ? size.toFixed(0) === String(size) ? String(size) : round(String(size), most) : size < 1 ? "0" : BigInt(size).toString()).split(".");
+	part = part.replace(/0+$/, "").padEnd(least, "0");
+	if (options?.useGrouping !== false) whole = whole.replace(/\B(?=(\d{3})+$)/g, ",");
+	return (value < 0 || Object.is(value, -0) ? "-" : "") + whole + (part && "." + part);
+	function round(text, digits) {
+		const [a, b = ""] = text.split(".");
+		if (b.length <= digits) return text;
+		const all = String(BigInt(a + b.slice(0, digits)) + (b[digits] >= "5" ? 1n : 0n)).padStart(digits + 1, "0");
+		return digits ? all.slice(0, -digits) + "." + all.slice(-digits) : all;
+	}
+} }.toLocaleString });
+"##
