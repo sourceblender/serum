@@ -33,7 +33,7 @@ test "completion uses the extension command names registered by the runtime" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/peeks_quietly.ts"])
         assert loaded.problems.is_empty()
-        assert loaded.extensions.command_names.contains("only")
+        assert loaded.extensions.command_names().contains("only")
     }
 }
 
@@ -99,5 +99,140 @@ test "explicit menu cancel cannot turn the app clear shortcut into Escape" {
             let action = edit_prompt(mut s, pressed(code, mods), [], sink, active)
             assert action is .Redraw && s.editing && s.prompt.is_empty()
         }
+    }
+}
+
+test "Ctrl+C retires the pending argument request even if the same draft returns" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let s = ChatScreen { editing: true }
+        s.provider.completes = ["deploy"]
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
+        let sink = prompts.sink()
+        let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+        defer std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let items = [serum.extensions.Suggestion { value: "production", label: "production" }].to_vec()
+        s.prompt.set_text("/deploy pr")
+        s.suggest(false)
+        let pending = s.extras.stage.asked
+        assert s.extras.stage.news.len() == 1
+        assert edit_prompt(mut s, pressed('c', terminal.MOD_CTRL), [], sink, active) is .Redraw
+        s.suggested(pending, "pr", items, false)
+        assert s.prompt.is_empty() && s.menu.items.is_empty()
+        assert edit_prompt(mut s, pressed('-', terminal.MOD_CTRL), [], sink, active) is .Redraw
+        assert s.prompt.text() == "/deploy pr"
+        s.suggested(pending, "pr", items, false)
+        assert s.menu.items.is_empty()
+        s.suggest(false)
+        s.suggested(s.extras.stage.asked, "pr", items, false)
+        assert s.menu.items.len() == 1 && s.menu.theirs
+    }
+}
+
+test "the menu says who brought a command, and asks its extension for arguments" {
+    provide { std.sys.MemFs } {
+        let found: Vec<serum.resources.Found> = [serum.resources.Found { kind: .Extensions, path: "/home/.serum/agent/extensions/deploy.ts", is_on: true, scope: .User, origin: .Usual, base: "/home" }]
+        let screen = ChatScreen { found: found.clone(), own_commands: ["reload"] }
+        screen.provider.offer("reload", "Ours")
+        screen.offer_commands([
+            serum.extensions.Command { name: "deploy", about: "Deploys it", path: found[0].path.clone(), completes: true },
+            serum.extensions.Command { name: "reload", about: "Theirs", completes: true },
+        ])
+        assert screen.own_commands.contains("deploy")
+        screen.prompt.set_text("/deploy")
+        screen.suggest(false)
+        std.test.assert_eq_str("about", screen.menu.items[0].about, "[u] Deploys it")
+        assert screen.extras.stage.news.is_empty()
+        screen.prompt.set_text("/deploy pr")
+        screen.suggest(false)
+        assert screen.extras.stage.news.len() == 1
+        let number = screen.extras.stage.asked
+        screen.suggested(number, "pr", [serum.extensions.Suggestion { value: "production", label: "production" }], false)
+        assert screen.menu.items.len() == 1 && screen.menu.theirs
+        // Serum's own command of that name counts, and an answer that comes too late doesn't.
+        screen.prompt.set_text("/reload x")
+        screen.suggest(false)
+        assert screen.extras.stage.news.len() == 1
+        screen.suggested(number, "pr", [serum.extensions.Suggestion { value: "production", label: "production" }], false)
+        assert screen.menu.items.is_empty()
+    }
+}
+
+test "the menu names the package that brought something, as pi does" {
+    for (source, group, label) in [("local", "project", "[p] x"), ("local", "path", "[t] x"), ("npm:@a/b@1", "user", "[u:npm:@a/b@1] x"), ("git:github.com/a/b@v1", "project", "[p:git:github.com/a/b@v1] x"), ("./near", "user", "[u] x")] {
+        std.test.assert_eq_str("label", with_source(StartSource { source: source.clone(), group: group.clone() }, "x"), label)
+    }
+    std.test.assert_eq_str("nothing to say", with_source(StartSource {}, ""), "[t]")
+}
+
+/// What an extension suggests after the user pressed `key`, and what taking a suggestion does after it.
+fn answered_late(key: terminal.Event) -> (u64, str) needs { std.sys.Clock, std.sys.Fs } {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Channel.release(move prompts)
+    defer std.sync.Sink.release(move sink)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    let some: Vec<serum.extensions.Suggestion> = [serum.extensions.Suggestion { value: "production", label: "production" }]
+    let (shown, text): (u64, str) = (0, "")
+    for takes in [false, true] {
+        let screen = ChatScreen {}
+        screen.provider.completes = ["deploy"]
+        screen.prompt.set_text("/deploy pr")
+        screen.suggest(false)
+        if takes {
+            screen.suggested(screen.extras.stage.asked, "pr", some, false)
+            screen.accept_completion()
+        }
+        let _ = edit_prompt(mut screen, key, [], sink, active)
+        if takes {
+            screen.completed(screen.extras.stage.asked, "/deploy production", "", false)
+            text = screen.prompt.text()
+        } else {
+            screen.suggested(screen.extras.stage.asked, "pr", some, false)
+            shown = screen.menu.items.len()
+        }
+    }
+    (shown, text)
+}
+
+test "what extensions answer counts only while the prompt is the same" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        // A key that changes nothing, Ctrl+C, and one that moves the cursor.
+        for (key, shown, text) in [(pressed(terminal.KEY_F1), 1u64, "/deploy production"), (pressed('c', terminal.MOD_CTRL), 0, ""), (pressed(terminal.KEY_LEFT), 0, "/deploy pr")] {
+            let (now, after) = answered_late(key)
+            std.test.assert_eq_str("taken", after, text)
+            assert now == shown
+        }
+    }
+}
+
+test "an edit of an extension counts only for the latest request" {
+    provide { std.sys.MemFs } {
+        let some: Vec<serum.extensions.Suggestion> = [serum.extensions.Suggestion { value: "production", label: "production" }]
+        let screen = ChatScreen {}
+        screen.provider.completes = ["deploy"]
+        screen.prompt.set_text("/deploy pr")
+        screen.suggest(false)
+        screen.suggested(screen.extras.stage.asked, "pr", some, false)
+        screen.accept_completion()
+        let taken = screen.extras.stage.asked
+        screen.prompt.set_text("/deploy qa")
+        screen.suggest(false)
+        screen.completed(taken, "/deploy production", "", false)
+        std.test.assert_eq_str("the old edit", screen.prompt.text(), "/deploy qa")
+        screen.suggested(screen.extras.stage.asked, "qa", some, false)
+        assert screen.menu.items.len() == 1
+        screen.accept_completion()
+        // Nor does one that was taken before this one, though the prompt is the same.
+        screen.completed(taken, "/deploy old", "", false)
+        std.test.assert_eq_str("another old edit", screen.prompt.text(), "/deploy qa")
+        screen.completed(screen.extras.stage.asked, "/deploy production", "", false)
+        std.test.assert_eq_str("the new one", screen.prompt.text(), "/deploy production")
     }
 }
