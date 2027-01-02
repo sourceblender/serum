@@ -1494,6 +1494,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. Two extensions with ten shortcuts ran in the terminal of pi 1.12.0 and of Serum, with a `keybindings.json` that moves two
   actions. The warnings are word for word the same, without pi's heading and paths above each. So is what every key does to a draft,
   from an extension's own prompt too, and a shortcut that is registered later waits for the next start or `/reload` in both.
+  - Different: pi takes a shortcut on Ctrl+Shift+D and never calls it, because its debug log is on that key. Serum says that the
+    key is taken.
   - Different: pi ends when a handler throws before its first `await`. Serum shows the error, as both do for one that throws later.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
