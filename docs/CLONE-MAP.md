@@ -2110,7 +2110,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the hint at a sign-in says "to copy the address", next to what the other keys do.
   - Different: where pi reads X11 through a module in C and `libxcb`, `x11_clipboard.blood` speaks the protocol itself. The
     types, the two seconds and the 50 MiB are pi's. Like pi, it only reads: a copy still needs `xclip` or `xsel`.
-  - Not there: pasting with the right mouse button on Windows, and `alt+v` as the key on WSL.
+  - 2027-01-02 · On native Windows, Serum uses Windows PowerShell in an STA thread as in pi-blood instead of
+    Pi's native module. It asks for PNG, then a bitmap, then Unicode text. The helper has 15 seconds to answer.
+    Tests simulate its replies. Right-click paste on Windows remains open.
   - Not there yet: Ctrl+V while an answer is being written, since the prompt is closed then. The sign-ins that
     extensions bring don't show their address, so there is nothing to copy.
   - Not tried: real WSL and Termux. The tests have their programs answer from a list.
