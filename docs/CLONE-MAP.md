@@ -854,7 +854,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, its MCP server, the notice about pay-as-you-go, and `/share` to it.
+  Not there yet: signing in with a browser or device code, the notice about pay-as-you-go, and `/share` to it.
+- 2027-01-01 · `packages/serum/radius_mcp.blood`: **Radius's MCP server comes with the login**, from pi's `core/radius-mcp.ts` and
+  `cli/auth-login.ts`. `serum auth login radius` adds it to the global `mcp.json`, or makes an entry with that address use the
+  login.
+  - Different: an entry that can't be used still keeps its name. Pi only sees the good ones, and would write over it.
+  - Different: when `models.json` sends the `radius` key to another address, nothing is added, because the server wouldn't get
+    the key.
+  - Different: `/login` in the chat asks pi's question about the server after a typed key as well. pi asks only after a sign-in with the
+    browser, which Serum doesn't have for Radius yet. Serum leaves the `/reload` that connects to the server to the user.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
