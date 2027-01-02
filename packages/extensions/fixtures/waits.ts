@@ -82,6 +82,14 @@ export default () => {
 			return [result, readFileSync(join(at, "out"), "utf8")];
 		});
 
+		// A folder with the name of a program is no program.
+		for (const one of ["a", "b"]) mkdirSync(join(at, one));
+		mkdirSync(join(at, "a", "tool")); writeFileSync(join(at, "b", "tool"), "#!/bin/sh\necho found\n"); chmodSync(join(at, "b", "tool"), 0o755);
+		tried("a folder before it", () => spawnSync("tool", [], { ...text, env: { PATH: `${at}/a:${at}/b:/bin` } }));
+		tried("only a folder", () => spawnSync("tool", [], { ...text, env: { PATH: `${at}/a` } }));
+
+		execSync("echo '@ execSync passes on' complaints >&2", { env });
+		execSync("echo '@ execSync keeps' complaints >&2", { env, stdio: "pipe" });
 		tried("execSync", () => execSync("echo a | tr a b", { env }));
 		tried("execSync in text", () => execSync("echo $0 a b", text));
 		tried("execSync, another shell", () => execSync("echo $0", { ...text, shell: "/bin/bash" }));

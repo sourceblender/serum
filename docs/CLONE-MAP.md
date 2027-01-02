@@ -1615,7 +1615,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     model. pi has one line for both.
   - 2027-01-02: programs run in the extensions' own engine (`packages/extensions/spawned.blood`), so they also do while it loads.
   - 2027-01-02, `packages/extensions/waited.blood` and `vendor/quickjs/serum_run.c`: `execSync`, `execFileSync` and `spawnSync`, after
-    Node's documentation. `fixtures/node_waits.txt` is what Node 24 answers to the same 80 calls, and Serum's is the same. The ten
+    Node's documentation. `fixtures/node_waits.txt` is what Node 24 answers to the same 82 calls, and Serum's is the same. The ten
     seconds that an extension may compute without a pause don't count while it waits. Different: at most three streams.
   - Not there yet: `fork`, and `spawn` with a file or another stream.
 - 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
