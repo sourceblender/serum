@@ -1,0 +1,232 @@
+/// Draws lines into the terminal's own screen and scrollback, and writes only what changed of them (pi
+/// `packages/tui/src/tui-main-screen.ts`, adapted from pi-blood's `screen_main.blood` at 29ad5c4).
+namespace serum.tui
+
+/// What was written, and where the terminal stands. All rows count from the first line ever drawn.
+pub struct serum.tui.MainScreen {
+    priv previous: Vec<str> = [],
+    /// The terminal's size at the last drawing, 0 before the first one and -1 when the next one starts over.
+    priv cols: i64 = 0,
+    priv rows: i64 = 0,
+    /// The row the terminal's cursor is on.
+    priv at: i64 = 0,
+    /// The most lines there have been since the screen was cleared.
+    priv most: i64 = 0,
+    /// The first row still on the screen. What is above it can only be changed by writing everything again.
+    priv top: i64 = 0,
+    /// Writes everything again when lines go away, so that no empty rows stay below.
+    pub clear_on_shrink: bool = false,
+    pub full_redraws: u64 = 0,
+}
+
+/// Where the terminal's cursor goes: the row among the lines, and the column. It is hidden unless `shown`.
+@derive(Copy)
+pub struct serum.tui.MainCursor { pub row: u64, pub col: u64, pub shown: bool = false }
+
+const PICTURE: str = "\x01picture:"
+/// Never equal to a line.
+const GONE: str = "\x01gone"
+
+/// Goes before the text of a line with a picture on it. The picture covers this line and those below it, `rows` together.
+/// The caller puts the codes of the picture in its place in what `draw` gives back.
+pub fn picture_mark(id: u64, rows: u64) -> str { "$PICTURE$id:$rows\x02" }
+
+fn is_picture(line: str) -> bool { line.starts_with(PICTURE) }
+
+/// The pictures that start on this line, each with its rows.
+fn pictures_on(line: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !is_picture(line) { return out }
+    for part in line.split(PICTURE) {
+        let numbers = part.split("\x02")[0].split(":")
+        if numbers.len() != 2 { continue }
+        out.push(((try std.num.parse_u64(numbers[0])).ok() ?? 0, (try std.num.parse_u64(numbers[1])).ok() ?? 1))
+    }
+    out
+}
+
+fn size(n: i64) -> u64 { if n < 0 { 0 } else { n.to_u64() } }
+fn count(n: u64) -> i64 { n.to_i64() }
+
+/// The rows the pictures at `at` take, up to `last`.
+fn reserved(lines: Vec<str>, at: i64, last: i64) -> i64 {
+    let rows: u64 = 1
+    for (_, tall) in pictures_on(lines[size(at)]) { rows = std.num.max<u64>(rows, tall) }
+    let most = std.num.min<i64>(count(rows), std.num.min<i64>(last, count(lines.len()) - 1) - at + 1)
+    let n: i64 = 1
+    while n < most && !is_picture(lines[size(at + n)]) { n += 1 }
+    n
+}
+
+/// Takes the pictures of these rows out of the terminal.
+fn freed(lines: Vec<str>, from: i64, to: i64) -> str {
+    let out = ""
+    for i in size(from)..std.num.min<u64>(size(to + 1), lines.len()) {
+        for (id, _) in pictures_on(lines[i]) { out.push("\x1b_Ga=d,d=I,i=$id,q=2\x1b\\") }
+    }
+    out
+}
+
+fn moved(rows: i64) -> str { if rows > 0 { "\x1b[${rows}B" } else if rows < 0 { "\x1b[${0 - rows}A" } else { "" } }
+
+pub fn serum.tui.MainScreen.new() -> MainScreen { MainScreen {} }
+
+/// Forgets what is on the terminal: the next drawing clears it, with its scrollback, and writes everything.
+pub fn serum.tui.MainScreen.start_over(mut s: MainScreen) {
+    s.previous.clear()
+    s.cols = -1
+    s.rows = -1
+    s.at = 0
+    s.most = 0
+    s.top = 0
+}
+
+/// Something else erased the cursor's row and all below it. They are written again.
+pub fn serum.tui.MainScreen.lost_below(mut s: MainScreen) {
+    for i in size(s.at)..s.previous.len() { s.previous[i] = GONE.clone() }
+}
+
+/// Something else took all pictures out of the terminal. They are drawn again.
+pub fn serum.tui.MainScreen.lost_pictures(mut s: MainScreen) {
+    for i in 0..s.previous.len() { if is_picture(s.previous[i]) { s.previous[i] = GONE.clone() } }
+}
+
+/// Something else left the cursor below the last line, as a program that ends does.
+pub fn serum.tui.MainScreen.left(mut s: MainScreen) {
+    if s.previous.is_empty() { return }
+    s.at = count(s.previous.len())
+    s.top = std.num.max<i64>(s.top, s.at - s.rows + 1)
+}
+
+/// Whether something was drawn that is still there.
+pub fn serum.tui.MainScreen.is_drawn(s: MainScreen) -> bool { !s.previous.is_empty() }
+
+/// What to write so that the terminal shows `lines`. Each has to fit in `cols`.
+pub fn serum.tui.MainScreen.draw(mut s: MainScreen, lines: Vec<str>, cursor: Option<MainCursor>, cols: u64, rows: u64) -> str {
+    let (width, height) = (count(std.num.max<u64>(1, cols)), count(std.num.max<u64>(1, rows)))
+    let out = s.changes(lines, width, height)
+    s.previous = lines.clone()
+    s.cols = width
+    s.rows = height
+    out.push(s.place(cursor, count(lines.len())))
+    if out.is_empty() { "" } else { "\x1b[?2026h$out\x1b[?2026l" }
+}
+
+/// The cursor is saved below everything first: what takes the terminal back goes there, also after a crash.
+fn MainScreen.place(mut s: MainScreen, cursor: Option<MainCursor>, total: i64) -> str {
+    let last = std.num.max<i64>(0, total - 1)
+    let (row, col, shown) = if cursor is .Some(c) { (std.num.min<i64>(count(c.row), last), c.col, c.shown) } else { (last, 0u64, false) }
+    // A row that isn't on the screen can't have the cursor.
+    let row = std.num.max<i64>(row, s.top)
+    let out = "${moved(last - s.at)}\x1b7${moved(row - last)}\x1b[${col + 1}G${if shown { "\x1b[?25h" } else { "\x1b[?25l" }}"
+    s.at = row
+    out
+}
+
+fn MainScreen.everything(mut s: MainScreen, lines: Vec<str>, height: i64, clear: bool) -> str {
+    s.full_redraws += 1
+    let n = count(lines.len())
+    let out = if clear { "${freed(s.previous, 0, count(s.previous.len()) - 1)}\x1b[2J\x1b[H\x1b[3J" } else { "\r" }
+    let i: i64 = 0
+    while i < n {
+        if i > 0 { out.push("\r\n") }
+        let taken = reserved(lines, i, n - 1)
+        out.push(drawn(lines, i, if taken <= height { taken } else { 1 }, false))
+        i += if taken <= height { taken } else { 1 }
+    }
+    s.at = std.num.max<i64>(0, n - 1)
+    s.most = if clear { n } else { std.num.max<i64>(s.most, n) }
+    s.top = std.num.max<i64>(0, n - height)
+    out
+}
+
+/// One line, or a picture with the rows it covers. The cursor ends on the last of them.
+fn drawn(lines: Vec<str>, at: i64, rows: i64, clear: bool) -> str {
+    let wipe = if clear { "\x1b[2K" } else { "" }
+    let line = lines[size(at)]
+    if rows <= 1 { return "$wipe$line\x1b[0m" }
+    let out = wipe.clone()
+    for i in at + 1..at + rows { out.push("\r\n$wipe${lines[size(i)]}\x1b[0m") }
+    out.push("${moved(1 - rows)}\r$line\x1b[0m${moved(rows - 1)}")
+    out
+}
+
+fn MainScreen.changes(mut s: MainScreen, lines: Vec<str>, width: i64, height: i64) -> str {
+    let (n, before) = (count(lines.len()), count(s.previous.len()))
+    let resized = (s.cols != 0 && s.cols != width) || (s.rows != 0 && s.rows != height)
+    if before == 0 && !resized { return s.everything(lines, height, false) }
+    if resized || (s.clear_on_shrink && n < s.most) { return s.everything(lines, height, true) }
+
+    let first: i64 = -1
+    let last: i64 = -1
+    for i in 0..std.num.max<i64>(n, before) {
+        if i < n && i < before && lines[size(i)] == s.previous[size(i)] { continue }
+        if first == -1 { first = i }
+        last = i
+    }
+    if first == -1 { return "" }
+    // A change in a picture or above it draws the whole picture again.
+    let (low, high) = (first, last)
+    for old in [true, false] {
+        let rows = if old { s.previous.clone() } else { lines.clone() }
+        for i in 0..count(rows.len()) {
+            if !is_picture(rows[size(i)]) { continue }
+            let end = i + reserved(rows, i, count(rows.len()) - 1) - 1
+            if i >= low || (i <= high && end >= low) {
+                first = std.num.min<i64>(first, i)
+                last = std.num.max<i64>(last, end)
+            }
+        }
+    }
+
+    // Only what is on the screen can be written again.
+    if first < s.top && first < n { return s.everything(lines, height, true) }
+    if first >= n {
+        // Lines went away at the end, and nothing else changed.
+        let extra = before - n
+        let target = std.num.max<i64>(0, n - 1)
+        if target < s.top || extra > height { return s.everything(lines, height, true) }
+        let out = "${freed(s.previous, first, last)}${moved(target - s.at)}\r"
+        let below: i64 = if n == 0 { 0 } else { 1 }
+        out.push(moved(below))
+        for i in 0..extra { out.push("\x1b[2K${if i < extra - 1 { "\x1b[1B" } else { "" }}") }
+        out.push(moved(1 - extra - below))
+        s.at = target
+        return out
+    }
+
+    let out = freed(s.previous, first, last)
+    let appends = first == before && first > 0
+    let target = if appends { first - 1 } else { first }
+    let bottom = s.top + height - 1
+    if target > bottom {
+        out.push(moved(bottom - s.at))
+        for _ in 0..target - bottom { out.push("\r\n") }
+        s.top += target - bottom
+        s.at = target
+    }
+    out.push(moved(target - s.at))
+    out.push(if appends { "\r\n" } else { "\r" })
+    let end = std.num.min<i64>(last, n - 1)
+    let i = first
+    while i <= end {
+        if i > first { out.push("\r\n") }
+        let taken = reserved(lines, i, end)
+        if taken > height { return s.everything(lines, height, true) }
+        out.push(drawn(lines, i, taken, true))
+        i += taken
+    }
+    let at = end
+    if before > n {
+        out.push(moved(n - 1 - end))
+        for _ in n..before { out.push("\r\n\x1b[2K") }
+        // Rows that were below the screen have moved it.
+        s.top = std.num.max<i64>(s.top, before - height)
+        out.push(moved(n - before))
+        at = n - 1
+    }
+    s.at = at
+    s.most = std.num.max<i64>(s.most, n)
+    s.top = std.num.max<i64>(s.top, at - height + 1)
+    out
+}
