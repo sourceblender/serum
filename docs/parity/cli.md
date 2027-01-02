@@ -35,10 +35,10 @@ See [README.md](README.md) for how to read and update a row.
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
 | C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
 | C17 | matched | The editor border shows the current thinking level. | usage.md:21 | - | `prompt_border_tests.blood`. Paired Pi and Serum terminal cells on medium, high, shell mode and return to the prompt. |
-| C18 | todo | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | - |
-| C19 | todo | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Windows Terminal reserves some Alt shortcuts |
-| C20 | todo | Alt+Up returns queued messages to the editor. | usage.md:29 | - | - |
-| C21 | todo | Escape stops the current task and puts queued messages back in the editor. | usage.md:29 | - | - |
+| C18 | matched | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "steer, then follow". `serum/chat_queue_tests.blood` |
+| C19 | matched | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "follow, then steer". `serum/chat_queue_tests.blood`. Windows Terminal reserves some Alt shortcuts |
+| C20 | matched | Alt+Up returns queued messages to the editor. | usage.md:29 | - | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "taken back and sent as one". `serum/chat_queue_tests.blood` |
+| C21 | matched | Escape stops the current task and puts queued messages back in the editor. | usage.md:29 | - | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "stopped with Esc". `serum/chat_queue_tests.blood` |
 | C22 | todo | Typing `/` searches available commands, including those added by prompt templates, skills and extensions. | usage.md:44 | - | - |
 | C23 | matched | `/model` or Ctrl+L opens the model selector. | usage.md:44, quickstart.md:56 | - | As T3 and T110: serum/model_selector_tests |
 | C24 | matched | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | As T4 and T114: serum/checked_picker_tests "thinking accepts a level by name, persists only on save and rejects unknown levels", serum/model_switch_tests |
@@ -52,7 +52,7 @@ See [README.md](README.md) for how to read and update a row.
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | different | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | serum/debug_log_tests "the debug log has every row of the chat with its width, also those scrolled away, and the messages". Named serum-debug.log, only its owner can read it, and its rows are without colors (CLONE-MAP) |
-| C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
+| C35 | matched | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "sent before startup is over". `serum/chat_queue_tests.blood` |
 
 ## Export and share
 

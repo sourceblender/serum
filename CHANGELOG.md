@@ -12,6 +12,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
+  answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
+  longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
+- An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
+  search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
@@ -19,6 +24,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions draw in the chat: their messages (`registerMessageRenderer`), what they save in a session (`registerEntryRenderer`), and
+  a tool's call and result, for tools of others as well (`registerToolRenderer`).
 - Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
   included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
@@ -168,6 +175,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - With `showHardwareCursor`, the terminal's cursor also stands in what extensions draw, so the window of an input method opens
   there. Extensions can wrap the methods of the screen they get, as in Pi.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
+- Tool output in the chat no longer shows terminal color codes or fragments of links as plain text.
+  Reopened sessions and codemode show separate text blocks on separate lines.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
