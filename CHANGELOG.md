@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
+- Extensions hear an answer while it comes in (`message_update`), and can change all that the model is sent, the system prompt
+  included (`context_with_system`).
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
@@ -59,6 +61,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Undo with Ctrl+Z on Windows or Alt+Z in WSL. Both also accept Alt+V alongside Ctrl+V for paste,
+  Ctrl+F for search and Ctrl+Up or Ctrl+Down to jump between prompts.
 - Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
 - Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
 - The chat shows the pictures that tools return, in Kitty, Ghostty and other terminals that can. iTerm2 shows them once you leave.
@@ -126,6 +130,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 - `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
   shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
+- The chat starts with a list of the instructions, skills, prompt files and extensions it loaded, and the models to choose between.
+  Ctrl+O or `--verbose` shows every path. `"quietStartup": true` or `"header"` in the settings hides it.
 
 ### Fixed
 
