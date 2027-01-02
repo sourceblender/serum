@@ -1640,8 +1640,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
   from `getApiKey` and with the registry's ends the same in both.
   - Different: an `identity` other than an agent's default is refused by name. Serum says itself who it is.
-  - Not there yet: Codex's and Google's Interactions API, `pi-ai/providers/all`, and 90 names of `@earendil-works/pi-coding-agent`.
-  - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
   - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
 - 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
