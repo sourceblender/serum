@@ -16,6 +16,7 @@ try {
 		export * as tui from "@earendil-works/pi-tui";
 		export { Theme, theme, initTheme, highlightCode, getLanguageFromPath, getMarkdownTheme, getSelectListTheme, getSettingsListTheme } from "${agent}/modes/interactive/theme/theme.js";
 		export { DynamicBorder } from "${agent}/modes/interactive/components/dynamic-border.js";
+		export { CustomEditor } from "${agent}/modes/interactive/components/custom-editor.js";
 		export { BorderedLoader } from "${agent}/modes/interactive/components/bordered-loader.js";
 		export { keyHint, keyText, rawKeyHint } from "${agent}/modes/interactive/components/keybinding-hints.js";
 		export { KEYBINDINGS } from "${agent}/core/keybindings.js";

@@ -58,6 +58,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/package.blood` when phase 3 starts.
 - 2026-12-31 — `mcp`: no protocol port. pi's promise-based `McpClient` → Blood's sans-I/O
   queue/drain/`feed()` client is a chosen difference (effects over hidden promises).
+- 2027-01-01 · `input_for` in `packages/mcp/connection.blood`: **answering a server that asks for more**, from `answerResult` and
+  `answerInputRequests` in pi's `mcp/src/client.ts`. Servers hear that Serum has `roots`, so they may ask which folder a
+  conversation is about: with a request of their own, or on the newer protocol inside the answer to a call, which is then sent
+  again with the folder, 16 times at most. Questions for the user or the model are refused, in pi's words. Older servers hear
+  "Method not found" without the method's name, which Blood's client leaves out.
+  A tool call that has been answered with a question is never started over, as the server may have done part of it. pi does
+  that when the server then turns down the headers.
 - 2026-12-31 — `ai`: first provider is the **LiteLLM gateway** (OpenAI-compatible) to exercise
   many endpoints; direct provider integrations (Anthropic, OpenAI, …) are phase 2.
 - 2026-12-31 — **JSONL event schema adopted from pi** (`--mode json`): serum reproduces pi's
@@ -359,6 +366,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
+  completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
+  in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in
+  the VM and Serum's prompt has the same text, so sending, history and sessions work as without one. A key that the editor leaves
+  to the application comes back to Serum, which does what it always does with it.
+  - Different: what Serum shows in place of its own prompt, such as a question, `/settings` or a running answer, hides an
+    extension's editor too. Its text stays.
+  - Different: three Ctrl+C in a row give back Serum's own prompt when an editor hangs.
+  - Different: what you type for a question of Serum itself, such as an API key in `/login`, reaches no extension. Key listeners
+    don't see it, and a question that an extension asks while the field is hidden waits until you're done. In pi listeners see every key.
+  - Different: an error in a key listener is shown in the chat, and the key goes on. In pi it ends the program.
+  - Different: in Serum's own prompt the list of an extension's completions looks like Serum's. In an extension's editor it's pi's.
 - 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
   the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
   a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
@@ -374,7 +393,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
   - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
   - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
-  - Not there yet: `blocked`, `setEditorComponent`, `onTerminalInput`, `addAutocompleteProvider`, `setHiddenThinkingLabel` (the chat doesn't show thinking), and themes other than `dark`.
+  - Not there yet: `setHiddenThinkingLabel`, as the chat doesn't show thinking.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -816,8 +835,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers.
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
-  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
-    `AWS_PROFILE`), a proxy for the sign-in, strict tools and `tool_choice`.
+  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine and a proxy for the sign-in.
+- 2027-01-01 · `amazon_questions` in `packages/serum/auth_login.blood`: **signing in to Bedrock with something saved**, from `login`
+  and `resolve` in pi's `providers/amazon-bedrock.ts`: a bearer token, an AWS profile, or whatever login there is. What is
+  saved goes along with each request (`WireRequest.aws`), and a saved profile goes before keys in the environment. In twelve
+  setups pi 1.12.0 with Amazon's own library signed with the same keys as Serum, but for the second of these.
+  Different on purpose:
+  - A saved profile's region counts. pi goes to `us-east-1` unless `AWS_PROFILE` is set too.
+  - Someone who picks the login there is can also have it in `~/.aws`. pi then says that there is no key.
+  - pi asks for Enter before it saves the last way. There's nothing to wait for.
+  - A saved profile also goes before `AWS_BEARER_TOKEN_BEDROCK` in the environment. In pi that token wins without a word.
+    With the third way, "Existing AWS credential chain", it's used as in pi.
+  - Our keys stay with the address they were saved for, and Bedrock has one for each region. A token saved for one of them may
+    go to the others, over HTTPS. Amazon decides where it's good: its short-term keys are for one region.
 - 2027-01-01 · `note_bedrock_failure` in `packages/ai/bedrock.blood`: **what Amazon said about a failure** is kept with the reply:
   the HTTP status, Amazon's code and its request ID, from pi's `appendBedrockFailureDiagnostic`. `test_data/pi_bedrock_failures.jsonl`
   has 29 answers that a server on this machine gave to pi 1.12.0 with Amazon's real library, and what pi kept of each. Pi's own
