@@ -10,13 +10,17 @@ const work = mkdtempSync(join(tmpdir(), "serum-parts-"));
 // By file, as `dist/index.js` has them.
 const parts: Record<string, string> = {
 	"cli/args": "parseArgs",
+	"core/auth-storage": "readStoredCredential",
 	"core/compaction/branch-summarization": "collectEntriesForBranchSummary generateBranchSummary prepareBranchEntries",
 	"core/compaction/compaction": "compact findCutPoint findTurnStartIndex generateSummary generateSummaryWithUsage",
 	"core/extensions/wrapper": "wrapRegisteredTool wrapRegisteredTools",
+	"core/model-resolver": "resolveCliModel resolveModelScopeWithDiagnostics",
+	"core/resource-loader": "loadProjectContextFiles",
 	"core/session-manager": "CURRENT_SESSION_VERSION SessionManager migrateSessionEntries parseSessionEntries",
 	"core/settings-manager": "SettingsManager",
 	"core/skills": "formatSkillsForPrompt loadSkills loadSkillsFromDir",
 	"core/tools/edit-diff": "generateDiffString generateUnifiedPatch",
+	"core/tools/powershell": "createLocalPowerShellOperations createPowerShellTool createPowerShellToolDefinition",
 	"core/trust-manager": "ProjectTrustStore hasTrustRequiringProjectResources",
 	"core/virtual-models": "VIRTUAL_MODEL_STATE_ENTRY",
 	"modes/interactive/components/armin": "ArminComponent",
@@ -45,9 +49,11 @@ const parts: Record<string, string> = {
 	"modes/interactive/components/user-message-selector": "UserMessageSelectorComponent",
 	"modes/interactive/components/visual-truncate": "truncateToVisualLines",
 	"modes/rpc/rpc-client": "RpcClient",
-	"utils/image-resize": "formatDimensionNote",
+	"utils/clipboard": "copyToClipboard",
+	"utils/image-convert": "convertToPng",
+	"utils/image-resize": "formatDimensionNote resizeImage",
 	"utils/mime": "detectSupportedImageMimeTypeFromFile",
-	"utils/shell": "SHELL_COMMAND_ENV_VAR getShellConfig",
+	"utils/shell": "SHELL_COMMAND_ENV_VAR getPowerShellConfig getShellConfig",
 };
 try {
 	writeFileSync(join(work, "package.json"), "{}");
@@ -64,7 +70,10 @@ try {
 		from(/dist\/config\.js$/, `module.exports = require("serum:config");`),
 		from(/dist\/utils\/child-process\.js$/, `import { spawn, spawnSync } from "node:child_process"; export const spawnProcess = spawn, spawnProcessSync = spawnSync, waitForChildProcess = (child) => new Promise((done, fail) => { child.once("error", fail); child.once("close", done); });`),
 		// Pictures are made smaller by Serum's own tools.
-		from(/dist\/utils\/image-resize-core\.js$|dist\/utils\/photon\.js$/, `export const loadPhoton = async () => null, resizeImageInProcess = async () => null, IMAGE_RESIZE_WORKER_RESPONSE_TYPE = "";`),
+		from(/dist\/utils\/image-resize-core\.js$|dist\/utils\/photon\.js$/, `export const loadPhoton = async () => null, resizeImageInProcess = (...args) => require("serum:pictures").smaller(...args), IMAGE_RESIZE_WORKER_RESPONSE_TYPE = "";`),
+		// `loadProjectContextFiles` stands in one file with what loads extensions and packages.
+		from(/dist\/core\/(package-manager|extensions\/loader|extensions\/builtin)\.js$/, `export const DefaultPackageManager = undefined, clearExtensionCache = undefined, createExtensionRuntime = undefined, loadExtensionFromFactory = undefined, loadExtensions = undefined, loadExtensionsCached = undefined;`),
+		from(/dist\/utils\/image-convert\.js$/, `export const convertToPng = (...args) => require("serum:pictures").asPng(...args), convertImageBytesToPng = async () => null, loadPngTranscoder = async () => undefined, ensurePngTranscoder = () => {};`),
 		from(/node_modules\/undici\//, `module.exports = {};`),
 		// It looks after files for programs that open thousands, and the other for programs that end. Extensions do neither.
 		from(/node_modules\/graceful-fs\/graceful-fs\.js$/, `module.exports = require("node:fs");`),

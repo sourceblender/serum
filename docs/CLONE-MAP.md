@@ -676,7 +676,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `os`, `url`, `process` and `Buffer`, as far as pi's examples use them. Of 1,084 calls in Node 24 and Serum, 1,077
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
-    128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+    128 MiB is refused. `process.env` is a copy: what an
+    extension sets there, its programs see, and Serum's own tools don't. Programs
+    are looked up in the `PATH` they get, as in Node (`fixtures/pi_own_path.txt`, from pi 1.12.0).
   - `codemode` (`packages/extensions/sandbox.blood`, `prelude.blood`, `packages/serum/codemode.blood`,
     `codemode_output.blood`; pi `packages/codemode/src/sandbox.ts` and `extensions/codemode/{tool,execute}.ts`). The
     sandbox's JavaScript and the reading of a script's options are adapted from
@@ -1642,20 +1644,26 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from `getApiKey` and with the registry's ends the same in both.
   - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
   - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
-- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
+- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 65 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
-  `core/skills.ts`, `core/tools/edit-diff.ts`, `core/trust-manager.ts`, `cli/args.ts`, `modes/rpc/rpc-client.ts` and
+  `core/skills.ts`, `core/model-resolver.ts`, `core/auth-storage.ts`, `core/resource-loader.ts`, `core/tools/{edit-diff,powershell}.ts`,
+  `core/trust-manager.ts`, `cli/args.ts`, `utils/clipboard.ts`, `modes/rpc/rpc-client.ts` and
   `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
   Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
-  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`).
+  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`). Finding a model, a key and a
+  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_one.txt`).
+  - Serum's own tools decode the pictures of `resizeImage` and `convertToPng`, with pi's rules for sizes and types. Bytes
+    differ, so a low `maxBytes` can end at another size. A limit given as `undefined` counts as left out, where pi encodes the
+    picture again. While an extension loads there is nobody to do it: that waits for `session_start`, and pi doesn't.
   - Different: a component shows its keys also over RPC, where pi leaves the place empty.
   - Not there: what runs a whole session (`createAgentSession`, `AgentSession`, `ModelRuntime`, `main`, the modes), since Serum isn't
-    a library. Not there yet: `resizeImage`, `convertToPng`, `copyToClipboard`, `readStoredCredential`, `loadProjectContextFiles`,
-    the folders of pi's docs, PowerShell's tools and the three functions that make pi's own extensions.
+    a library. Nor what only such a program uses: `createExtensionRuntime`, `discoverAndLoadExtensions`, and the functions that make
+    pi's own extensions. `getDocsPath`, `getExamplesPath`, `getReadmePath` and `getPackageDir` are missing because nothing lies
+    beside Serum's program (C428). Each says so by name when it's used.
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
-  - Different: `allocUnsafe` gives zeros.
+  - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -2389,6 +2397,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     has on its regular screen, with the same seven effects.
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Two things around Radius that Serum leaves out.**
+  - Different: the animation that turns pi's logo into Radius's (`easter-egg-radius.ts`). pi 1.12.0 has it switched off, in
+    `RADIUS_INTRO_ENABLED`, and sends `/radius` to the model as a message. So does Serum.
+  - Different: there's no `PI_RADIUS_GATEWAY`. In pi it changes where `/bug` uploads a report. Serum's `/bug` uploads nothing.
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
 - 2027-01-02 · `packages/ai/codex.blood`: **the API of a ChatGPT plan**, `openai-codex-responses`, from pi's

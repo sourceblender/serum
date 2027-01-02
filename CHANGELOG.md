@@ -69,13 +69,16 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   hashes and random values.
 - Extensions can import most of `@earendil-works/pi-coding-agent` now: `generateSummary`, `compact` and what goes with them,
   `SessionManager`, `SettingsManager`, `loadSkills`, `parseArgs`, `generateDiffString` and 23 of the chat's components, such as
-  `ToolExecutionComponent` and `TreeSelectorComponent`. `Buffer` has all that Node's has, and `node:fs` can open files and read or
+  `ToolExecutionComponent` and `TreeSelectorComponent`. They can also make a picture smaller, copy text, find a model by a part of
+  its name, and read a project's instructions. `Buffer` has all that Node's has, and `node:fs` can open files and read or
   write parts of them.
 - Extensions have `fetch()`, with `Headers`, `Request`, `Response`, `TextEncoder`, `TextDecoder` and `ReadableStream`. So the
   examples in Pi's docs that ask a server for its models work. Requests go through your proxy.
 
 ### Fixed
 
+- An extension that changes `PATH` gets its programs from there. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
+  what an extension set in `process.env`.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
