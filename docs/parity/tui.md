@@ -57,7 +57,7 @@ See [README.md](README.md) for how to read and update a row.
 | T42 | matched | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | `platform_keys_tests.blood` and Pi 1.12.0 defaults under simulated Linux, Windows and WSL. Queue and suspend behavior tracked separately. |
 | T43 | matched | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | `config_screen` loads the same `EditorBindings` as the chat, and serum/config_screen_tests "serum config: the keys of keybindings.json count" |
 | T44 | matched | On-screen hints (dialogs, tool output, settings, bash) name the user's configured keys, and extension renderers receive the same key text. | - | ca/extension-keybinding-hints, ca/extension-editor, ca/settings-submenu, tui/settings-list, ca/bash-execution-width, ca/session-selector-rename | `parity/reconcile_key_hints.py` with Pi 1.12.0 and Serum side by side: dialogs, the tree, and `keyText` and `keyHint` in a renderer. `serum/key_hints_tests.blood`. A running `!` command: `serum/chat_shell_tests.blood` and `parity/reconcile_interrupt.py` |
-| T45 | todo | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | reserved keys follow the user's rebinding |
+| T45 | matched | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | Reserved keys follow the user's rebinding. Side by side with Pi 1.12.0. `extensions/shortcuts_tests`: "what is reserved is refused, and other keys go to the extension that came last" and "the user can take a key away from a reserved action" |
 
 ## Keybinding actions
 
@@ -308,7 +308,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T254 | matched | Device-code sign-in opens the verification page and copies the code after confirmation, and still works by hand if both fail. | - | ca/login-dialog-device-code | `sign_in_code_tests`, for the sign-ins that extensions bring |
 | T255 | matched | Sign-in dialogs keep earlier answers and instructions visible when a later prompt appears. | - | ca/suite/regressions/5433-extension-oauth-prompt-input | `brought_logins_tests "an extension's sign-in asks in the chat, and what it showed stays with each question"`, `sign_in_code_tests` |
 | T256 | matched | The Hugging Face search in `/llama` keeps the browsed model selected and accepts a typed owner/repository. | - | ca/llama-ui | `llama_page_tests "the browsed model stays selected when the next search lands, and the best match is when nobody browsed"`, `llama_page_tests "a repository typed in full counts until the user browses"` |
-| T257 | todo | First-run setup asks for the analytics opt-in and can be cancelled with Escape. | - | ca/first-time-setup, ca/first-time-setup-fork | only with experimental features, default agent dir and no settings.json |
+| T257 | different | First-run setup asks for the analytics opt-in and can be cancelled with Escape. | - | ca/first-time-setup, ca/first-time-setup-fork | As C131: Serum has no usage analytics and never asks |
 
 ## Settings screen
 
@@ -344,7 +344,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T275 | matched | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | `packages/markdown/draw_tests "Markdown looks as it does in pi"` |
 | T276 | matched | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | `packages/markdown/draw_tests "Markdown looks as it does in pi"` |
 | T277 | matched | Streaming Markdown re-renders only changed blocks and matches a fresh render at every step. | - | tui/markdown, ca/assistant-message | `packages/markdown/streaming_tests "a text that grows is drawn as a fresh one at every step"`, with pi's six texts, and `"only what comes after the first change is drawn again"` |
-| T278 | todo | Extensions can transform Markdown for user, assistant, custom, summary, skill and changelog text; a failing transformer is skipped. | - | ca/assistant-message, ca/user-message, ca/custom-message, ca/collapsible-message-components, ca/interactive-mode-extension-changelog | - |
+| T278 | matched | Extensions can transform Markdown for user, assistant, custom, summary, skill and changelog text; a failing transformer is skipped. | - | ca/assistant-message, ca/user-message, ca/custom-message, ca/collapsible-message-components, ca/interactive-mode-extension-changelog | `serum/chat_rewrites_tests` (with the changelog), "extensions rewrite the text, and not what stands above it" in `chat_folded_tests`, "extensions rewrite it as text of its own kind" in `chat_thinking_tests`; one that fails is skipped: `extensions/drawing_tests` |
 
 ## Transcript
 
@@ -423,7 +423,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T326 | matched | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | serum/terminal_keys_tests "keys: a terminal without the Kitty protocol is asked for modifyOtherKeys, once", and run in a real terminal |
-| T327 | todo | In Apple Terminal, Return with Shift held counts as `Shift+Enter`, read from the local macOS modifier state. | terminal-setup.md:42 | tui/terminal | macOS native helper; not over SSH |
+| T327 | matched | In Apple Terminal, Return with Shift held counts as `Shift+Enter`, read from the local macOS modifier state. | terminal-setup.md:42 | tui/terminal | `serum/terminal_keys_tests.blood` "keys: Enter with Shift held is Shift+Enter in Apple's Terminal, and only there". `parity/reconcile_apple_terminal.py` with Pi 1.12.0 and Serum side by side, where a stand-in answers for macOS. Not over SSH, as in Pi |
 | T328 | matched | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | run in a real terminal: ESC DEL takes out a word, and `\n` adds a line |
 | T329 | todo | iTerm2 regular mode works without configuration; slow fullscreen trackpad scrolling is fixed by an iTerm2 setting. | terminal-setup.md:26, terminal-setup.md:30 | - | user configuration |
 | T330 | matched | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | run in a real terminal: `ESC[27;2;13~` and `ESC[13;2u` add a line |
@@ -469,7 +469,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T355 | matched | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | run in tmux 3.8b with `csi-u` |
 | T356 | matched | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | run in tmux 3.8b with `extended-keys-format xterm`, which is what 3.2 to 3.4 send |
 | T357 | matched | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | serum/terminal_keys_tests "keys: tmux, Zellij and screen are told apart from a terminal", and run in a real terminal |
-| T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug. Left: try Serum in tmux 3.6, and say in docs/USING.md what helps |
+| T358 | matched | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | Pi 1.12.0 and Serum 0.2.0 in tmux built from source, inside a terminal that answers in pieces, as over a slow connection: the text shows up in both with tmux 3.6, 3.6a and 3.6b, and in neither with 3.4 and 3.7. docs/USING.md says to upgrade |
 
 ## Termux
 
