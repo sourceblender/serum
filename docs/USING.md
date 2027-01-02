@@ -120,6 +120,11 @@ all of a long output.
 
 Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
 With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
+
+The chat takes the whole screen. `serum --tui-mode regular` leaves it in the terminal's own screen instead, below what was there. Then the
+terminal scrolls, selects and searches, and the mouse is the terminal's too, so you choose things with the keyboard.
+`"tuiMode": "regular"` in your settings does it every time, and "TUI mode" in `/settings` changes it while you talk.
+
 Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
@@ -268,6 +273,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `quietStartup` | `true` starts the chat without its name and the list of what was loaded, `"header"` without the list. warnings still show. `--verbose` shows everything for one time | `false` |
+| `tuiMode` | `"regular"` keeps the chat in the terminal's own screen, with its scrollback. `--tui-mode` goes first | `fullscreen` |
 | `outputPad` | `0` lets the conversation begin in the first column, `1` leaves one free on both sides | `1` |
 | `markdown.codeBlockIndent` | what stands before every line of a code block | two spaces |
 | `markdown.showLinkUrls` | `true` shows where a link leads, even if you can click it | `false` |
@@ -282,6 +288,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `markdown.mermaid` | when Mermaid code blocks are drawn as diagrams: `"streaming"` from their first lines on, `"final"` once the reply is complete, `"off"` never. `/settings` has it as "Mermaid diagrams" | `"streaming"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `showHardwareCursor` | shows the terminal's own cursor in the prompt, so that the window of an input method opens there | `false` |
+| `terminal.clearOnShrink` | in the regular mode, writes everything again when something gets shorter, so no empty rows stay below. `PI_CLEAR_ON_SHRINK=1` does the same, and the setting goes first | `false` |
 | `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
