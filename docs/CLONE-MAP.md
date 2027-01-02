@@ -1523,6 +1523,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: an error from a built-in API has Serum's words ("HTTP 402 from the provider: …").
   - Not there yet: `createProvider` and `createModels`, and settings for a
     built-in API, such as `anthropicMessagesApi({ … })`. A login that Serum signs with (AWS, Google) isn't passed on.
+- 2027-01-02 · `packages/extensions/pi_providers.blood`: **pi's built-in providers for extensions**, `@earendil-works/pi-ai/providers/all`
+  of pi 1.12.0. Bundled by `vendor/scripts/bundle_providers.ts` and not edited: the names, the addresses and how each finds its key
+  are pi's. Its lists of models, its APIs and its sign-ins are left out, and Serum's are there instead. `fixtures/all_providers.ts` ran
+  in real pi and here, with the same 203 answers and 115 requests (`test_data/pi_all_providers.jsonl`).
+  - Different: the lists have the models of `ctx.modelRegistry`, as `getModel()` does, so a provider without a key in Serum has none.
+    While extensions load, asking for them is an error that says so.
+  - Different: `getBuiltinModelDataGeneratedAt()` is `undefined`, since no list comes with the program.
+  - Different: the token of GitHub Copilot goes out as `x-api-key` to its `anthropic-messages`. pi sends a bearer token. Copilot isn't
+    a provider in Serum yet.
+  - Not there yet: signing in with an account from one of them, and `googleInteractionsApi()` for Google AI Ultra.
 - 2027-01-01 · `stream()`, `complete()` and the list of who speaks each API in `packages/extensions/runtime.blood`, and the keys from
   the environment in `packages/extensions/pi_ai.blood`: **requests that an extension makes by itself**, from pi's `compat.ts`,
   `env-api-keys.ts` and `api/lazy.ts` in `packages/ai`. `direct_calls.ts` ran in real pi 1.12.0 and here, with the same 172 answers
@@ -1534,7 +1544,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `getModel()`, `getModels()` and `getProviders()` know the models of `ctx.modelRegistry`, those of Serum's own
     providers, with what `models.json` changes. pi has a fixed list in the program. Serum's is there once all extensions are loaded,
     and a call before that says so.
-  - Different: of an `env` in the options only the key counts. With anything else in it, Serum says that it doesn't have that yet.
+  - Same: an `env` in the options goes before the environment, for the key and for what Azure, Google Cloud and Amazon need.
   - Different: pi crashes on a provider called `toString`.
   - Not there yet: the API `google-interactions`, the lists for image and decision
     models, `registerFauxProvider` and the rest of what `pi-ai` exports. Each says so by name.
@@ -1641,7 +1651,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
   from `getApiKey` and with the registry's ends the same in both.
   - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
-  - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
+  - Not there yet: `googleInteractionsApi()`. The other 153 names of `pi-ai` are.
 - 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
   `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
   `core/skills.ts`, `core/tools/edit-diff.ts`, `core/trust-manager.ts`, `cli/args.ts`, `modes/rpc/rpc-client.ts` and

@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Extensions can import Pi's built-in providers from `@earendil-works/pi-ai/providers/all`. Requests they send by themselves take an
+  `env` with settings for Azure, Google Cloud and Amazon, and pictures and decisions take a key.
 - `/share` in the chat uploads the conversation and gives you the link: to your Radius organization when you're logged in there,
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
@@ -75,6 +77,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- An extension's own request to Cloudflare's AI Gateway sends its key where the API wants it, no longer as the gateway's token.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
   That also holds with a `!` command running beside the answer.
