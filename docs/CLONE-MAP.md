@@ -366,6 +366,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/terminal_questions.blood`, **the newest question of an extension comes first**, and the one it covers
   is there again afterwards, from `pushExtensionDialog` and `countdown-timer.ts` in pi's `modes/interactive/` at `65caf26a5a`. Serum
   asked in the order the questions came. The time that is left stands behind the title.
+- 2027-01-02 · **What tools do, in the chat.** Calls, results, diffs and times from pi's `core/tools/renderers/`, `components/diff.ts`,
+  `components/tool-execution.ts` and `extensions/codemode/renderer.ts` at `65caf26a5a`, adapted from
+  [pi-blood's `tool_row.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool_row.blood) at `29ad5c4`.
+  - Different: reads of pi's own docs are short in pi. Serum names its docs by web address, so the model doesn't read them as files.
+  - Different: an edit's preview is worked out when the reply is complete, and not when that one call is.
+  - Different: a failed edit has one empty line above its error, where pi has two.
 - 2027-01-02 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **prompt editors, key listeners and
   completions of extensions**, from `setCustomEditorComponent`, `setupAutocompleteProvider` and `addExtensionTerminalInputListener`
   in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`, and `blocked` from its `ProgramStatusReporter`. An editor runs in

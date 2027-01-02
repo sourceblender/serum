@@ -21,6 +21,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - An extension's provider can answer `deferred`, with a handle to get the reply later. The session and JSON output keep the handle.
 - `/new`, `/clone`, `/fork`, `/name` and `/import` in the chat: start over, copy the session, go back to something you said in a new
   session, name it, or bring one in from a file. `app.session.new` and `app.session.fork` can have keys of their own.
+- The chat shows what tools do the way Pi does: a command with the end of its output and how long it took, a file with the lines
+  that were read or written, and an edit with what it changes, before it's made. Calls show up while the model still writes them.
+  Long output is folded. Ctrl+O opens all of it, and a click just one. Scripts show what the models they ask cost.
 - When a session's folder is gone, the chat asks whether to go on here, make a copy here, or leave it. Before, it only said so.
 - A provider in `models.json` may leave out its `apiKey`. Its models appear once `/login` or `serum auth login` has saved a key.
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the

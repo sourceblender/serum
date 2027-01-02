@@ -31,7 +31,7 @@ See [README.md](README.md) for how to read and update a row.
 | C11 | matched | Tab completes a path in the editor. | usage.md:11 | - | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. As T239 |
 | C12 | matched | Pasting or dragging an image into a compatible terminal attaches it to the prompt. | usage.md:11 | - | A pasted picture, and the path that a terminal pastes for a dragged one, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. Both put the path in the prompt. |
 | C13 | matched | Shows every tool call and result as it runs, without asking for approval first. | quickstart.md:70, usage.md:21 | - | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. The call and its output are on screen while the command runs |
-| C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | Serum shows all of a tool's output, so Ctrl+O changes nothing for `bash`. Scripts and `!` commands do fold |
+| C14 | matched | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | serum/tool_rows_tests "a click opens one of them, and the key all" |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
 | C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
 | C17 | matched | The editor border shows the current thinking level. | usage.md:21 | - | `prompt_border_tests.blood`. Paired Pi and Serum terminal cells on medium, high, shell mode and return to the prompt. |
