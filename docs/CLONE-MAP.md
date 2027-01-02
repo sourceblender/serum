@@ -2039,3 +2039,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     place.
   - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
     Pi's packages is still on the checklist.
+- 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
+  that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
+  - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
+  - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
+  - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
