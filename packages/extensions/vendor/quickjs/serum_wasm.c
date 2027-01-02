@@ -449,11 +449,10 @@ static JSValue about_export(JSContext *ctx, struct Store *s, const char *what, i
         if (!strcmp(what, "grow memory")) {
             uint32_t more;
             if (argc < 3 || JS_ToUint32(ctx, &more, argv[2])) return JS_EXCEPTION;
-            const uint64_t pages = memory->numPages, size = (pages + more) * memory->pageSize;
+            const uint64_t pages = memory->numPages;
             if (ResizeMemory(s->runtime, memory, pages + more)) return JS_FALSE;
             /* A buffer is let go even if nothing was added. */
             for (uint32_t i = 0; i < s->view_count; i++) if (s->views[i].memory == memory) s->views[i].at = NULL;
-            if (size == 0) for (uint32_t i = 0; i < s->view_count; i++) if (s->views[i].memory == memory) s->views[i].size = 1;
             settle(ctx, s);
             return JS_NewInt64(ctx, (int64_t)pages);
         }
@@ -461,7 +460,6 @@ static JSValue about_export(JSContext *ctx, struct Store *s, const char *what, i
     if (e->kind == d_externalKind_table) return table_do(ctx, s, m->tables[e->index], what, argc - 2, argv + 2);
     if (e->kind == d_externalKind_global) {
         IM3Global g = &m->globals[e->index];
-        if (g->resolved) g = g->resolved;
         if (!strcmp(what, "value")) return to_script(ctx, g->type, &g->i64Value);
         uint64_t value;
         if (!strcmp(what, "set value")) {

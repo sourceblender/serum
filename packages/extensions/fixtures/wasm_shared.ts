@@ -73,6 +73,7 @@ export default async function () {
 		t.grow(1, a.double); out.push(t.length, a.call(2, 8), t.get(2) === a.double);
 		return out;
 	});
+	say("past the end of a table", () => { const t = new W.Table({ element: "anyfunc", initial: 2 }), { add } = run(adder), out = []; for (const at of [2, 1000000, 4294967295]) for (const does of [() => t.set(at, add), () => t.set(at), () => t.get(at)]) { try { out.push(does()); } catch (error) { out.push(error.name, error.message); } } return [...out, t.length]; });
 	say("an empty place", () => run(caller, { e: { t: new W.Table({ element: "anyfunc", initial: 2 }) } }).call(0, 1));
 	say("another kind of function", () => { const t = new W.Table({ element: "anyfunc", initial: 2 }), it = run(caller, { e: { t } }); t.set(0, it.call); return it.call(0, 1); });
 	say("past the end", () => run(caller, { e: { t: new W.Table({ element: "anyfunc", initial: 2 }) } }).call(2, 1));
@@ -102,6 +103,10 @@ export default async function () {
 	// Globals
 	const counter = module(section(1, type([], [])), section(2, [str("e"), str("g"), 3, i32, 1]), section(3, [0]), section(6, [i64, 0, 0x42, 9, 11]), section(7, [str("up"), 0, 0], [str("g"), 3, 0], [str("nine"), 3, 1]), code([0x23, 0, 0x41, 1, 0x6a, 0x24, 0]));
 	say("globals", () => { const g = new W.Global({ value: "i32", mutable: true }, 5), a = run(counter, { e: { g } }), b = run(counter, { e: { g } }); a.up(); b.up(); g.value++; a.up(); return [g.value, a.g === g, a.nine.value, a.nine === a.nine, a.nine]; });
+	// Numbers with the byte that ends such a start among theirs.
+	const starts = module(section(6, [f32, 0, 0x43, 11, 0, 0, 0x40, 11], [f64, 0, 0x44, 11, 0, 11, 0, 0, 0, 0, 0x40, 11], [i64, 0, 0x42, 11, 11], [i32, 1, 0x41, 7, 11]), section(7, [str("a"), 3, 0], [str("b"), 3, 1], [str("c"), 3, 2], [str("d"), 3, 3]));
+	say("what they start with", () => { const it = run(starts); it.d.value = 8; return [it.a.value, it.b.value, it.c.value, it.d.value]; });
+	say("bytes that change later", () => { const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...section(6, [i32, 0, 0x41, 7, 11]), ...section(7, [str("a"), 3, 0])].flat(9)), made = new W.Module(bytes); bytes.fill(0); return run(made).a.value; });
 	say("starts by itself", () => { const seen = []; run(module(section(1, type([], [])), section(2, [str("e"), str("f"), 0, 0]), [8, 1, 0]), { e: { f: () => seen.push(1) } }); return seen; });
 	say("a class of errors", () => { class Mine extends W.RuntimeError {} const it = new Mine("a"); return [it instanceof W.RuntimeError, it instanceof Error, it.message, String(it), W.RuntimeError.name, new W.LinkError().message]; });
 	say("names", () => [Object.keys(run(grower, { e: { look() {} } })), Object.isFrozen(run(adder))]);
