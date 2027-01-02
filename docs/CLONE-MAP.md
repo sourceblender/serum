@@ -1640,7 +1640,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
   here while it loads, with an agent, its tools and events. With the chat's model, an agent without a key, with its own, with one
   from `getApiKey` and with the registry's ends the same in both.
   - Different: `identity` and `transport` other than an agent's defaults are refused by name. Serum says itself who it is.
-  - Not there yet: Codex's and Google's Interactions API, `pi-ai/providers/all`, and 90 names of `@earendil-works/pi-coding-agent`.
+  - Not there yet: Codex's and Google's Interactions API, and `pi-ai/providers/all`.
+- 2027-01-02 · `packages/extensions/pi_parts.blood`, **the parts of pi's chat that extensions import**: 54 names of
+  `@earendil-works/pi-coding-agent` 1.12.0, from `core/compaction/`, `core/session-manager.ts`, `core/settings-manager.ts`,
+  `core/skills.ts`, `core/tools/edit-diff.ts`, `core/trust-manager.ts`, `cli/args.ts`, `modes/rpc/rpc-client.ts` and
+  `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
+  Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
+  `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`).
+  - Different: a component shows its keys also over RPC, where pi leaves the place empty.
+  - Not there: what runs a whole session (`createAgentSession`, `AgentSession`, `ModelRuntime`, `main`, the modes), since Serum isn't
+    a library. Not there yet: `resizeImage`, `convertToPng`, `copyToClipboard`, `readStoredCredential`, `loadProjectContextFiles`,
+    the folders of pi's docs, PowerShell's tools and the three functions that make pi's own extensions.
+- 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
+  (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
+  Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
+  - Different: `allocUnsafe` gives zeros.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
