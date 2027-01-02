@@ -30,6 +30,23 @@ export default async function () {
 		} } });
 		return [it.go(), seen, it.m.buffer.byteLength, it.m === it.m, views.map((one) => one.length)];
 	});
+	// What a script kept from before is empty in the first moment that it can look.
+	say("empty at once in a call", () => {
+		const seen = []; let kept;
+		const it = run(grower, { e: { look(n) { seen.push([n, kept.length, kept[0], kept.buffer.detached]); } } });
+		kept = new Uint8Array(it.m.buffer); it.go(); return [seen, kept.length];
+	});
+	say("empty at once after a call", () => {
+		const it = run(module(section(1, type([i32], [i32])), section(3, [0]), section(5, [1, 1, 5]), section(7, [str("m"), 2, 0], [str("more"), 0, 0]), code([0x20, 0, 0x40, 0])));
+		const kept = new Uint8Array(it.m.buffer), all = [it.more(1), kept.length, kept.buffer.byteLength], next = new Uint8Array(it.m.buffer);
+		return [...all, next.length, it.more(9), next.length, it.more(0), it.m.buffer.byteLength];
+	});
+	say("empty at once after a start", () => {
+		const m = new W.Memory({ initial: 1, maximum: 5 }), kept = new Uint8Array(m.buffer);
+		run(module(section(1, type([], [])), section(2, [str("e"), str("m"), 2, 1, 1, 5]), section(3, [0]), [8, 1, 0], code([0x41, 1, 0x40, 0, 0x1a])), { e: { m } });
+		return [kept.length, kept.buffer.detached, m.buffer.byteLength];
+	});
+	say("empty before and after", () => { const m = new W.Memory({ initial: 0 }), kept = m.buffer; return [m.grow(0), kept.detached, m.buffer === kept, m.buffer.byteLength]; });
 	say("nobody takes it", () => { const memory = new W.Memory({ initial: 1 }); try { memory.buffer.transfer(); } catch (error) { return [error.name, memory.buffer.byteLength, memory.buffer.detached]; } });
 	say("nobody hands it on", () => { const memory = new W.Memory({ initial: 1 }); try { structuredClone(memory.buffer, { transfer: [memory.buffer] }); } catch (error) { return [error.name, memory.buffer.byteLength]; } });
 	say("a copy is fine", () => { const memory = new W.Memory({ initial: 1 }); new Uint8Array(memory.buffer)[3] = 4; return new Uint8Array(structuredClone(memory.buffer))[3]; });

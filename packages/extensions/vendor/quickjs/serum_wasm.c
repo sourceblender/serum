@@ -255,8 +255,7 @@ static JSValue call_function(JSContext *ctx, struct Store *s, JSValueConst which
     for (uint32_t i = 0; i < most; i++) at[i] = &values[i];
     M3Result result = m3Err_none;
     WITH_HOST(s, ctx, host, {
-        if (!f->compiled) result = CompileFunction(f);
-        if (!result) result = m3_Call(f, count, at);
+        result = m3_Call(f, count, at);
         if (!result && results) { memset(values, 0, results * sizeof *values); result = m3_GetResults(f, results, at); }
     });
     settle(ctx, s);
@@ -451,7 +450,7 @@ static JSValue about_export(JSContext *ctx, struct Store *s, const char *what, i
             uint32_t more;
             if (argc < 3 || JS_ToUint32(ctx, &more, argv[2])) return JS_EXCEPTION;
             const uint64_t pages = memory->numPages, size = (pages + more) * memory->pageSize;
-            if (size > MOST_MEMORY || ResizeMemory(s->runtime, memory, pages + more)) return JS_FALSE;
+            if (ResizeMemory(s->runtime, memory, pages + more)) return JS_FALSE;
             /* A buffer is let go even if nothing was added. */
             for (uint32_t i = 0; i < s->view_count; i++) if (s->views[i].memory == memory) s->views[i].at = NULL;
             if (size == 0) for (uint32_t i = 0; i < s->view_count; i++) if (s->views[i].memory == memory) s->views[i].size = 1;
