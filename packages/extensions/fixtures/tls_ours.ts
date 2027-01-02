@@ -12,10 +12,11 @@ export default async function () {
 		const client = tls.connect({ port: (server.address() as any).port, host: "127.0.0.1", servername: "here.test", ...options }, () => { done([client.authorized, client.alpnProtocol].join()); client.destroy(); });
 		client.on("error", (error: any) => done(error.code));
 	});
-	// Whom NODE_EXTRA_CA_CERTS names is trusted as well. Node reads it when it starts, we when somebody has to be trusted.
-	const folder = mkdtempSync(join(tmpdir(), "serum-tls-")), server = await serve({ ALPNProtocols: ["h2", "http/1.1"] });
+	// Whom NODE_EXTRA_CA_CERTS names is trusted as well. Node reads it when it starts, we when the first context is made.
+	const folder = mkdtempSync(join(tmpdir(), "serum-tls-"));
 	writeFileSync(join(folder, "ca.pem"), ca.cert);
 	process.env.NODE_EXTRA_CA_CERTS = join(folder, "ca.pem");
+	const server = await serve({ ALPNProtocols: ["h2", "http/1.1"] });
 	console.error("@ named besides", await meet(server, {}), tls.getCACertificates("extra").length, tls.getCACertificates().length);
 	delete process.env.NODE_EXTRA_CA_CERTS; rmSync(folder, { recursive: true });
 	// Serum has no HTTP/2. A client that would take HTTP/1.1 as well doesn't offer it then, where Node does.
