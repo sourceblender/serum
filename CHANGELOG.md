@@ -68,6 +68,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Clearing the active model’s override restores the default immediately.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Save the active theme in `<agent-dir>/themes/<name>.json` to see new colors in the chat. If a save is incomplete,
+  the last working colors stay in place.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
