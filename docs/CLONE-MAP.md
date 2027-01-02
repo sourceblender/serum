@@ -1781,8 +1781,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a frame is one screen at most, so it's sent in one piece. Pi splits large ones.
   - Different: another height draws everything again in Termux, too. Pi leaves that out on its main screen, which Serum lacks.
   - A frame's cost is the time it takes to build it. Blood lays it out and sends it, which isn't counted.
-  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are links to
-    files (T274) and what extensions change (T278).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
