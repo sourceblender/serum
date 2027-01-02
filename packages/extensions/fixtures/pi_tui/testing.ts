@@ -1,5 +1,7 @@
 // What the tests beside this file need to run in Serum: `assert`, `describe` and `it` as in Node, and a terminal that
 // keeps its screen. They load after it and find all of it in `globalThis.testing`. Nothing here decides what is right.
+import { TuiAltScreen } from "@earendil-works/pi-tui";
+
 type Case = { name: string; run: (t: Context) => unknown };
 // What to do once a case is over, as in Node.
 type Context = { after: (run: () => void) => void };
@@ -191,8 +193,18 @@ class VirtualTerminal {
 	async waitForRender(): Promise<void> {
 		await new Promise<void>((resolve) => process.nextTick(resolve));
 		await new Promise<void>((resolve) => setTimeout(resolve, 20));
+		// On a slow machine that's too short: a frame waits up to twice what the ones before it took (pi `getRenderInterval`).
+		for (let times = 0; times < 50 && [...asked].some((tui) => tui.renderRequested && !tui.stopped); times++) await new Promise<void>((resolve) => setTimeout(resolve, 10));
+		asked.clear();
 	}
 }
+
+// Who asked for a frame since the last time that somebody waited for one.
+const asked = new Set<any>();
+let drawing: any = TuiAltScreen.prototype;
+while (!Object.hasOwn(drawing, "requestFrame")) drawing = Object.getPrototypeOf(drawing);
+const { requestFrame } = drawing;
+drawing.requestFrame = function () { asked.add(this); requestFrame.call(this); };
 
 // What the terminal around the tests can do doesn't count. `images.ts` says that this one shows images.
 Object.assign(process.env, { PI_IMAGE_PROTOCOL: "none", PI_HYPERLINKS: "0", PI_TRUE_COLOR: "1" });
