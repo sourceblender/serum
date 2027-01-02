@@ -86,19 +86,27 @@ const RUNTIME: str = r##"(function (send) {
 		// Only types in pi too.
 		"pi-ai/oauth": { __esModule: true },
 		get "pi-tui"() { return __tui().tui; },
+		get "pi-agent-core"() { return core().agent; },
 	};
+	const lazily = (make) => { let made; return () => made ??= make(); };
+	const core = () => __core.start(() => modules["pi-ai"].streamSimple);
+	// Pi's catalog of models has these besides what Serum has written itself.
+	for (const name of ["AI_TELEMETRY_SCHEMA", "ModelsError", "createModels", "createProvider", "mergeHeaders"]) Object.defineProperty(__ai.models, name, { enumerable: true, get: () => modules["pi-ai"][name] });
 	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "CustomEditor", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
 		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
 	// What Serum has under a name. With `justAsk` only whether there is something, and with `late` what it lacks says so when
 	// it's used.
 	const builtin = (name, justAsk, late) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
+		const checks = /^(?:@sinclair\/)?typebox\/(value|compile)$/.exec(name)?.[1];
+		if (checks) return justAsk ? true : module(name, __core.values()[checks]);
 		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
 		if (own && Object.hasOwn(modules, own)) return justAsk ? true : module(name, modules[own]);
 		if (own && /^pi-(?:ai|tui|agent-core|coding-agent)(?:\/|$)/.test(own)) { if (justAsk) return true; throw new Error(`Serum can't import "${name}" yet`); }
 		const node = __node(name);
 		if (node) return node;
 		const plain = name.replace(/^node:/, "");
+		if (plain === "crypto") return module("node:crypto", { __esModule: true, default: __crypto, ...__crypto });
 		if (Object.hasOwn(shed.modules, plain)) return module(`node:${plain}`, shed.modules[plain]);
 		if (late) {
 			// It can be the function or the class that such a module is, too.
@@ -513,9 +521,18 @@ const RUNTIME: str = r##"(function (send) {
 	// What someone who sends a request by hand also says, and what they want to see of it, by the number of the request.
 	const BY_HAND = ["apiKey", "headers"], HOOKS = ["onPayload", "onResponse", "onProviderStreamEvent"], relays = new Map();
 	let lastRelay = 0;
+	// An agent of pi's package hands on all of its own settings with each request.
+	const OF_AGENTS = ["model", "convertToLlm", "transformContext", "getApiKey", "finishTurn", "prepareRequest", "prepareNextTurn", "getSteeringMessages", "getFollowUpMessages", "toolExecution", "beforeToolCall", "afterToolCall", "missingToolError"];
+	const ofRequest = ({ identity, transport, ...options }) => {
+		for (const name of OF_AGENTS) delete options[name];
+		// Serum says who it is itself. Somebody else's name is refused further on, like all that it doesn't know.
+		const isPlain = identity?.client === "pi-agent-core" && identity.attribution === core().ai.PI_ATTRIBUTION && identity.userAgent === undefined && identity.version === undefined;
+		return { ...options, ...(!isPlain && { identity }), ...(!["auto", "sse"].includes(transport) && { transport }) };
+	};
 	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
 	// With `api` the model needn't be one of Serum's: it says where to send the request, and the options have the key.
-	const chat = (level, api) => (model, context, { signal, ...options } = {}) => {
+	const chat = (level, api) => (model, context, { signal, ...given } = {}) => {
+		const options = ofRequest(given);
 		const events = [], started = Date.now();
 		let wake = () => {}, over = false, partial, settle;
 		const result = new Promise((resolve) => { settle = resolve; });
@@ -591,10 +608,14 @@ const RUNTIME: str = r##"(function (send) {
 		const streams = streamsOf(api);
 		modules["pi-ai"][name] = (settings) => {
 			if (settings !== undefined) throw new Error(`Serum can't take settings in ${name}() yet`);
-			return streams;
+			return name === "bedrockConverseStreamApi" && ownBedrock || streams;
 		};
 		if (old) Object.assign(modules["pi-ai"], { [`stream${old}`]: streams.stream, [`streamSimple${old}`]: streams.streamSimple });
 	}
+	// An extension can bring its own for Amazon.
+	let ownBedrock;
+	const setBedrockProviderLoader = (load) => { ownBedrock = core().ai.lazyApi(load); };
+	Object.assign(modules["pi-ai"], { setBedrockProviderLoader, setBedrockProviderModule: (module) => setBedrockProviderLoader(async () => module) });
 	// Who speaks each API for `stream()` and the like (pi `compat.ts`). An extension can put its own there.
 	const speakers = new Map(), { getEnvApiKey, findEnvKeys } = __ai.all;
 	const registerApiProvider = ({ api, ...streams }, sourceId) => {
@@ -604,7 +625,7 @@ const RUNTIME: str = r##"(function (send) {
 		};
 		speakers.set(api, { provider: { api, stream: only("stream"), streamSimple: only("streamSimple") }, sourceId });
 	};
-	const registerBuiltInApiProviders = () => { for (const [, api] of Object.values(wired)) if (!speakers.has(api)) registerApiProvider({ api, ...streamsOf(api) }); };
+	const registerBuiltInApiProviders = () => { for (const [name, [, api]] of Object.entries(wired)) if (!speakers.has(api)) registerApiProvider({ api, ...modules["pi-ai"][name]() }); };
 	registerBuiltInApiProviders();
 	const byModel = (how) => (model, context, options) => {
 		const transcript = __ai.all.normalizeContext(context), speaker = speakers.get(model.api)?.provider;
@@ -617,21 +638,49 @@ const RUNTIME: str = r##"(function (send) {
 		const more = Object.keys(env ?? {}).some((name) => !keys.includes(name)) ? { env } : {};
 		return speaker[how](model, transcript, { ...others, ...more, apiKey });
 	};
+	// Images and decisions work the same way, with Serum's for the kinds of servers that pi knows.
+	const IMAGES = ["openrouter-chat-images", "openrouter-images", "pi-image"], DECISIONS = ["typesafe-system-one", "cloudflare-workers-ai-system-one", "llama-cpp-classify", "openai-decisions", "pi-decision"];
+	const drawn = (...args) => askMedia("image", ...args);
+	const makers = lazily(() => {
+		const { registerImagesApiProvider, registerClassifierApiProvider, getImagesApiProvider, getClassifierApiProvider } = core().ai;
+		const images = () => { for (const api of IMAGES) registerImagesApiProvider({ api, generateImages: drawn }); };
+		const decisions = () => { for (const api of DECISIONS) registerClassifierApiProvider({ api, classify: (...args) => askMedia("classifier", ...args) }); };
+		images();
+		decisions();
+		return { images, decisions, registerImagesApiProvider, registerClassifierApiProvider, getImagesApiProvider, getClassifierApiProvider };
+	});
 	// Serum has no list of models in the program. What it knows comes with `modelRegistry`, once all extensions are loaded.
-	const known = (name) => (provider) => {
+	const known = (name, type = "chat") => (provider) => {
 		if (models.text === "{}") throw new Error(`Serum knows its models once all extensions are loaded. Call ${name}() from a handler`);
-		return ofType("chat", provider).filter((model) => Object.hasOwn(catalog().names, model.provider));
+		return ofType(type, provider).filter((model) => Object.hasOwn(catalog().names, model.provider));
 	};
 	Object.assign(modules["pi-ai"], {
 		stream: byModel("stream"), streamSimple: byModel("streamSimple"),
 		complete: async (...args) => byModel("stream")(...args).result(), completeSimple: async (...args) => byModel("streamSimple")(...args).result(),
 		registerApiProvider, registerBuiltInApiProviders,
+		...Object.fromEntries(["registerImagesApiProvider", "registerClassifierApiProvider", "getImagesApiProvider", "getClassifierApiProvider"].map((name) => [name, (...args) => makers()[name](...args)])),
+		generateImages: async (model, ...rest) => {
+			const maker = makers().getImagesApiProvider(model.api);
+			if (!maker) throw new Error(`No API provider registered for api: ${model.api}`);
+			return maker.generateImages(model, ...rest);
+		},
+		generateImagesOpenRouter: drawn, generateChatImagesOpenRouter: drawn,
+		registerBuiltInImagesApiProviders: () => makers().images(), registerBuiltInClassifierApiProviders: () => makers().decisions(),
+		getImageModel: (provider, id) => known("getImageModel", "image")(provider).find((model) => model.id === id), getImageModels: (provider) => known("getImageModels", "image")(provider ?? ""),
+		getImageProviders: () => [...new Set(known("getImageProviders", "image")().map((model) => model.provider))],
+		registerFauxProvider(options) {
+			const { api, models, getModel, state, setResponses, appendResponses, getPendingResponseCount, ...streams } = core().ai.createFauxCore(options), source = `faux-provider-${Math.random().toString(36).slice(2, 10)}`;
+			registerApiProvider({ api, stream: streams.stream, streamSimple: streams.streamSimple }, source);
+			return { api, models, getModel, state, setResponses, appendResponses, getPendingResponseCount, unregister: () => modules["pi-ai"].unregisterApiProviders(source) };
+		},
 		getApiProvider: (api) => speakers.get(api)?.provider, getApiProviders: () => [...speakers.values()].map(({ provider }) => provider),
 		unregisterApiProviders(sourceId) { for (const [api, one] of speakers) if (one.sourceId === sourceId) speakers.delete(api); },
 		resetApiProviders() { speakers.clear(); registerBuiltInApiProviders(); },
 		getModel: (provider, id) => known("getModel")(provider).find((model) => model.id === id), getModels: (provider) => known("getModels")(provider ?? ""),
 		getProviders: () => [...new Set(known("getProviders")().map((model) => model.provider))],
 	});
+	// The rest is pi's own.
+	for (const name of __core.names) if (!Object.hasOwn(modules["pi-ai"], name)) Object.defineProperty(modules["pi-ai"], name, { enumerable: true, configurable: true, get: () => core().ai[name] });
 	const relist = async (signal) => {
 		const turn = ++lists.asked, now = await askSerum("refresh", {}, [signal]);
 		// Answers may overtake each other, and a list from before a change is no use after it.

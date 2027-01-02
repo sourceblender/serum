@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the direct providers (39 to chat with, and TypeSafe) are checked against Pi's own
+> our recorded runs all went through a gateway. the direct providers (40 to chat with, and TypeSafe) are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -142,6 +142,7 @@ serum auth print-bearer-token --provider openrouter   # the same for a sign-in w
 | OpenCode Go | `opencode-go` | `OPENCODE_API_KEY` |
 | OpenCode Zen | `opencode` | `OPENCODE_API_KEY` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, or a sign-in (above) |
+| Radius | `radius` | `RADIUS_API_KEY` |
 | Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
@@ -529,6 +530,24 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 (`SERUM_CODING_AGENT_DIR` moves it) and checked again after four hours. if the host is down, the old list still works. the chat doesn't wait for that: it opens with what it has and
 looks for newer lists while you type.
 
+## radius, and gateways like it
+
+[Radius](https://radius.earendil.com) is the gateway of the people who make Pi. it says itself which models your key may use, and which one it
+recommends. with no model chosen and none saved, serum asks for that one at the start, for at most five seconds. the recommendation
+isn't saved as your choice, so it can change.
+
+a gateway of your own that speaks the same protocol goes into `models.json`:
+
+```json
+{ "providers": { "work": { "oauth": "radius", "baseUrl": "https://gate.example.com", "apiKey": "$WORK_KEY" } } }
+```
+
+- it has its own list and its own key. `RADIUS_API_KEY` is for the provider `radius` and never goes there.
+- with a `baseUrl` of its own, `radius` itself goes to that address, and so does `RADIUS_API_KEY`. that's how it is for every provider
+  here. a key you saved with `/login` doesn't: save it again for the new address.
+- serum doesn't run a `!command` for the key to get the list. use a variable, or `serum auth login work`.
+- signing in with a browser isn't here yet, and neither is the notice about pay-as-you-go.
+
 ## what it can't talk to yet
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
@@ -564,13 +583,13 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
 | `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
 | `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Yes, for Amazon Bedrock. |
-| `pi-messages` | `api/pi-messages.ts` | Yes, for providers in `models.json`. Radius itself isn't there yet. |
+| `pi-messages` | `api/pi-messages.ts` | Yes, for Radius and providers in `models.json`. |
 
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
   one that speaks a protocol serum knows starts there.
 - Don't copy Pi's generated catalog. Serum reads models.dev and corrects it as Pi does.
-- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` only
-  has a decision model. None of them is a chat provider to port.
+- Pi's `faux` provider is a test double, and `typesafe` only has a decision model. Neither is a chat provider
+  to port.
 - Pi's tests to mirror, by API: `anthropic-*`, `openai-responses-*`, `google-*` and `bedrock-*`, all
   `.test.ts` in `packages/ai/test`.
 - Log what differs from Pi in the [clone map](CLONE-MAP.md).
