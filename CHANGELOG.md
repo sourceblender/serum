@@ -154,6 +154,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
+- The footer keeps accents and joined emoji together when shortening text. Markdown wraps Malayalam dot reph
+  and uncommon emoji sequences at the same column as Pi.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
