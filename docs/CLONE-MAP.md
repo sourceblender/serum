@@ -757,7 +757,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
   - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
-    `AWS_PROFILE`), a proxy for the sign-in, the error's request id, strict tools and `tool_choice`.
+    `AWS_PROFILE`), a proxy for the sign-in, strict tools and `tool_choice`.
+- 2027-01-01 · `note_bedrock_failure` in `packages/ai/bedrock.blood`: **what Amazon said about a failure** is kept with the reply:
+  the HTTP status, Amazon's code and its request ID, from pi's `appendBedrockFailureDiagnostic`. `test_data/pi_bedrock_failures.jsonl`
+  has 29 answers that a server on this machine gave to pi 1.12.0 with Amazon's real library, and what pi kept of each. Pi's own
+  test says that trouble inside a stream has no code. With the real library it has one, so it has one here.
 - 2026-12-31 — `serum.mcp` (`packages/mcp/config.blood`, `packages/mcp/names.blood`): **reading `mcp.json`** and the
   names of MCP tools, from pi's `mcp/src/config.ts`, `mcp/src/naming.ts`, `core/mcp-servers.ts` and
   `extensions/mcp/config.ts`. Written with [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_config.blood` and
