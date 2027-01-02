@@ -1,11 +1,11 @@
-/// Tests for `serum auth` and everything else that meets a login of xAI or Kimi Code (pi `ai/test/xai-oauth.test.ts`,
+/// Tests for `serum auth` and everything else that meets a login of xAI, Kimi Code or Meta (pi `ai/test/xai-oauth.test.ts`,
 /// `kimi-coding-oauth.test.ts` and `coding-agent/test/auth-login.test.ts`). Both services are pretended.
 namespace serum
 
 fn code_logins(left_ms: i64, host: str = "") -> str needs { std.sys.Clock } {
     let ends = serum.agent.now_ms() + left_ms
     let place = if host.is_empty() { "" } else { ",\"oauthHost\":\"$host\"" }
-    "{\"xai\":{\"type\":\"oauth\",\"access\":\"x-old\",\"refresh\":\"r1\",\"expires\":$ends},\"kimi-coding\":{\"type\":\"oauth\",\"access\":\"k-old\",\"refresh\":\"r1\",\"expires\":$ends$place}}"
+    "{\"xai\":{\"type\":\"oauth\",\"access\":\"x-old\",\"refresh\":\"r1\",\"expires\":$ends},\"kimi-coding\":{\"type\":\"oauth\",\"access\":\"k-old\",\"refresh\":\"r1\",\"expires\":$ends$place},\"meta\":{\"type\":\"oauth\",\"access\":\"m-old\",\"refresh\":\"identity\",\"expires\":$ends}}"
 }
 
 fn no_browser(provider: str) -> AuthCommand {
@@ -29,6 +29,12 @@ test "xAI and Kimi Code are signed in to with a code, in a browser here or elsew
                 assert auth_says(no_browser(id), ["x"])?.starts_with("0 <$name: https://sign.example.com/d?c=AB-12 AB-12>\n")
                 std.test.assert_eq_str("out", auth_says(log_out(id), [])?, "0 Logged out of $name.\n")
             }
+            // What signing in to Meta gives is traded for a key, and kept to get the next one.
+            std.test.assert_eq_str("meta", auth_says(log_in("meta"), ["x"])?, "0 <Meta: https://sign.example.com/d?c=AB-12 AB-12 opened>\nLogged in to Meta. Credentials saved to $path\n")
+            let kept = std.json.Value.parse(std.sys.Fs.read_text(path)?)?.get("meta") ?? std.json.Value.Null
+            let until = (kept.get("expires") ?? std.json.Value.Null).as_i64() ?? 0
+            std.test.assert_eq_str("meta's entry", kept.encode(), "{\"type\":\"oauth\",\"access\":\"LLM|1\",\"refresh\":\"at-1\",\"expires\":$until,\"origins\":[\"https://api.meta.ai\"]}")
+            assert until > serum.agent.now_ms() + 86_000_000
             assert auth_says(log_in("xai"), [])?.contains("requires an interactive terminal")
         }
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone()), ("KIMI_CODE_OAUTH_HOST", "http://kimi.example.com")])?) } {
@@ -41,7 +47,7 @@ test "the chat shows the code and waits for it" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
         let home = std.r#test.TempDir.with_prefix("serum-code-chat")?
         defer { let _ = try home.close() }
-        for (id, way, name) in [("xai", "Sign in with SuperGrok or X Premium", "xAI"), ("kimi-coding", "Sign in with Kimi Code", "Kimi For Coding")] {
+        for (id, way, name) in [("xai", "Sign in with SuperGrok or X Premium", "xAI"), ("kimi-coding", "Sign in with Kimi Code", "Kimi For Coding"), ("meta", "Sign in with Meta", "Meta")] {
             let said = std.text.join(login_talk(home.path(), [.LogIn(id.clone())], [.Some(.Chosen(way.clone())), .None])?, "|")
             for want in [way.clone(), "https://sign.example.com/d?c=AB-12\nEnter code: AB-12", "withdrawn", "Logged in to $name. Credentials saved to ~/.serum/agent/auth.json"] { std.test.assert_msg(said.contains(want), said) }
         }
@@ -91,6 +97,27 @@ test "logins of xAI and Kimi Code are renewed where they were given out" {
     }
 }
 
+test "a key of Meta's is traded for the next one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(meta) = plan_of(META) else { std.test.assert_msg(false, "no plan"); return }
+        let (token, asked, file) = code_renewal(meta, code_logins(0), 200, r#"{"api_key":"m-new"}"#)?
+        assert token == "m-new" && asked.len() == 1 && file.contains("\"access\":\"m-new\",\"refresh\":\"identity\"") && file.contains("k-old")
+        let ask = asked[0].clone()
+        std.test.assert_eq_str("asked", "${ask.url} ${ask.api_key} ${ask.json} ${ask.form}${ask.headers.map({ one => "${one.0}=${one.1}" })[1]}", "https://api.meta.ai/muse-code/key identity {} x-api-version=1.0.0")
+        assert !ask.allow_http && !ask.allow_private_ips
+        assert code_renewal(meta, code_logins(900_000), 500, "")?.1.is_empty()
+        for (status, body, want) in [
+            (401u16, "{}", "no: Your Meta login has ended. Log in again with serum auth login meta."),
+            (503, "{}", "no: Your Meta login couldn't be renewed: Meta API key request failed (HTTP 503)"),
+            (200, r#"{"action_url":"https://dev.meta.ai/billing"}"#, "no: Your Meta login couldn't be renewed: Meta did not issue an API key. Complete setup at https://dev.meta.ai/billing"),
+        ] {
+            let (said, _, same) = code_renewal(meta, code_logins(0), status, body)?
+            std.test.assert_eq_str(body, said, want)
+            assert same.contains("m-old")
+        }
+    }
+}
+
 test "Kimi Code is asked again when it is busy, up to four times" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Clock.Test } {
@@ -106,7 +133,7 @@ test "each login only goes to its own provider" {
         let home = std.r#test.TempDir.with_prefix("serum-code-send")?
         defer { let _ = try home.close() }
         std.sys.write_text(std.path.join(home.path(), "auth.json"), code_logins(900_000))?
-        for (id, origin, token) in [("xai", "https://api.x.ai", "x-old"), ("kimi-coding", "https://api.kimi.com", "k-old")] {
+        for (id, origin, token) in [("xai", "https://api.x.ai", "x-old"), ("kimi-coding", "https://api.kimi.com", "k-old"), ("meta", "https://api.meta.ai", "m-old")] {
             let .Some(plan) = plan_of(id) else { std.test.assert_msg(false, id); return }
             let login = login_for(["Bearer ${plan.mark()}"], "$origin/v1/x", home.path(), .None)? ?? Login { mark: "", token: "" }
             std.test.assert_eq_str("there", login.into("Bearer ${plan.mark()}"), "Bearer $token")

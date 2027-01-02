@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Sign in to Meta with a Muse plan: `serum auth login meta` or `/login`. Serum shows a code, gets a key that lasts a day, and asks
+  for the next one by itself.
 - GitHub Copilot is a provider, with the token in `COPILOT_GITHUB_TOKEN`.
 - Sign in to GitHub Copilot: `serum auth login github-copilot` or `/login`, also at your company's GitHub Enterprise. Serum
   shows a code, turns on the models that your plan leaves undecided, and lists only those that the plan has.
