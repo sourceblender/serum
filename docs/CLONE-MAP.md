@@ -630,7 +630,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
 - 2026-12-31 — `serum.extensions`: **extensions**, the first part (pi `core/extensions/loader.ts`). An extension is
-  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one.
+  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one. Sucrase leaves newer JavaScript
+  alone, since QuickJS knows it, and is changed in one place: it can write names in quotes (`vendor/scripts/bundle.sh`).
   `engine.blood`, `vendor/quickjs/serum_js.c` and the QuickJS beside it are adapted from
   [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4` (`js.blood`, `pi_js.c`), which takes plain
   JavaScript; the lock around the VM is ours. pi's `hello.ts` runs unchanged, also with a live model. Notes:
