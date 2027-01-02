@@ -10,6 +10,16 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Added
+
+- An extension can look models up with `getModel()`, read keys with `getEnvApiKey()`, and say who speaks an API with
+  `registerApiProvider()`, as it imports them from `pi-ai` in Pi.
+
+### Fixed
+
+- `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
+  as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+
 ## [0.2.0] - 2027-01-02
 
 Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older

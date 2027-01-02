@@ -403,6 +403,10 @@ when only the address or the key is special, hand over to one of serum's own:
 `openAICompletionsApi().streamSimple({ ...model, baseUrl }, context, { ...options, apiKey })`, or `anthropicMessagesApi()`,
 `openAIResponsesApi()` and the rest, from `@earendil-works/pi-ai/compat`.
 
+to just ask a model, import `streamSimple()` or `completeSimple()` from there. give it `getModel("groq", "…")` from a command or an
+event, once all extensions are loaded. without an `apiKey` it uses the provider's variable, such as `GROQ_API_KEY`, and not a key
+you saved in serum. for that, ask `ctx.modelRegistry`.
+
 models that make images or decide work the same way. name the API in the model, and bring the code that asks it:
 
 ```ts
