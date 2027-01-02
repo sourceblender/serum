@@ -1,0 +1,285 @@
+/// serum — what `/llama` shows, one page at a time, and its keys (pi `extensions/llama/ui.ts`).
+namespace serum
+
+const LLAMA_QUESTION: str = "serum:llama"
+const LLAMA_ROWS: u64 = 12
+const HUB_ROWS: u64 = 10
+const HUB_BUSY: str = "Searching Hugging Face…"
+const HUB_SHORT: str = "Type at least 2 characters"
+const HUB_NONE: str = "No GGUF models found"
+const BAR_CELLS: u64 = 40
+
+struct LlamaRow {
+    name: str,
+    about: str = "",
+}
+
+enum LlamaPage {
+    /// Takes one of `rows`. `lines` stand above them.
+    Choose { title: str, lines: Vec<str>, rows: Vec<LlamaRow>, does: str, leaves: str },
+    /// Something short is going on, and no key does anything.
+    Wait { title: str, text: str },
+    Progress { title: str, model: str, now: RouterProgress },
+    Search,
+}
+
+enum LlamaNews {
+    /// With the number that is in the answer to it. The same page can come again with something new in it.
+    Page { number: u64, page: LlamaPage },
+    /// What Hugging Face has for `query`, or why that isn't known.
+    Found { query: str, models: Vec<HubModel>, trouble: str },
+    Gone,
+}
+
+/// Where `/llama` is shown.
+service LlamaScreen {
+    fn tell(news: LlamaNews);
+    /// What the user did since, and on which page.
+    fn heard() -> Option<(u64, serum.extensions.Reply)>;
+}
+
+layer LlamaScreen.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answers: std.sync.Channel<(str, serum.extensions.Reply)>): LlamaScreen needs { terminal.TermWakeSys } {
+    fn tell(news: LlamaNews) {
+        send_chat_event(.Llama(news.clone()), output, waker)
+    }
+
+    fn heard() -> Option<(u64, serum.extensions.Reply)> {
+        while answers.try_recv() is .Ok((id, reply)) {
+            if llama_page_number(id) is .Some(number) { return .Some((number, reply)) }
+        }
+        .None
+    }
+}
+
+fn llama_page_number(id: str) -> Option<u64> {
+    if !id.starts_with("$LLAMA_QUESTION-") { return .None }
+    (try std.num.parse_u64(id[LLAMA_QUESTION.len() + 1..])).ok()
+}
+
+struct LlamaPanel {
+    number: u64 = 0,
+    page: LlamaPage = LlamaPage.Search,
+    cursor: u64 = 0,
+    /// Where the rows were drawn the last time.
+    top: u64 = 0,
+    size: u64 = LLAMA_ROWS,
+    mouse: PickerMouse = PickerMouse {},
+    search: HubSearch = HubSearch {},
+}
+
+struct HubSearch {
+    field: tui.TextInputState = tui.TextInputState.single_line(),
+    query: str = "",
+    found: Vec<HubModel> = [],
+    /// Those of them that fit what is typed by now.
+    fitting: Vec<u64> = [],
+    /// The user moved to a row since the query changed.
+    has_moved: bool = false,
+    status: str = HUB_SHORT,
+}
+
+/// Takes what the command says. It is one question for the panel, whatever page it's at, so a question of an extension can
+/// cover it and go again.
+fn QuestionPanel.hear_llama(mut panel: QuestionPanel, news: LlamaNews) {
+    match news {
+        .Page { number, page } => {
+            let open = std.mem.replace(mut panel.llama, .None) ?? LlamaPanel {}
+            open.show(number, page)
+            panel.llama = .Some(move open)
+            panel.ask(serum.extensions.Question { id: LLAMA_QUESTION, extension: "", ask: .Choose { title: "llama.cpp models", options: [] } })
+        },
+        .Found { query, models, trouble } => {
+            let current = std.mem.replace(mut panel.llama, .None)
+            if move current is .Some(open) {
+                open.take_found(query, models, trouble)
+                panel.llama = .Some(move open)
+            }
+        },
+        .Gone => {
+            panel.llama = .None
+            panel.withdraw(LLAMA_QUESTION)
+        },
+    }
+}
+
+fn LlamaPanel.show(mut p: LlamaPanel, number: u64, page: LlamaPage) {
+    if number != p.number {
+        p.cursor = 0
+        p.mouse = PickerMouse {}
+        p.search = HubSearch {}
+    }
+    p.number = number
+    p.page = page.clone()
+}
+
+fn LlamaPanel.count(p: LlamaPanel) -> u64 {
+    match p.page {
+        .Choose { rows, .. } => rows.len(),
+        .Search => p.search.fitting.len(),
+        _ => 0,
+    }
+}
+
+fn LlamaPanel.first(p: LlamaPanel) -> u64 {
+    let size = std.num.min(p.count(), p.size)
+    std.num.min(p.count() - size, p.cursor - std.num.min(p.cursor, size / 2))
+}
+
+/// The models of the list that fit `query`, still in Hugging Face's order.
+fn HubSearch.fit(mut s: HubSearch) {
+    s.fitting = serum.model_filter.filter(s.found.map { one => one.id.clone() }, s.query)
+    s.fitting.sort()
+}
+
+/// Keeps the row that the user went to while the search was under way. Otherwise the best match is chosen.
+fn LlamaPanel.take_found(mut p: LlamaPanel, query: str, models: Vec<HubModel>, trouble: str) {
+    if query != p.search.query { return }
+    let wanted = if p.search.has_moved && p.cursor < p.search.fitting.len() { p.search.found[p.search.fitting[p.cursor]].id.clone() } else { "" }
+    p.search.found = models.clone()
+    p.search.status = if !trouble.is_empty() { trouble.clone() } else if models.is_empty() { HUB_NONE.clone() } else { "" }
+    p.search.fit()
+    p.cursor = p.search.fitting.find_index({ at => p.search.found[at].id == wanted }) ?? 0
+}
+
+/// What the user did, for the command. A search goes on after it.
+fn LlamaPanel.edit(mut p: LlamaPanel, keys: EditorBindings, event: terminal.Event, input: [u8]) -> Option<(str, serum.extensions.Reply)> {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
+    let id = "$LLAMA_QUESTION-${p.number}"
+    if p.page is .Wait { .. } { return .None }
+    if keys.matches("tui.select.cancel", event) { return .Some((id, .Cancelled)) }
+    if p.page is .Progress { .. } { return .None }
+    let searches = p.page is .Search
+    if searches { p.mouse.place(event, mut p.search.field, 4, "") }
+    let count = p.count()
+    let before = p.cursor
+    let clicked = p.mouse.click(event, mut p.cursor, PickerRows { top: p.top, first: p.first(), size: p.size, count })
+    if p.cursor != before || clicked { p.search.has_moved = true }
+    if clicked || keys.matches("tui.select.confirm", event) {
+        if !searches { return if p.cursor < count { .Some((id, .Chosen("${p.cursor}"))) } else { .None } }
+        // A name typed in full counts until the user moves to a row.
+        if !p.search.has_moved && is_hub_name(p.search.query) { return .Some((id, .Chosen(p.search.query.clone()))) }
+        return if p.cursor < count { .Some((id, .Chosen(p.search.found[p.search.fitting[p.cursor]].id.clone()))) } else { .None }
+    }
+    let to: Option<u64> = if count == 0 {
+        .None
+    } else if keys.matches("tui.select.up", event) {
+        .Some(if p.cursor == 0 { count - 1 } else { p.cursor - 1 })
+    } else if keys.matches("tui.select.down", event) {
+        .Some(if p.cursor + 1 >= count { 0 } else { p.cursor + 1 })
+    } else if keys.matches("tui.select.pageUp", event) {
+        .Some(p.cursor - std.num.min(p.cursor, p.size))
+    } else if keys.matches("tui.select.pageDown", event) {
+        .Some(std.num.min(count - 1, p.cursor + p.size))
+    } else { .None }
+    if to is .Some(at) {
+        p.cursor = at
+        p.search.has_moved = true
+        return .None
+    }
+    if !searches { return .None }
+    let _ = tree_input(mut p.search.field, event, input)
+    let query = p.search.field.text().trim().clone()
+    if query == p.search.query { return .None }
+    p.search.query = query.clone()
+    p.search.has_moved = false
+    p.search.status = if query.len() < 2 { HUB_SHORT } else { HUB_BUSY }
+    p.search.fit()
+    p.cursor = std.num.min(p.cursor, p.count() - std.num.min<u64>(1, p.count()))
+    .Some((id, .Line(query)))
+}
+
+fn LlamaPanel.draw(mut p: LlamaPanel, keys: EditorBindings, look: ChatTheme, mut view: tui.View<ChatEvent>) {
+    let (height, width) = (view.height().to_u64(), view.width().to_u64())
+    let inner = width - std.num.min<u64>(2, width)
+    let accent = look.cell_color(.Accent)
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        let heads: Vec<str> = []
+        let title = match p.page {
+            .Choose { title, .. } => title,
+            .Wait { title, .. } => title,
+            .Progress { title, .. } => title,
+            .Search => "Download model",
+        }
+        append_chat_lines(mut heads, title, inner)
+        for line in heads { body.text(line, .{ bold: true, foreground: accent }) }
+        let above: Vec<str> = []
+        match p.page {
+            .Choose { lines, .. } => for line in lines { append_chat_lines(mut above, line, inner) },
+            .Wait { text, .. } => append_chat_lines(mut above, text, inner),
+            _ => (),
+        }
+        for line in above { body.text(line, .{ dim: true }) }
+        body.text(" ")
+        let (does, leaves) = match p.page {
+            .Choose { does, leaves, .. } => (does.clone(), leaves.clone()),
+            .Wait { .. } => ("", ""),
+            .Progress { .. } => ("", "stop"),
+            .Search => ("select", "back"),
+        }
+        let used = 2 + heads.len() + above.len() + 1
+        match p.page {
+            .Choose { rows, .. } => {
+                // Under the rows: how far down one is, an empty line and the keys.
+                p.top = used - 1
+                p.size = std.num.clamp<u64>(height - std.num.min(height, used + 3), 1, LLAMA_ROWS)
+                let names: u64 = 0
+                for row in rows { names = std.num.max(names, cells(row.name) + 2) }
+                let column = if rows.all({ row => row.about.is_empty() }) { inner } else { std.num.min(std.num.clamp<u64>(names, 36, 56), inner) }
+                for at in p.first()..std.num.min(p.first() + p.size, rows.len()) {
+                    let is_here = at == p.cursor
+                    let name = cut_to(terminal.sanitize_visible(rows[at].name), column - std.num.min<u64>(2, column), "…")
+                    let gap = " ".repeat(column - std.num.min(column, cells(name) + 2) + 2)
+                    body.rich(.{}) { mut line =>
+                        line.span("${if is_here { "› " } else { "  " }}$name", .{ foreground: look.cell_color(if is_here { .Accent } else { .Text }) })
+                        if !rows[at].about.is_empty() && column + 12 < inner { line.span("$gap${terminal.sanitize_visible(rows[at].about)}", .{ foreground: look.cell_color(if is_here { .Accent } else { .Muted }) }) }
+                    }
+                }
+            },
+            .Progress { model, now, .. } => {
+                body.text_untrusted(model)
+                body.text(" ")
+                body.text_untrusted(now.message, .{ foreground: look.cell_color(.Muted) })
+                if now.ratio is .Some(ratio) {
+                    let share = std.num.clamp(ratio, 0.0, 1.0)
+                    let room = std.num.min(BAR_CELLS, inner - std.num.min<u64>(inner, 5))
+                    let full = (share * room.to_f64() + 0.5).to_u64()
+                    body.text("${"█".repeat(full)}${"─".repeat(room - full)} ${(share * 100.0 + 0.5).to_u64()}%", .{ foreground: accent })
+                }
+                if !now.detail.is_empty() { body.text_untrusted(now.detail, .{ dim: true }) }
+            },
+            .Search => p.draw_search(mut body, look, height, used),
+            .Wait { .. } => (),
+        }
+        if p.size < p.count() { body.text("  (${p.cursor + 1}/${p.count()})", .{ dim: true }) }
+        if !leaves.is_empty() {
+            body.text(" ")
+            let enter = if does.is_empty() { "" } else { "${keys.hint("tui.select.confirm")} $does · " }
+            body.text("$enter${keys.hint("tui.select.cancel")} $leaves", .{ dim: true })
+        }
+    }
+}
+
+fn LlamaPanel.draw_search(mut p: LlamaPanel, mut body: tui.View<ChatEvent>, look: ChatTheme, height: u64, used: u64) {
+    body.text("Model name or owner/repository[:quant]", .{ dim: true })
+    p.mouse.search(mut body, p.search.field, "")
+    body.text(" ")
+    p.top = used + 2
+    p.size = std.num.clamp<u64>(height - std.num.min(height, used + 7), 1, HUB_ROWS)
+    for at in p.first()..std.num.min(p.first() + p.size, p.count()) {
+        let model = p.search.found[p.search.fitting[at]].clone()
+        let is_here = at == p.cursor
+        body.rich(.{}) { mut line =>
+            line.span("${if is_here { "› " } else { "  " }}${terminal.sanitize_visible(model.id)}", .{ foreground: look.cell_color(if is_here { .Accent } else { .Text }) })
+            line.span("  ${compact_count(model.downloads)} downloads", .{ foreground: look.cell_color(if is_here { .Accent } else { .Muted }) })
+        }
+    }
+    if p.count() == 0 || p.search.status == HUB_BUSY { body.text_untrusted("  ${p.search.status}", .{ dim: true }) }
+}
+
+/// As `1.2k` or `34M`.
+fn compact_count(count: u64) -> str {
+    let n = count.to_f64()
+    if count >= 1_000_000 { return "${fixed(n / 1_000_000.0, if count >= 10_000_000 { 0 } else { 1 })}M" }
+    if count >= 1_000 { return "${fixed(n / 1_000.0, if count >= 100_000 { 0 } else { 1 })}k" }
+    "$count"
+}

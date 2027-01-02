@@ -1,0 +1,180 @@
+/// serum — finds models on Hugging Face for a llama.cpp router to download (pi `extensions/llama/huggingface.ts`). Much of
+/// the reading of quantizations is from pi-blood's `src/llama.blood` (29ad5c4, MIT).
+namespace serum
+
+const HUB: str = "https://huggingface.co"
+/// How often a repository that was renamed is followed.
+const HUB_HOPS: u64 = 3
+
+@derive(std.Eq)
+struct HubModel {
+    id: str,
+    downloads: u64 = 0,
+}
+
+struct HubDetails {
+    id: str,
+    /// "auto" when accepting the terms is enough, "manual" when somebody looks at it, or nothing.
+    gate: str = "",
+    /// The recommended one first, then by size. A size is missing when it is for one of the parts.
+    quantizations: Vec<(str, Option<u64>)> = [],
+}
+
+/// The user's own token: `HF_TOKEN`, or the first file that has one where Hugging Face's tools keep it.
+fn hub_token(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let given = (std.sys.Env.var("HF_TOKEN") ?? "").trim()
+    if !given.is_empty() { return given.clone() }
+    for (name, rest) in [("HF_TOKEN_PATH", ""), ("HF_HOME", "token"), ("XDG_CACHE_HOME", "huggingface/token"), ("", ".cache/huggingface/token")] {
+        let path = if name.is_empty() { std.path.join(home, rest) } else { std.sys.Env.var(name) ?? "" }
+        if path.is_empty() { continue }
+        if !name.is_empty() && !rest.is_empty() { path = std.path.join(path, rest) }
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        if !text.trim().is_empty() { return text.trim().clone() }
+    }
+    ""
+}
+
+fn ask_hub(path: str, token: str, stop: std.tasks.CancelToken) -> std.json.Value needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let place = path.clone()
+    for _ in 0..HUB_HOPS {
+        let answer = serum.ai.Fetch.get(serum.ai.FetchRequest { url: "$HUB$place", api_key: token.clone(), limit_ms: ROUTER_MS }, .Some(stop))
+        if answer.failure is .Some(why) { fail RouterTrouble { message: "Could not reach Hugging Face: $why", is_silent: answer.timed_out } }
+        if answer.status >= 200 && answer.status <= 299 { return json_of(answer.body) }
+        if answer.status == 429 {
+            let wait = hub_delay(answer.headers)
+            fail RouterTrouble { message: if wait > 0 { "Hugging Face rate limit reached; retry in ${wait}s" } else { "Hugging Face rate limit reached" } }
+        }
+        // The token is for Hugging Face only, so nothing leads anywhere else.
+        let next = header_of(answer.headers, "location")
+        if next.starts_with("$HUB/") { next = next[HUB.len()..].clone() }
+        if answer.status < 300 || answer.status > 399 || !next.starts_with("/") || next.starts_with("//") {
+            let why = serum.ai.field_text(json_of(answer.body), "error") ?? ""
+            fail RouterTrouble { message: if why.is_empty() { "Hugging Face returned HTTP ${answer.status}" } else { why } }
+        }
+        place = next
+    }
+    fail RouterTrouble { message: "Hugging Face sent Serum in circles" }
+}
+
+fn header_of(headers: Vec<(str, str)>, name: str) -> str {
+    for (known, value) in headers {
+        if std.text.lower(known) == name { return value.clone() }
+    }
+    ""
+}
+
+/// The seconds to wait, or 0 when it doesn't say.
+fn hub_delay(headers: Vec<(str, str)>) -> u64 {
+    let after = (try std.num.parse_u64(header_of(headers, "retry-after").trim())).ok() ?? 0
+    if after > 0 { return after }
+    for part in header_of(headers, "ratelimit").split(";") {
+        if part.starts_with("t=") { return (try std.num.parse_u64(part[2..].trim())).ok() ?? 0 }
+    }
+    0
+}
+
+fn search_hub(query: str, token: str, stop: std.tasks.CancelToken) -> Vec<HubModel> needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let words = ""
+    std.url.encode_component(mut words, query)
+    let found = ask_hub("/api/models?search=$words&filter=gguf&sort=downloads&direction=-1&limit=20", token, stop)?
+    if !found.is_array() { fail RouterTrouble { message: "Hugging Face returned invalid search results" } }
+    let out: Vec<HubModel> = []
+    for at in 0..found.len() {
+        let one = found.at(at) ?? std.json.Value.Null
+        if serum.ai.field_text(one, "id") is .Some(id) { out.push(HubModel { id, downloads: serum.ai.field_count(one, "downloads") ?? 0 }) }
+    }
+    out
+}
+
+fn hub_details(id: str, token: str, stop: std.tasks.CancelToken) -> HubDetails needs { serum.ai.Fetch } fails { RouterTrouble } {
+    let parts: Vec<str> = []
+    for part in id.split("/") {
+        let written = ""
+        std.url.encode_component(mut written, part)
+        parts.push(written)
+    }
+    let said = ask_hub("/api/models/${std.text.join(parts, "/")}?blobs=true", token, stop)?
+    if !said.is_object() { fail RouterTrouble { message: "Hugging Face returned invalid model details" } }
+    let files = said.get("siblings") ?? std.json.Value.Null
+    let sizes: Vec<(str, Option<u64>)> = []
+    for at in 0..files.len() {
+        let file = files.at(at) ?? std.json.Value.Null
+        let name = quantization_of(serum.ai.field_text(file, "rfilename") ?? "")
+        if name.is_empty() { continue }
+        let size = serum.ai.field_count(file, "size")
+        if sizes.find_index({ known => known.0 == name }) is .Some(i) {
+            let before = sizes[i].1
+            sizes[i] = (name, if before is .Some(some) && size is .Some(more) { Option.Some(some + more) } else { .None })
+        } else { sizes.push((name, size)) }
+    }
+    sizes.sort_by { a, b =>
+        let (left, right) = (if a.0 == RECOMMENDED { 0 } else { a.1 ?? std.u64.MAX }, if b.0 == RECOMMENDED { 0 } else { b.1 ?? std.u64.MAX })
+        if left != right { if left < right { std.Ordering.Less } else { std.Ordering.Greater } } else { std.text.cmp(a.0, b.0) }
+    }
+    let gate = serum.ai.field_text(said, "gated") ?? ""
+    HubDetails { id: serum.ai.field_text(said, "id") ?? id.clone(), gate: if gate == "auto" || gate == "manual" { gate } else { "" }, quantizations: sizes }
+}
+
+const RECOMMENDED: str = "Q4_K_M"
+
+/// The quantization at the end of a GGUF file's name, such as `Q4_K_M` or `BF16`. Nothing for any other file.
+fn quantization_of(path: str) -> str {
+    let names = path.split("/")
+    let stem = std.text.upper(names[names.len() - 1])
+    if !stem.ends_with(".GGUF") || stem.starts_with("MMPROJ") { return "" }
+    stem = stem[..stem.len() - 5].clone()
+    // `-00001-of-00002` marks a part.
+    if stem.len() > 15 {
+        let part = stem[stem.len() - 15..].clone()
+        if part.starts_with("-") && part[6..10] == "-OF-" && are_digits(part[1..6]) && are_digits(part[10..]) { stem = stem[..stem.len() - 15].clone() }
+    }
+    for at in 0..stem.len() {
+        if at > 0 && !["-", "_", "."].to_vec().contains(stem[at - 1..at]) { continue }
+        if is_quantization(stem[at..]) { return stem[at..].clone() }
+    }
+    ""
+}
+
+fn are_digits(text: str) -> bool {
+    for at in 0..text.len() { if text.byte(at) < '0' || text.byte(at) > '9' { return false } }
+    !text.is_empty()
+}
+
+fn is_quantization(text: str) -> bool {
+    let body = if text.starts_with("UD-") { text[3..].clone() } else { text.clone() }
+    if ["BF16", "F16", "F32"].to_vec().contains(body) { return true }
+    for kind in ["IQ", "Q", "MXFP"] {
+        if !body.starts_with(kind) || body.len() <= kind.len() || !are_digits(body[kind.len()..kind.len() + 1]) { continue }
+        let rest = body[kind.len() + 1..].clone()
+        if rest.is_empty() { return kind == "MXFP" }
+        let words = rest[1..].clone().split("_")
+        return rest.starts_with("_") && words.all({ word => is_plain_word(word) })
+    }
+    false
+}
+
+fn is_plain_word(text: str) -> bool {
+    for at in 0..text.len() {
+        let c = text.byte(at)
+        if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') { return false }
+    }
+    !text.is_empty()
+}
+
+/// What someone typed or chose: the repository, and the quantization after a colon.
+fn hub_choice(text: str) -> (str, str) {
+    let from = (text.find("/") ?? 0) + 1
+    let .Some(colon) = (try text.find_from(":", std.num.min(from, text.len()))).ok() else { return (text.clone(), "") }
+    (text[..colon].clone(), text[colon + 1..].clone())
+}
+
+/// Whether `text` names a repository by itself, as `owner/repository[:quant]`.
+fn is_hub_name(text: str) -> bool {
+    for at in 0..text.len() { if text.byte(at) <= ' ' { return false } }
+    let (repository, quantization) = hub_choice(text)
+    let slash = repository.find("/") ?? return false
+    slash > 0 && slash + 1 < repository.len() && !repository.contains(":") && !quantization.contains(":") && (!quantization.is_empty() || !text.ends_with(":"))
+}
