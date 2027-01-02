@@ -1849,7 +1849,11 @@ def c132_question(k):
     r = []
     for name, typed in (("answer", b"secret\r"), ("end of input", b"\x04"), ("Ctrl+C", b"\x03")):
         L = Lab(k, lambda b, i: text("F"))
-        line = f"trap : INT; stty -g > before; {shlex.quote(L.bin)} auth login groq; echo $? > code; stty -g > after"
+        line = (
+            "trap : INT; stty -g > before || : > before; "
+            f"{shlex.quote(L.bin)} auth login groq; echo $? > code; "
+            "stty -g > after || : > after"
+        )
         pid, here = pty.fork()
         if pid == 0:
             os.chdir(L.cwd)
@@ -1866,17 +1870,21 @@ def c132_question(k):
                 sent = True
         time.sleep(0.3)
         kept = [(L.cwd / f).read_text().strip() if (L.cwd / f).exists() else None for f in ("before", "after", "code")]
-        if None in kept:
+        before, after, code = kept
+        if not code:
             left = "not known: still waiting"
+        elif not before or not after:
+            left = "not known: missing terminal settings"
         else:
-            left = "as before" if kept[0] == kept[1] else "changed"
-        r.append((name, kept[2], left, said.decode(errors="replace")))
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            left = "as before" if before == after else "changed"
+        r.append((name, code, left, said.decode(errors="replace")))
+        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
         os.close(here)
-        os.waitpid(pid, 0)
         L.close()
     return r
 
