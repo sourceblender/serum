@@ -202,7 +202,7 @@ now you need a model, so set up [a gateway or a key](PROVIDERS.md) if you haven'
 repository's folder:
 
 ```sh
-blood run serum.main -- run --tools spin \
+blood run serum.main -- -p --tools spin \
     "Spin packages/serum/tools/ls.blood and tell me what settled."
 ```
 
@@ -211,7 +211,7 @@ blood run serum.main -- run --tools spin \
 the model will put the answer in its own words. to see the call itself, ask for the events:
 
 ```sh
-blood run serum.main -- run --mode json --tools spin \
+blood run serum.main -- --mode json --tools spin \
     "Spin packages/serum/tools/ls.blood and tell me what settled." | grep tool_execution
 ```
 

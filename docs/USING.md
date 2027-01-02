@@ -927,7 +927,10 @@ import { Text } from "@earendil-works/pi-tui";
 
 pi.registerEntryRenderer("build", (entry, { expanded }, theme) =>
   new Text(theme.fg("success", `built in ${entry.data.seconds} s`) + (expanded ? `\n${entry.data.log}` : ""), 1, 0));
-pi.appendEntry("build", { seconds: 12, log: "no warnings" });
+pi.registerCommand("build", {
+  description: "Say how the build went",
+  handler: () => pi.appendEntry("build", { seconds: 12, log: "no warnings" }),
+});
 ```
 
 `expanded` is true while ctrl+o shows everything. without a renderer a message is shown in a box with its name, and an entry not at
@@ -1238,8 +1241,8 @@ what you pipe in goes in front of the prompt, or is the prompt when there's no o
 | Exit code | What happened |
 |---|---|
 | `0` | it finished |
-| `1` | the provider failed, including a `401` for a rejected key, or the reply hit the model's output limit |
-| `2` | serum rejected the command or configuration before sending the prompt, for example because of an invalid flag or missing key |
+| `1` | the provider failed, including a `401` for a rejected key, or the reply hit the model's output limit. also an option that serum doesn't know |
+| `2` | serum can't start with what it was given, for example without a key or with options that don't go together |
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.
