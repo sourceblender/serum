@@ -1,0 +1,190 @@
+/// `stateDiagram`.
+namespace serum.mermaid
+
+/// A composite state that is open, and its part since the last `--`.
+struct Composite { group: i64, part: i64 = -1 }
+
+struct States { graph: Graph, open: Vec<Composite> = [], in_note: bool = false }
+
+/// A new group in the open one, or -1 when there are too many.
+fn States.new_group(mut s: States, id: str, label: str) -> i64 {
+    if s.graph.groups.len() >= MAX_GROUPS || s.open.len() >= MAX_GROUP_DEPTH {
+        s.graph.truncate(GROUP_CAP)
+        return -1
+    }
+    let parent = s.graph.group
+    s.graph.groups.push(Group { id: id.clone(), label: label.clone(), parent })
+    (s.graph.groups.len() - 1).to_i64()
+}
+
+fn read_states(all: Vec<str>) -> Option<Graph> {
+    let s = States { graph: Graph {} }
+    for i in 1..all.len() {
+        s.read(all[i])
+        if !s.graph.truncated.is_empty() { break }
+    }
+    finished(s.graph)
+}
+
+fn States.read(mut s: States, st: str) {
+    if s.in_note {
+        if std.text.ascii_lower_str(st) == "end note" { s.in_note = false }
+        return
+    }
+    let (first, rest) = command(st)
+    match first {
+        "direction" => {
+            let parts = words(rest)
+            s.graph.dir = if parts.is_empty() { .Down } else { dir_of(parts[0]) }
+        }
+        // A note on one line has its text after a colon.
+        "note" => { s.in_note = !st.contains(":") }
+        "state" => {
+            let body = trim(rest)
+            if body.ends_with("{") { s.open_composite(st, trim(body[..body.len() - 1])) }
+            else if !declare_state(body, mut s.graph) { s.graph.drop(st) }
+        }
+        "}" => {
+            let _ = try s.open.pop()
+            s.graph.group = -1
+            if s.open.len() > 0 {
+                let last = s.open[s.open.len() - 1].clone()
+                s.graph.group = if last.part >= 0 { last.part } else { last.group }
+            }
+        }
+        "--" => s.divide(),
+        "classdef" => s.graph.class_def(rest),
+        "class" => { let _ = s.graph.assign(rest) }
+        "hide" | "scale" => {}
+        _ => {
+            let is_read = if st.contains("-->") { read_transitions(st, mut s.graph) } else { describe_state(st, mut s.graph) }
+            if !is_read { s.graph.drop(st) }
+        }
+    }
+}
+
+/// Opens a frame even when its name can't be read, as its `}` still comes.
+fn States.open_composite(mut s: States, st: str, body: str) {
+    let named = composite_name(body)
+    if named.is_none() { s.graph.drop(st) }
+    let (id, label) = named ?? ("anon ${s.graph.groups.len()}", "")
+    let group = s.new_group(id, label)
+    if group < 0 { return }
+    s.open.push(Composite { group })
+    s.graph.group = group
+}
+
+/// `--` divides a composite. What it has so far moves into the first part.
+fn States.divide(mut s: States) {
+    if s.open.is_empty() { return }
+    let at = s.open.len() - 1
+    let group = s.open[at].group
+    if s.open[at].part < 0 {
+        let part = s.new_group("region ${s.graph.groups.len()}", "")
+        if part >= 0 {
+            for i in 0..s.graph.node_group.len() { if s.graph.node_group[i] == group { s.graph.node_group[i] = part } }
+            for i in 0..part.to_u64() { if s.graph.groups[i].parent == group { s.graph.groups[i].parent = part } }
+        }
+    }
+    s.graph.group = group
+    let part = s.new_group("region ${s.graph.groups.len()}", "")
+    s.open[at].part = part
+    if part >= 0 { s.graph.group = part }
+}
+
+/// The name and the label in `"label" as name`, both the same without the second half. `.None` without a second quote.
+fn quoted_state(body: str) -> Option<(str, str)> {
+    let end = body.find_from("\"", 1) ?? return .None
+    let label = body[1..end].clone()
+    let after = trim(body[end + 1..])
+    .Some((if after.starts_with("as") { trim(after[2..]) } else { label.clone() }, label))
+}
+
+fn composite_name(body: str) -> Option<(str, str)> {
+    if body.starts_with("\"") {
+        let (token, label) = quoted_state(body) ?? return .None
+        let id = take_tags(token).0
+        return if id.is_empty() { .None } else { .Some((id, decode_entities(label))) }
+    }
+    let id = take_tags(trim(body.split("<<")[0])).0
+    if id.is_empty() || has_space(id) { .None } else { .Some((id.clone(), id)) }
+}
+
+/// `"Label" as id`, `id <<choice>>` or `id`.
+fn declare_state(body: str, mut g: Graph) -> bool {
+    if body.is_empty() { return true }
+    if body.starts_with("\"") {
+        let (token, label) = quoted_state(body) ?? return false
+        let (id, tags) = take_tags(token)
+        let i = g.relabel(id, decode_entities(label)) ?? return false
+        g.add_classes(i, tags)
+        return true
+    }
+    let kind = split_once(body, "<<")
+    let (id, tags) = take_tags(if kind is .Some((before, _)) { trim(before) } else { body.clone() })
+    if id.is_empty() || has_space(id) { return false }
+    let shape = Shape.Round
+    if kind is .Some((_, after)) {
+        let name = if after.ends_with(">>") { after[..after.len() - 2].clone() } else { after.clone() }
+        if trim(name) == "choice" { shape = .Diamond }
+    }
+    let i = g.node(id, if kind.is_some() { .Some(id.clone()) } else { .None }, shape) ?? return false
+    g.add_classes(i, tags)
+    true
+}
+
+/// `[*]` is a start or an end by its side of the arrow. Each composite has its own.
+fn state_node(mut g: Graph, id: str, is_source: bool) -> Option<u64> {
+    if id != "[*]" { return g.node(id, .None, .Round) }
+    let scope = if g.group < 0 { "" } else { " g${g.group}" }
+    g.node("[*]${if is_source { "start" } else { "end" }}$scope", .Some("●"), .Round)
+}
+
+/// `A --> B --> C: label`
+fn read_transitions(st: str, mut g: Graph) -> bool {
+    let parts = st.split("-->")
+    let (first, tags) = take_tags(trim(without_last(trim(parts[0]), '-')))
+    if first.is_empty() { return false }
+    let from = state_node(mut g, first, true) ?? return false
+    g.add_classes(from, tags)
+    for i in 1..parts.len() {
+        // After its colon all is label, arrows too.
+        let named = split_colon(parts[i])
+        let text = if named is .Some((before, _)) { trim(before) } else { trim(parts[i]) }
+        let lead: u64 = 0
+        while lead < text.len() && text.byte(lead) == '>' { lead += 1 }
+        let (id, classes) = take_tags(trim(without_last(serum.markdown.trim_end(text[lead..]), '-')))
+        if id.is_empty() { return false }
+        let to = state_node(mut g, id, false) ?? return false
+        g.add_classes(to, classes)
+        let label = ""
+        if named is .Some((_, after)) {
+            let rest: Vec<str> = [after.clone()]
+            for k in i + 1..parts.len() { rest.push(parts[k].clone()) }
+            label = decode_entities(trim(std.text.join(rest, "-->")))
+        }
+        if !g.add_edge(Edge { from, to, label, head_to: .Arrow }) || named.is_some() { return true }
+        from = to
+    }
+    true
+}
+
+/// `id: description`, or only a name.
+fn describe_state(st: str, mut g: Graph) -> bool {
+    let parts = split_colon(st)
+    let (id, tags) = take_tags(if parts is .Some((before, _)) { trim(before) } else { trim(st) })
+    if id.is_empty() || has_space(id) { return false }
+    if parts is .Some((_, after)) {
+        let text = trim(after)
+        if text.is_empty() { return false }
+        text = decode_entities(text)
+        // More descriptions come after the ones before.
+        if g.index.lookup(id) is .Some(i) { if g.nodes[i].label != id { text = "${g.nodes[i].label} $text" } }
+        let i = g.relabel(id, text) ?? return false
+        g.add_classes(i, tags)
+        return true
+    }
+    let i = g.node(id, .None, .Round) ?? return false
+    g.add_classes(i, tags)
+    true
+}
