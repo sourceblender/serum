@@ -1676,7 +1676,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `Segmenter`, and `localeCompare` and the `toLocale…String`s on top of them. The code is ours. The names and the order of
   characters are the Unicode CLDR's, asked from Node 24 by `vendor/scripts/intl_data.mjs`. Time zones are read from the system's files.
   It starts when somebody first asks for it.
-  - `fixtures/node_intl.txt` is what Node 24 answers to 541 uses, and Serum's is the same. With random texts and options, splitting,
+  - `fixtures/node_intl.txt` is what Node 24 answers to 604 uses, and Serum's is the same. With random texts and options, splitting,
     lists, plurals and times from now were the same in 20,000 tries each, and sorting in all but 33. All of Node's time zones agreed at
     1,041 moments between 1972 and 2045, except Havana, where macOS and Node have different rules for 2026.
   - Different: everything is in English (`en-US`, `en-GB`, `en-CA`), and `sv-SE` for dates, since many use it to get `2027-01-02 15:05`.
