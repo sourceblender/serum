@@ -1244,6 +1244,16 @@ that fails you keep the one you have. a chat that's open carries on with the old
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
 
+if something else installs serum for you, let `serum update` run that:
+
+```sh
+export SERUM_SELF_UPDATE_COMMAND="my-wrapper upgrade serum@{version}"
+```
+
+it runs when there's a newer release. `{packageName}`, `{version}` and `{installSpec}` (`serum@` and the version) are filled in,
+and it's split at spaces. for words with spaces in them use `selfUpdateCommand` in `~/.serum/agent/settings.json`, a list. a
+project's settings can't set it.
+
 `serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
 still asked.
 

@@ -1890,8 +1890,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
-  - Different: `serum update --force` is refused before anything changes, whatever it's for. pi updates packages first, or
-    only them without a word about the flag.
+  - Different: `serum update --force` is refused before anything changes, unless Serum has an update command of the
+    user's own. pi updates packages first, or only them without a word about the flag.
   - Different: unknown options and missing values are reported by Blood's `cli`, in its words.
   - Not there yet: `--models`.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
@@ -2119,6 +2119,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
   - Different: the list of `/fork` has a number before each message, and doesn't go from the last one around to the first.
   - Different: `/resume` reads all sessions before it shows the list, so there is no selection to keep while they load (W142).
+- 2027-01-02 · `packages/serum/self_update.blood`: **a command of your own for `serum update`**, from pi's
+  `getConfiguredSelfUpdateArgv` and `runConfiguredSelfUpdate` at `65caf26a5a`.
+  - Different: the variable is `SERUM_SELF_UPDATE_COMMAND`. A command meant for pi would install pi.
+  - Different: the chat tells of a new version only when Serum can be updated, by the installer or such a command.
 - 2027-01-02 · `packages/serum/llama_command.blood`, `llama_page.blood`, `llama_router.blood` and `llama_hub.blood`: **`/llama` and
   `/login llama.cpp`**, from pi's `extensions/llama/` (`index.ts`, `ui.ts`, `client.ts`, `huggingface.ts`, `provider.ts`) at `65caf26a5a`.
   - Different: what was done ("Loaded …") is said on the list and once more in the conversation after closing. In pi it's a notice.

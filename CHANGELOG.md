@@ -179,6 +179,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
   lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
 - Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
+- `SERUM_SELF_UPDATE_COMMAND`, or `selfUpdateCommand` in the settings, is what `serum update` runs instead of the installer, for a
+  Serum that came from somewhere else.
 
 ### Fixed
 
